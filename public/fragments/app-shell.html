@@ -1,0 +1,173 @@
+<div id="app" data-selector-consolidation-pass="v140" data-css-selector-audit-pass="v140"><aside id="sidebar" class="sidebar">
+<div class="sb-header">
+	<div class="sb-header-row"><h1 id="library-panel-title">서재</h1>
+		<div class="library-header-actions">
+			<button id="library-settings-page-btn" class="library-header-link library-settings-link" type="button" title="환경설정 화면 열기" aria-label="환경설정 화면 열기">환경설정</button>
+			<a id="library-metadata-page-link" class="library-header-link" href="/metadata.html" title="메타데이터 관리 화면 열기" aria-label="메타데이터 관리 화면 열기" hidden>메타데이터</a>
+			<button id="library-logout-btn" class="library-header-link library-logout-btn" type="button" title="현재 계정에서 로그아웃" aria-label="현재 계정에서 로그아웃">로그아웃</button>
+			<button class="tbtn" id="sidebar-close-btn" type="button" title="소설 목록 닫기" aria-label="소설 목록 닫기">✕</button>
+		</div>
+	</div>
+		<input id="search" type="search" placeholder="검색..." autocomplete="off" aria-label="서재 작품 검색">
+		<div id="search-history-box" class="search-history-box" hidden></div>
+		<div id="library-view-tabs" class="library-view-tabs" role="tablist" aria-label="라이브러리 보기 방식">
+			<button id="library-view-shelf" aria-label="카드형 보기" title="카드형 보기" class="library-view-tab active" type="button" role="tab" aria-selected="true" aria-controls="novel-list" tabindex="0" data-library-view="shelf"><span aria-hidden="true">▦</span><span>카드형</span></button>
+			<button id="library-view-files" aria-label="폴더 트리 보기" title="폴더 트리 보기" class="library-view-tab" type="button" role="tab" aria-selected="false" aria-controls="novel-list" tabindex="-1" data-library-view="files"><span aria-hidden="true">☷</span><span>폴더 트리</span></button>
+			<button id="library-view-explorer" aria-label="탐색기형 보기" title="탐색기형 보기" class="library-view-tab" type="button" role="tab" aria-selected="false" aria-controls="novel-list" tabindex="-1" data-library-view="explorer"><span aria-hidden="true">▤</span><span>탐색기형</span></button>
+		</div>
+		<div id="library-scope-tabs" class="library-scope-tabs" role="tablist" aria-label="서재 범위">
+			<button id="library-scope-all" class="library-scope-tab active" type="button" role="tab" aria-selected="true" aria-controls="novel-list" tabindex="0" data-library-scope="all"><span>전체</span><span id="library-scope-all-count" class="library-scope-count">0</span></button>
+			<button id="library-scope-favorites" class="library-scope-tab" type="button" role="tab" aria-selected="false" aria-controls="novel-list" tabindex="-1" data-library-scope="favorites"><span>즐겨찾기</span><span id="library-scope-favorites-count" class="library-scope-count">0</span></button>
+			<button id="library-scope-recent" class="library-scope-tab" type="button" role="tab" aria-selected="false" aria-controls="novel-list" tabindex="-1" data-library-scope="recent"><span>최근</span><span id="library-scope-recent-count" class="library-scope-count">0</span></button>
+		</div>
+		<div class="library-shelf-status-row">
+			<button id="library-user-tags-btn" class="library-header-link library-user-tags-btn library-card-only-action" type="button" title="카드형 보기의 사용자 태그 관리" aria-label="카드형 보기에서 사용자 태그 관리"><span aria-hidden="true">🏷</span><span>태그 관리</span></button>
+			<div id="library-shelf-summary" class="library-shelf-summary" role="status" aria-live="polite">서재를 불러오는 중…</div>
+			<details id="library-filter-popover" class="library-filter-popover" data-library-shelf-filter-ui-pass="v575-library-shelf-filter-ui-pass">
+				<summary id="library-filter-trigger" class="library-filter-trigger" aria-label="서재 필터"><span aria-hidden="true">⚲</span><span>필터</span><span id="library-filter-count" class="library-filter-count" hidden>0</span></summary>
+				<div class="library-filter-panel">
+					<div class="library-filter-panel-header"><strong>서재 필터</strong><button id="library-filter-clear" type="button" disabled>전체 해제</button></div>
+					<p id="library-filter-status" class="library-filter-status">같은 항목 안에서는 하나라도 일치, 다른 항목끼리는 모두 일치하는 작품을 표시합니다.</p>
+					<section class="library-filter-section"><h3>연재 상태</h3><div id="library-filter-status-options" class="library-filter-options"></div></section>
+					<section class="library-filter-section library-sort-section"><h3>정렬</h3><label class="library-density-label" for="library-sort-select"><span class="sr-only">서재 정렬</span><select id="library-sort-select" class="library-density-select" aria-label="서재 정렬"><option value="title">제목순</option><option value="recent">최근순</option></select></label></section>
+					<section class="library-filter-section"><h3>작가</h3><div class="library-facet-browser-tools"><label class="library-facet-search-label" for="library-author-filter-search"><span class="sr-only">작가 필터 검색</span><input id="library-author-filter-search" type="search" inputmode="search" autocomplete="off" maxlength="160" placeholder="작가 검색"></label><button id="library-author-load-more" class="library-facet-load-more" type="button" hidden>더 보기</button></div><div id="library-filter-author-options" class="library-filter-options library-filter-options-scroll"></div></section>
+					<section class="library-filter-section"><h3>분류</h3><div class="library-facet-browser-tools"><label class="library-facet-search-label" for="library-category-filter-search"><span class="sr-only">분류 필터 검색</span><input id="library-category-filter-search" type="search" inputmode="search" autocomplete="off" maxlength="160" placeholder="분류 검색"></label><button id="library-category-load-more" class="library-facet-load-more" type="button" hidden>더 보기</button></div><div id="library-filter-category-options" class="library-filter-options library-filter-options-scroll"></div></section>
+					<section class="library-filter-section"><h3>작품 구성</h3><div id="library-filter-group-options" class="library-filter-options"></div></section>
+					<section class="library-filter-section"><h3>메타데이터</h3><div id="library-filter-metadata-status-options" class="library-filter-options"></div></section>
+					<section class="library-filter-section"><h3>Provider</h3><div class="library-facet-browser-tools"><label class="library-facet-search-label" for="library-provider-filter-search"><span class="sr-only">Provider 필터 검색</span><input id="library-provider-filter-search" type="search" inputmode="search" autocomplete="off" maxlength="160" placeholder="Provider 검색"></label><button id="library-provider-load-more" class="library-facet-load-more" type="button" hidden>더 보기</button></div><div id="library-filter-provider-options" class="library-filter-options library-filter-options-scroll"></div></section>
+					<section class="library-filter-section"><h3>폴더</h3><div class="library-facet-browser-tools"><label class="library-facet-search-label" for="library-folder-filter-search"><span class="sr-only">폴더 필터 검색</span><input id="library-folder-filter-search" type="search" inputmode="search" autocomplete="off" maxlength="160" placeholder="폴더 검색"></label><button id="library-folder-load-more" class="library-facet-load-more" type="button" hidden>더 보기</button></div><div id="library-filter-folder-options" class="library-filter-options library-filter-options-scroll"></div></section>
+					<section class="library-filter-section library-density-section"><h3>카드 크기</h3><label class="library-density-label" for="library-density-select"><span class="sr-only">서재 카드 크기</span><select id="library-density-select" class="library-density-select" aria-label="서재 카드 크기"><option value="compact">조밀하게</option><option value="default">기본</option><option value="large">크게</option></select></label></section>
+					<section class="library-filter-section library-filter-tag-section">
+						<div class="library-filter-section-heading">
+							<h3>태그</h3>
+							<label class="library-tag-threshold-label" for="library-tag-min-count">
+								<span>태그 표시 기준</span>
+								<select id="library-tag-min-count" aria-label="태그 필터 표시 기준">
+									<option value="auto">자동</option>
+									<option value="1">모두 표시</option>
+									<option value="2">2개 이상</option>
+									<option value="3">3개 이상</option>
+									<option value="4">4개 이상</option>
+									<option value="5">5개 이상</option>
+									<option value="10">10개 이상</option>
+								</select>
+							</label>
+						</div>
+						<p id="library-tag-threshold-note" class="library-tag-threshold-note"></p>
+						<div class="library-tag-browser-tools">
+							<label class="library-tag-search-label" for="library-tag-filter-search"><span class="sr-only">태그 검색</span><input id="library-tag-filter-search" type="search" inputmode="search" autocomplete="off" maxlength="80" placeholder="태그 검색"></label>
+							<button id="library-tag-previous" class="library-tag-load-more" type="button" hidden>이전 태그</button>
+							<button id="library-tag-load-more" class="library-tag-load-more" type="button" hidden>다음 태그</button>
+						</div>
+						<div id="library-filter-tag-options" class="library-filter-options library-filter-options-scroll"></div>
+					</section>
+					<div class="library-filter-commit-actions" aria-label="필터 변경 적용">
+						<button id="library-filter-cancel" type="button">취소</button>
+						<button id="library-filter-apply" class="primary" type="button">적용</button>
+					</div>
+				</div>
+			</details>
+		</div>
+		<div id="library-active-filters" class="library-active-filters" hidden aria-label="적용된 서재 필터"></div>
+		</div>
+		<div id="library-bulk-selection-bar" class="library-bulk-selection-bar" hidden aria-live="polite">
+			<div class="library-bulk-selection-summary"><strong id="library-bulk-selection-count">0개 선택</strong><span id="library-bulk-selection-status">카드를 눌러 선택을 추가하거나 해제하세요.</span></div>
+			<div class="library-bulk-selection-actions">
+				<button id="library-bulk-select-all" type="button">화면 항목 전체</button>
+				<button id="library-bulk-select-filtered" type="button">필터 결과 전체</button>
+				<button id="library-bulk-favorite" type="button">즐겨찾기</button>
+				<button id="library-bulk-tags" type="button">태그</button>
+				<button id="library-bulk-move" type="button">이동</button>
+				<button id="library-bulk-delete" class="danger" type="button">삭제</button>
+				<button id="library-bulk-close" type="button">완료</button>
+			</div>
+		</div>
+		<div id="library-quick-list" class="library-quick-list" hidden data-library-quick-pass="v273"></div>
+		<div id="novel-list"><div class="library-skeleton" data-skeleton-ui-pass="v417-skeleton-ui-pass" aria-hidden="true"><div class="skeleton-line wide"></div><div class="skeleton-row"></div><div class="skeleton-row short"></div><div class="skeleton-line"></div><div class="skeleton-row"></div><div class="skeleton-row mid"></div></div></div>
+		<div id="folder-bulk-actions" class="folder-bulk-actions">
+			<button type="button" class="tbtn folder-bulk-btn" id="expand-all-btn">폴더 모두 펼치기</button>
+			<button type="button" class="tbtn folder-bulk-btn" id="collapse-all-btn">모두 접기</button>
+		</div>
+		</aside>
+		<div id="overlay"></div><main id="main" class="main"><div id="safe-area-bar" class="toolbar-safe" data-safe-area-zone="top" data-safe-area-immutable-black="v700" data-safe-layout-guard="v140" data-safe-quality-pass="v140" data-reader-overlay-pass="v140" data-reader-overlay-role="safe-area" aria-label="상단 안전영역 표시줄"><span id="safe-clock" data-safe-slot="clock" title="상단 안전영역 시계" aria-hidden="true">00:00</span><span id="toolbar-network-mode" data-safe-slot="network" class="search-mode-badge normal" title="상단 안전영역 네트워크 상태"><span class="dot"></span><span class="label">보통</span></span><span id="safe-progress" data-safe-slot="progress" title="상단 안전영역 독서 진행률" aria-hidden="true">00.00%</span></div><div id="toolbar" class="toolbar"><div class="toolbar-bar"><button class="tbtn" id="menu-btn" type="button" title="서재 메뉴" aria-label="서재 메뉴">☰</button><span id="toolbar-title" class="toolbar-title">소설을 선택하세요</span><button class="tbtn" id="novel-search-btn" type="button" title="소설 내용 검색" aria-label="소설 내용 검색">🔍</button><button type="button" class="tbtn" id="offline-ready-btn" title="현재 작품 오프라인 준비" aria-label="현재 작품 오프라인 준비">⬇</button><button class="tbtn" id="bookmark-btn" type="button" title="북마크" aria-label="북마크">🔖</button><div class="toolbar-button-spacer" aria-hidden="true"></div><button class="tbtn" id="fs-btn" type="button" title="전체 화면" aria-label="전체 화면"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button><button type="button" class="tbtn" id="theme-toggle-btn" title="테마 색상 변경" aria-label="테마 색상 변경" data-theme-editor-shortcut-pass="v536-topbar-theme-editor-shortcut-pass">🎨</button><button class="tbtn" id="settings-btn" type="button" title="리더 설정" aria-label="리더 설정">⚙</button></div></div><div id="loading"><div class="reader-load-skeleton reader-load-skeleton-current" data-skeleton-ui-pass="v675-current-reader-skeleton-pass" aria-live="polite"><div class="spinner" aria-hidden="true"></div><div class="skeleton-title">본문을 준비하는 중입니다</div><article class="reader-skeleton-paper" aria-hidden="true"><div class="reader-skeleton-heading"><div class="skeleton-line short"></div><div class="skeleton-line title"></div></div><div class="reader-skeleton-paragraph"><div class="skeleton-line wide"></div><div class="skeleton-line"></div><div class="skeleton-line mid"></div></div><div class="reader-skeleton-paragraph"><div class="skeleton-line wide"></div><div class="skeleton-line short"></div></div></article></div></div><div id="empty"><div class="icon">📚</div><p>읽을 작품을 선택하세요</p><button id="empty-library-open" class="empty-library-open empty-action-btn" type="button">서재 열기</button></div><div id="reader" class="reader reader-initial-hidden" data-reader-overlay-anchor="reader"><div id="content"><div id="chunk-loading" hidden aria-hidden="true" role="status" aria-live="polite">다음 내용 불러오는 중...</div></div></div><div id="offline-download-status" class="offline-download-status" hidden aria-live="polite" aria-atomic="true">
+  <div class="offline-download-status__header">
+    <div class="offline-download-status__titlewrap">
+      <div class="offline-download-status__title">오프라인 저장 중</div>
+      <div class="offline-download-status__meta" id="offline-download-status-text">준비 중…</div>
+    </div>
+    <div class="offline-download-status__actions">
+      <button id="offline-download-status-minimize" class="offline-download-status__icon" type="button" aria-label="오프라인 저장 창 최소화" title="최소화">—</button>
+      <button id="offline-download-status-close" class="offline-download-status__icon" type="button" aria-label="오프라인 저장 창 숨기기" title="숨기기 · 저장은 계속됨">✕</button>
+    </div>
+  </div>
+  <div class="offline-download-status__bar"><span id="offline-download-status-fill"></span></div>
+  <div class="offline-download-status__stats" id="offline-download-status-stats">준비 중…</div>
+  <div class="offline-download-status__footer">
+    <button id="offline-download-status-retry-failed" class="offline-download-status__small" type="button" hidden>실패 재시도</button>
+    <button id="offline-download-status-cancel" class="offline-download-status__small danger" type="button" hidden>중단</button>
+  </div>
+</div>
+<button id="offline-download-status-dock" class="offline-download-status-dock" type="button" hidden aria-label="오프라인 저장 진행 다시 열기" title="오프라인 저장 진행 보기">⬇</button><div id="nav-bar" class="nav-bar is-hidden" data-reader-overlay-pass="v140" data-reader-overlay-role="bottom-nav" aria-hidden="true"><button type="button" class="nav-btn" id="prev-btn">← 이전</button><div class="nav-slider-stack"><button id="nav-info" class="nav-info" type="button" title="위치 이동" aria-label="현재 위치 보기 및 위치 이동 열기"></button><label class="sr-only" for="nav-slider">독서 진행 위치</label><input type="range" id="nav-slider" min="0" max="1000" value="0" step="1" aria-label="독서 진행 위치"></div><button type="button" class="nav-btn" id="next-btn">다음 →</button></div></main>
+</div>
+<div id="list-action-overlay">
+  <div id="list-action-sheet" role="dialog" aria-modal="true" aria-labelledby="list-action-title" aria-describedby="list-action-sub" tabindex="-1">
+    <div class="las-header">
+      <div id="list-action-title" class="las-title">항목</div>
+      <div id="list-action-sub" class="las-sub">선택한 항목 작업</div>
+    </div>
+    <div class="las-actions">
+      <div class="las-actions-scroll">
+        <button type="button" id="list-action-open" class="las-btn">열기</button>
+        <button type="button" id="list-action-favorite" class="las-btn">즐겨찾기</button>
+        <button type="button" id="list-action-tags" class="las-btn">사용자 태그</button>
+        <button type="button" id="list-action-multi-select" class="las-btn" hidden>여러 항목 선택</button>
+        <button type="button" id="list-action-metadata" class="las-btn" hidden>메타데이터 편집</button>
+        <button type="button" id="list-action-variants" class="las-btn las-btn-submenu" hidden aria-expanded="false" aria-controls="list-action-variant-submenu"><span>중복·판본 관리</span><span class="las-chevron" aria-hidden="true">›</span></button>
+        <button type="button" id="list-action-rename" class="las-btn">이름 변경</button>
+      </div>
+      <div class="las-actions-critical" aria-label="파일 작업">
+        <button type="button" id="list-action-move" class="las-btn">이동</button>
+        <button type="button" id="list-action-delete" class="las-btn danger">삭제</button>
+        <button type="button" id="list-action-cancel" class="las-btn">취소</button>
+      </div>
+    </div>
+  <div id="list-action-variant-submenu" class="las-submenu" hidden aria-hidden="true" role="group" aria-label="중복·판본 관리">
+    <div class="las-submenu-header">
+      <button type="button" id="list-action-variant-back" class="las-submenu-back" aria-label="이전 메뉴">‹</button>
+      <div><strong>중복·판본 관리</strong><span>표시 묶음과 대표작을 관리합니다.</span></div>
+    </div>
+    <div class="las-submenu-actions">
+      <button type="button" id="list-action-variant-merge" class="las-btn" hidden>다른 작품과 묶기</button>
+      <button type="button" id="list-action-variant-candidates" class="las-btn" hidden>중복 후보 보기</button>
+      <button type="button" id="list-action-variant-separate" class="las-btn" hidden>묶음에서 분리</button>
+      <button type="button" id="list-action-representative" class="las-btn" hidden>대표작 선택</button>
+    </div>
+  </div>
+  </div>
+
+</div>
+<div id="user-tag-overlay" class="user-tag-overlay" hidden aria-hidden="true">
+  <section id="user-tag-dialog" class="user-tag-dialog" role="dialog" aria-modal="true" aria-labelledby="user-tag-dialog-title">
+    <header class="user-tag-dialog-header">
+      <div><h2 id="user-tag-dialog-title">사용자 태그</h2><p id="user-tag-dialog-subtitle">내 서재에서 사용할 태그를 관리합니다.</p></div>
+      <button id="user-tag-dialog-close" class="user-tag-dialog-close" type="button" aria-label="사용자 태그 창 닫기" title="닫기">✕</button>
+    </header>
+    <div class="user-tag-create-row">
+      <label class="sr-only" for="user-tag-input">새 사용자 태그</label>
+      <input id="user-tag-input" type="text" maxlength="40" autocomplete="off" placeholder="새 태그 이름">
+      <button id="user-tag-add" type="button">추가</button>
+    </div>
+    <p id="user-tag-status" class="user-tag-status" role="status" aria-live="polite"></p>
+    <div id="user-tag-list" class="user-tag-list" role="list"></div>
+    <footer class="user-tag-dialog-actions">
+      <button id="user-tag-cancel" type="button">취소</button>
+      <button id="user-tag-save" class="primary" type="button">저장</button>
+    </footer>
+  </section>
+</div>
+<div id="toast-wrap" data-reader-overlay-pass="v140" data-reader-overlay-role="toast-stack"></div>
+<div id="sync-status-dock" data-reader-overlay-pass="v140" data-reader-overlay-role="legacy-sync-dock"><div id="sync-status-pill" class="sync-status-pill pending"><span class="dot"></span><span id="sync-status-text">저장 중...</span></div></div>
+<div id="chunk-jumper-overlay" class="reader-jump-overlay" data-inline-cleanup-pass="v140" data-reader-overlay-pass="v140" data-reader-overlay-role="chunk-jumper-overlay"></div>
+
+<div id="chunk-jumper-panel" class="reader-jump-panel" data-inline-cleanup-pass="v140" data-reader-overlay-pass="v140" data-reader-overlay-role="chunk-jumper-panel" role="dialog" aria-modal="true" aria-labelledby="chunk-jumper-title"><h3 id="chunk-jumper-title" class="reader-jump-title">위치 이동</h3><div class="reader-jump-percent-row"><label class="sr-only" for="chunk-slider">이동할 독서 위치</label><input type="range" id="chunk-slider" class="reader-jump-slider" min="0" max="1000" value="0" step="1" aria-label="이동할 독서 위치"><label class="sr-only" for="chunk-input">이동할 진행률</label><input type="text" id="chunk-input" class="reader-jump-percent-input" value="0" inputmode="decimal" autocomplete="off" enterkeyhint="go" aria-label="이동할 진행률"></div><div class="reader-jump-actions"><button id="chunk-cancel" class="reader-jump-btn reader-jump-btn--secondary" type="button">취소</button><button id="chunk-go" class="reader-jump-btn reader-jump-btn--primary" type="button">이동</button></div>
+</div>

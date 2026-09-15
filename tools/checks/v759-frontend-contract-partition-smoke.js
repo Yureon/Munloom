@@ -1,0 +1,28 @@
+#!/usr/bin/env node
+'use strict';
+const fs=require('fs'),path=require('path'),assert=require('assert');
+const root=path.resolve(__dirname,'../..');
+const partition=require('./frontend-contract-partition.js');
+const registry=require('../smoke-registry.js');
+const current=fs.readFileSync(path.join(root,'tools/check_rebuild_frontend.js'),'utf8');
+const smoke=fs.readFileSync(path.join(root,'tools/run_smoke_tests.js'),'utf8');
+assert.equal(partition.CURRENT_CLI_FRONTEND_CHECKS.length,21,'current CLI frontend contract count changed unexpectedly');
+assert.equal(partition.RETIRED_FRONTEND_GUARDS.length,22,'retired frontend guard count changed unexpectedly');
+assert.equal(new Set(partition.CURRENT_CLI_FRONTEND_CHECKS.map(x=>x.label)).size,partition.CURRENT_CLI_FRONTEND_CHECKS.length,'duplicate current CLI label');
+assert.equal(new Set(partition.RETIRED_FRONTEND_GUARDS.map(x=>x.label)).size,partition.RETIRED_FRONTEND_GUARDS.length,'duplicate retired guard label');
+assert(!current.includes('legacyBaselineReportOnlySteps'),'report-only legacy set must be removed');
+assert(!current.includes('FRONTEND_CHECK_STRICT_LEGACY_GUARDS'),'legacy strict toggle must be removed');
+assert(current.includes('frontend current CLI contracts'),'current CLI frontend contracts must run fail-closed');
+for(const item of partition.RETIRED_FRONTEND_GUARDS) assert(!current.includes(`await step('${item.label}'`),`retired guard still active in current runner: ${item.label}`);
+const summary=registry.assertRegistryIntegrity();
+const currentScripts=new Set(registry.RELEASE_CURRENT_CHECKS.map(x=>x.script));
+const historicalScripts=new Set(registry.HISTORICAL_AUDIT_CHECKS.map(x=>x.script));
+assert(currentScripts.has('tools/checks/v759-frontend-contract-partition-smoke.js'),'release-current must retain frontend partition contract');
+assert(historicalScripts.has('tools/checks/frontend-historical-guard-audit.js'),'historical-audit must retain retired frontend guard audit');
+assert(summary.releaseCurrent<=40,`release-current should remain bounded, got ${summary.releaseCurrent}`);
+assert(currentScripts.has('tools/checks/v759-p1-storage-consolidation-smoke.js'),'release-current must retain current storage consolidation contract');
+assert(!currentScripts.has('tools/checks/v758-release-baseline-pack-smoke.js'),'superseded v758 baseline-pack smoke must leave release-current');
+assert(!currentScripts.has('tools/checks/v753-release-partition-smoke.js'),'superseded v753 partition smoke must leave release-current');
+assert(smoke.includes('registryTasks(RELEASE_CURRENT_CHECKS)'),'current release checks must come from canonical registry');
+assert(smoke.includes("return String(process.env.SMOKE_ACTIVE_GROUP || '') !== 'release-current'"),'release-current dependency blocks must stay strict by default');
+console.log(JSON.stringify({pass:'v759-frontend-contract-partition-smoke-pass',currentCli:partition.CURRENT_CLI_FRONTEND_CHECKS.length,retired:partition.RETIRED_FRONTEND_GUARDS.length,inlineCompat:partition.CURRENT_INLINE_COMPAT_STEPS.length,currentCount:summary.releaseCurrent}));

@@ -1,0 +1,4 @@
+/* v747 reader UX corrections */
+.reader-jump-validation{margin-top:6px;padding:7px 9px;border-radius:8px;border:1px solid color-mix(in srgb,var(--danger) 45%,var(--border));background:color-mix(in srgb,var(--danger) 8%,var(--surface));color:var(--danger-text);font:700 11px/1.35 var(--font-ui)}
+.reader-jump-validation[hidden]{display:none!important}
+.reader-jump-block-input[aria-invalid="true"],#chunk-input[aria-invalid="true"]{border-color:var(--danger)!important;box-shadow:0 0 0 2px color-mix(in srgb,var(--danger) 20%,transparent)}

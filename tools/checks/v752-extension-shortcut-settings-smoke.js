@@ -1,0 +1,14 @@
+'use strict';
+const assert=require('assert');
+const fs=require('fs');
+const html=fs.readFileSync('extensions/metadata-login-helper/popup.html','utf8');
+const css=fs.readFileSync('extensions/metadata-login-helper/popup.css','utf8');
+const js=fs.readFileSync('extensions/metadata-login-helper/popup.js','utf8');
+assert(html.includes('id="shortcut-settings-button"') && html.includes('단축키 편집'));
+assert(css.includes('.shortcut-settings-link'));
+assert(js.includes("'chrome://extensions/shortcuts'"));
+assert(js.includes("'edge://extensions/shortcuts'"));
+assert(js.includes("'whale://extensions/shortcuts'"));
+assert(js.includes('chrome.tabs.create({ url })'));
+assert(js.includes("shortcutSettingsButton?.addEventListener('click', openShortcutSettings)"));
+console.log(JSON.stringify({pass:'v752-extension-shortcut-settings-smoke-pass',browsers:['chrome','edge','whale']}));

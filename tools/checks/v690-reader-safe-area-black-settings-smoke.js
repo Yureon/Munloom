@@ -1,0 +1,24 @@
+const fs = require('fs');
+const assert = require('assert');
+const read = rel => fs.readFileSync(rel, 'utf8');
+const appCss = read('public/styles/app.css');
+const deferredCss = read('public/styles/deferred-ui.css');
+const appearance = read('public/scripts/rebuild/features/settings/appearance.mjs');
+const themeBoot = read('public/scripts/theme-boot.js');
+const mobile = read('public/mobile.html');
+const site = read('public/site.html');
+
+assert(appCss.includes('v690: immutable black Reader safe-area'), 'v690 black safe-area marker missing');
+assert(appCss.includes('.toolbar-safe[data-safe-area-zone="top"] #toolbar-network-mode.search-mode-badge'), 'safe-area network badge override missing');
+assert(appCss.includes('background:#000000 !important'), 'safe-area must be fixed #000000');
+assert(appCss.includes('.toolbar-safe[data-safe-area-zone="top"] #safe-clock') && appCss.includes('.toolbar-safe[data-safe-area-zone="top"] #safe-progress'), 'clock/progress immutable safe-area styles missing');
+assert(appCss.includes('.toolbar-safe::after') && appCss.includes('background:transparent !important'), 'safe-area decorative overlay must stay transparent');
+assert(mobile.includes('data-reader-safe-area-fixed="true"'), 'mobile reader theme-color fixed marker missing');
+assert(site.includes('data-reader-safe-area-fixed="true"'), 'site reader theme-color fixed marker missing');
+assert(themeBoot.includes("readerSafeAreaThemeFixed ? '#000000' : background"), 'first-paint theme boot must preserve Reader black theme-color');
+assert(appearance.includes("readerSafeAreaThemeFixed ? '#000000' : themeBackground"), 'runtime theme changes must preserve Reader black theme-color');
+assert(deferredCss.includes('v690: Reader settings modal is bounded by the visible safe-area contract on mobile'), 'Reader settings safe-area marker missing');
+assert(deferredCss.includes('var(--safe-browser-top-extra,0px) + var(--reader-safe-strip-h,20px)'), 'Reader settings top must follow safe-area strip');
+assert(deferredCss.includes('var(--safe-browser-bottom-extra,0px)'), 'Reader settings bottom must follow browser safe inset');
+assert(deferredCss.includes('.settings-panel:not(.settings-page)[data-settings-context="reader"].open'), 'Reader settings open-state transform guard missing');
+console.log(JSON.stringify({pass:'v690-reader-safe-area-black-settings-smoke-pass'}));

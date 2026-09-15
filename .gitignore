@@ -1,0 +1,27 @@
+# Runtime / secrets
+.env
+.env.*
+!.env.example
+data/
+library/
+*.log
+npm-debug.log*
+
+# User and auth material if copied outside data/ by mistake
+accounts.json
+sessions.json
+signup-codes.json
+metadata-browser-profiles/
+
+# Local cache / generated runtime files
+content-cache/
+.cache/
+coverage/
+node_modules/
+.DS_Store
+Thumbs.db
+
+# Local package outputs
+*.zip
+*.zip.sha256
+

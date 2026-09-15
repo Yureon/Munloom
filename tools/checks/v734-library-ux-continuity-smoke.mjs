@@ -1,0 +1,28 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
+const read=rel=>fs.readFileSync(path.join(root,rel),'utf8');
+const metadata=read('public/scripts/rebuild/features/library-metadata-runtime.mjs');
+const shelf=read('public/scripts/rebuild/features/library-shelf-runtime.mjs');
+const filters=read('public/scripts/rebuild/features/library-shelf-filters.mjs');
+const quick=read('public/scripts/rebuild/features/library-quick-list.mjs');
+const orchestrator=read('public/scripts/rebuild/features/library-install-orchestrator.mjs');
+const bulk=read('public/scripts/rebuild/features/library-bulk-selection.mjs');
+const libraryShell=read('public/fragments/library-shell.html');
+assert(metadata.includes("LIBRARY_METADATA_DIRTY_GUARD_PASS = 'v734-library-metadata-dirty-guard-pass'"));
+for(const token of ['manualDraftSnapshot','metadataManualDirty','저장하지 않고 닫을까요?','activeController && activeController.close?.() === false']) assert(metadata.includes(token),`metadata dirty guard missing ${token}`);
+assert(shelf.includes("LIBRARY_VIEW_POSITION_MEMORY_PASS = 'v734-library-view-position-memory-pass'"));
+for(const token of ['libraryViewSnapshots','captureLibraryViewSnapshot','library-view-restore','canReuseWindow','shelfScrollView:restoreSnapshot?.shelfScrollView']) assert(shelf.includes(token),`view snapshot missing ${token}`);
+assert(filters.includes("LIBRARY_FILTER_BATCH_APPLY_PASS = 'v734-library-filter-batch-apply-pass'"));
+for(const token of ['LIBRARY_FILTER_BATCH_WAIT_MS = 220','libraryShelfFilterDraft','facet-filter-batched','libraryFilterApply','libraryFilterCancel']) assert(filters.includes(token),`filter batching missing ${token}`);
+assert(filters.includes('facet-filter-apply') || filters.includes('facet-filter-mobile-apply'),'filter apply source missing');
+assert(libraryShell.includes('id="library-filter-apply"')&&libraryShell.includes('id="library-filter-cancel"'),'mobile filter commit controls missing');
+assert(quick.includes("LIBRARY_QUICK_MORE_UX_PASS = 'v734-library-quick-more-ux-pass'"));
+for(const token of ['${nextVisible}개까지 보기','section-scope','전체 ${total.toLocaleString']) assert(quick.includes(token),`quick list UX missing ${token}`);
+assert(orchestrator.includes("showScope: async section"));
+assert(bulk.includes("LIBRARY_BULK_PERMISSION_REASON_PASS = 'v734-library-bulk-permission-reason-pass'"));
+for(const token of ['moveDeniedCount','deleteDeniedCount','권한이 없는 항목은 일괄 파일 작업에 포함할 수 없습니다']) assert(bulk.includes(token),`bulk permission reason missing ${token}`);
+console.log(JSON.stringify({pass:'v734-library-ux-continuity-pass',dirtyGuard:true,viewMemory:true,filterBatch:true,quickList:true,bulkReason:true}));

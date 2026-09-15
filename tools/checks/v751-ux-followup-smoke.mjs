@@ -1,0 +1,32 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
+const read=rel=>fs.readFileSync(path.join(root,rel),'utf8');
+const history=read('public/scripts/rebuild/features/library-search-history.mjs');
+assert(history.includes('v751-library-search-history-individual-delete-pass'));
+assert(history.includes('data-search-history-delete') || history.includes('searchHistoryDelete'));
+assert(history.includes("filter(item => item !== value)"));
+const bookmarks=read('public/scripts/rebuild/features/bookmarks.mjs');
+assert(bookmarks.includes("label:'기존 북마크 갱신'"));
+assert(bookmarks.includes("label:'그래도 새로 저장'"));
+assert(bookmarks.includes("label:'내보내기'"));
+assert(bookmarks.includes('exportBookmarks(app)'));
+const remotePath=path.join(root,'public/scripts/rebuild/features/sync/remote-resume.mjs');
+const remote=fs.existsSync(remotePath)?fs.readFileSync(remotePath,'utf8'):'';
+const devices=read('public/scripts/rebuild/features/sync/device-management.mjs');
+if (remote) {
+  assert(remote.includes('formatRelativeTime'));
+  assert(remote.includes('authority.sourceSavedAt || lastRead.ts'));
+} else assert(devices.includes('v756-remote-position-ui-removed-pass'));
+const ui=read('public/scripts/rebuild/features/ui.mjs');
+assert(ui.includes("TOAST_ACTION_API_PASS = 'v751-toast-action-api-pass'"));
+assert(ui.includes('Array.isArray(options.actions)'));
+assert(ui.includes('persistent = rawTimeout === 0'));
+assert(ui.includes('toast-action-buttons'));
+const css=read('public/styles/ux-v751.css');
+assert(css.includes('.search-history-delete') && css.includes('.toast-action-buttons'));
+for (const page of ['library.html','site.html','mobile.html']) assert(/styles\/ux-v751\.css\?v=rebuild-v\d+/.test(read(`public/${page}`)));
+console.log(JSON.stringify({pass:'v751-ux-followup-pass',facets:6}));
