@@ -4,275 +4,275 @@
     "name": "العربية",
     "description": "ترجمة كاملة لواجهة القارئ والمكتبة والإعدادات والبيانات الوصفية ولوحة Owner وتسجيل الدخول.",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6164,
-    "dictionaryHash": "9d720fd86feab9a85e4388dedd69dcb860032f41ffbd01489ba727b79958ffa0"
+    "entryCount": 6309,
+    "dictionaryHash": "b823e869203c7e71430f8992f523b020c164084a8ae77a431b0ecdc82dac1cfd"
   },
   {
     "id": "cs",
     "name": "Čeština",
     "description": "Úplné rozhraní čtečky, knihovny, nastavení, metadat, konzole Owner a přihlášení.",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6164,
-    "dictionaryHash": "320f9894d77df688e6c437717b4b71a3549cb959e5bb9762d355c8d30b5bff67"
+    "entryCount": 6309,
+    "dictionaryHash": "b119db38ea295f61fa24443e53bc82ba3ca4245a73102450385c3f5d2b1f91ff"
   },
   {
     "id": "de",
     "name": "Deutsch",
     "description": "Vollständiges Sprachpaket für Reader, Bibliothek, Einstellungen, Metadaten, Owner-Konsole und Anmeldung.",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6165,
-    "dictionaryHash": "5f780eea974962829110751ac91d36ad5df97265eee5462de8483c2b38ba45d8"
+    "entryCount": 6310,
+    "dictionaryHash": "4ce361aa6e0d831dccbb07fa6fee6877a15d1c3b03beb6f527fbb02613952069"
   },
   {
     "id": "el",
     "name": "Ελληνικά",
     "description": "Πλήρες περιβάλλον αναγνώστη, βιβλιοθήκης, ρυθμίσεων, μεταδεδομένων, κονσόλας Owner και σύνδεσης.",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6164,
-    "dictionaryHash": "488c25545a12714c0ebf96a53caf0b90a39e987c544b134bf3f55fbcff44b884"
+    "entryCount": 6309,
+    "dictionaryHash": "27ffe2dea004a7e6df11db92e9b2c5526bc948edf2879a132d3a6ccfeb976052"
   },
   {
     "id": "es",
     "name": "Español",
     "description": "Interfaz completa del lector, biblioteca, ajustes, metadatos, consola Owner e inicio de sesión.",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6165,
-    "dictionaryHash": "f3778d6285fb39687c29da4fec2cc8202a58615c779cde0e2fa96df84beb10b4"
+    "entryCount": 6310,
+    "dictionaryHash": "122b882e64e7d1ec8fcebfa4e9b2b272b2aed0ea5db9f62fb4a7f77a0cf03d57"
   },
   {
     "id": "fr",
     "name": "Français",
     "description": "Interface complète pour le lecteur, la bibliothèque, les paramètres, les métadonnées, la console Owner et la connexion.",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6165,
-    "dictionaryHash": "b73c8a6ef401855e3db066725c7c2e14f0e969ec13b291a6a66b88639c7bdc9c"
+    "entryCount": 6310,
+    "dictionaryHash": "2351ca7ffe1b9f144c9b8d937ab2a1b0670987fc92d18642461f2b049b6779ae"
   },
   {
     "id": "hi",
     "name": "हिन्दी",
     "description": "रीडर, पुस्तकालय, सेटिंग्स, मेटाडेटा, Owner कंसोल और लॉगिन का पूर्ण इंटरफ़ेस अनुवाद।",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6164,
-    "dictionaryHash": "7c7f8fae9f2d2444a91454c57c557ca4bb80d8bf888496ebf656b698c6ca0dd2"
+    "entryCount": 6309,
+    "dictionaryHash": "687fe62c3644172406c7a3d76a5e8dd042fb322f7ea8b6445d19a26fcf1fb8dd"
   },
   {
     "id": "id",
     "name": "Bahasa Indonesia",
     "description": "Antarmuka lengkap untuk pembaca, pustaka, pengaturan, metadata, konsol Owner, dan masuk.",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6165,
-    "dictionaryHash": "d73483d669810364e1019d11ae1a7d230411debe2d0d29b08fc130958cb707a0"
+    "entryCount": 6310,
+    "dictionaryHash": "bb3d373e2c6b60640a71c5b76746e7dc4e9630aa3f9b608169783ed1875dab88"
   },
   {
     "id": "it",
     "name": "Italiano",
     "description": "Interfaccia completa per lettore, biblioteca, impostazioni, metadati, console Owner e accesso.",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6164,
-    "dictionaryHash": "fd4f5516417b140efb1aa26ba4593559af53c0a3914e7519bc3bf9ba72e1f809"
+    "entryCount": 6309,
+    "dictionaryHash": "ce294b3bff1fea5a72f0580b7d4f90562f5ff35c5a13894a1cb1312424800550"
   },
   {
     "id": "ja",
     "name": "日本語",
     "description": "日本語の全UI文言に対応。設定、読書画面、本棚、メタデータ、Ownerコンソール、ログイン、オフライン画面を日本語で表示します。作品名・本文・元の診断値は翻訳しません。",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6199,
-    "dictionaryHash": "ebf0225442726ad7448ab7c9a7ac8c40be1f1633a0c8400b4c5720d03f33af98"
+    "entryCount": 6344,
+    "dictionaryHash": "75dd3ed6fa3eef31c846e1163e1658cfaaa7fd50b6e7d69751cc902e60fcd5ac"
   },
   {
     "id": "ms",
     "name": "Bahasa Melayu",
     "description": "Antara muka lengkap untuk pembaca, pustaka, tetapan, metadata, konsol Owner dan log masuk.",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6164,
-    "dictionaryHash": "a8629de04a8c94dcbc107a699e1edbbdfda561ef505274f073ecdad2c33899ee"
+    "entryCount": 6309,
+    "dictionaryHash": "394b1ee284309674899bb677b660337128574cbe41e20f1eee4ec417ff3dc166"
   },
   {
     "id": "nl",
     "name": "Nederlands",
     "description": "Volledige interface voor lezer, bibliotheek, instellingen, metadata, Owner-beheer en aanmelden.",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6164,
-    "dictionaryHash": "d6dab32e71f7d422b0dd72e1acac74b71daede0c75353b48758bcd241ddfb622"
+    "entryCount": 6309,
+    "dictionaryHash": "58852af6b7e259dee916a84a897998d036fa69bfd6e06bbdce768885cd057c28"
   },
   {
     "id": "pl",
     "name": "Polski",
     "description": "Pełny interfejs czytnika, biblioteki, ustawień, metadanych, konsoli Owner i logowania.",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6164,
-    "dictionaryHash": "d566097ae76c2e1b1e1b009e2853e27e5c22d522782e8fd1a0e67d7c60531cae"
+    "entryCount": 6309,
+    "dictionaryHash": "9e9745575c9c401f2b6f2de34587ddbedb610474128005d7b438392a487001c7"
   },
   {
     "id": "pt-br",
     "name": "Português (Brasil)",
     "description": "Interface completa do leitor, biblioteca, configurações, metadados, console Owner e login.",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6165,
-    "dictionaryHash": "f2d19c6e3e8eece7fbdfd0528d2faa7f169e48f9ab763c4c83c74432fddd1d99"
+    "entryCount": 6310,
+    "dictionaryHash": "5ffe6bc08ba650442fe0343af9e864598354c267423c0f839b4fa6a464032b05"
   },
   {
     "id": "ro",
     "name": "Română",
     "description": "Interfață completă pentru cititor, bibliotecă, setări, metadate, consola Owner și autentificare.",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6164,
-    "dictionaryHash": "eeaece0504e58abd3714b106a92487c031cb453bf52f6c0698807d7bb195b102"
+    "entryCount": 6309,
+    "dictionaryHash": "8c7bf2305bdc39501169dcb4f8862620264fbceb48f2fb836636cce22a85fd6b"
   },
   {
     "id": "ru",
     "name": "Русский",
     "description": "Полный перевод интерфейса читалки, библиотеки, настроек, метаданных, консоли Owner и входа.",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6165,
-    "dictionaryHash": "d406fbf4de1935a52d8da0742c17a48148cfa22943b08b912885d3d62e40a672"
+    "entryCount": 6310,
+    "dictionaryHash": "e65d64e774825c0d0f94f41375c73921d740863a905b9ccc172a1e0c034975b7"
   },
   {
     "id": "sv",
     "name": "Svenska",
     "description": "Fullständigt gränssnitt för läsare, bibliotek, inställningar, metadata, Owner-konsol och inloggning.",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6164,
-    "dictionaryHash": "707e3ce161df09ef726bdd5ed75406da46f9f66436c1647ea75ed47199d6069c"
+    "entryCount": 6309,
+    "dictionaryHash": "9bc7421b7e548c9fbbfb89a0c21db8ed42416201bf40607744c515120fd8e064"
   },
   {
     "id": "th",
     "name": "ไทย",
     "description": "คำแปลครบทุกข้อความของโปรแกรมอ่าน ห้องสมุด การตั้งค่า เมทาดาทา คอนโซล Owner และหน้าเข้าสู่ระบบ",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6164,
-    "dictionaryHash": "cc8445f13ad9d33109ca52ff28ca55f55dc527a5ff3bca0515a847106e88d596"
+    "entryCount": 6309,
+    "dictionaryHash": "a1e26bd6e9ee4476ad8f95e8466743a106a5fce330cad0c9e23f9d6a46533722"
   },
   {
     "id": "tr",
     "name": "Türkçe",
     "description": "Okuyucu, kütüphane, ayarlar, meta veriler, Owner konsolu ve giriş ekranı için tam arayüz çevirisi.",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6164,
-    "dictionaryHash": "6fa365484c3848be54e735e6096ceb729722d0292180b6a887a21ab2464d16dd"
+    "entryCount": 6309,
+    "dictionaryHash": "978660cfe74d3ece610d8d6c641a0875d16ca60f9ec5fb1616857271a2760fd5"
   },
   {
     "id": "uk",
     "name": "Українська",
     "description": "Повний переклад інтерфейсу читалки, бібліотеки, налаштувань, метаданих, консолі Owner та входу.",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6164,
-    "dictionaryHash": "d89670d01cec6c53c30d9b63e246558f37b133bf30ee29367162d8b8b3f50e78"
+    "entryCount": 6309,
+    "dictionaryHash": "aac1611776eab27822384d5fa2f80c706e67c0bcaa770b101a814ca554fc4cc8"
   },
   {
     "id": "vi",
     "name": "Tiếng Việt",
     "description": "Bản dịch đầy đủ giao diện trình đọc, thư viện, cài đặt, siêu dữ liệu, bảng điều khiển Owner và đăng nhập.",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6164,
-    "dictionaryHash": "368ffe820c7ef5cb8fc19b71ece9f4b458a4a69cc519be6bf2d7492e82113d81"
+    "entryCount": 6309,
+    "dictionaryHash": "044fa3662a0271ae678d627039be0d2b10b67afc532bd97c4cd00c8eb0b3271a"
   },
   {
     "id": "zh-cn",
     "name": "简体中文",
     "description": "完整简体中文界面语言包，覆盖设置、阅读器、书架、元数据管理、Owner 控制台、登录与离线页面。作品名称、正文和原始诊断数据保留原文。",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6198,
-    "dictionaryHash": "2ed4602ab632dead51b7f924f7e79cb48c9d32823a75d01b5f439e3eadc5d09a"
+    "entryCount": 6343,
+    "dictionaryHash": "03beeff4e3425119c749bbce9746ebf33989e54bdb97c9dcaa8de4ede8db4081"
   },
   {
     "id": "zh-tw",
     "name": "繁體中文",
     "description": "完整繁體中文介面語言包，涵蓋設定、閱讀器、書架、中繼資料管理、Owner 控制台、登入與離線頁面。作品名稱、內文與原始診斷資料保留原文。",
     "enabled": true,
-    "updatedAt": "2026-11-28T00:00:00.000Z",
+    "updatedAt": "2026-11-30T15:00:00.000Z",
     "source": "bundle",
     "bundled": true,
     "pass": "v560-site-language-pack-service-pass",
-    "entryCount": 6198,
-    "dictionaryHash": "b1bb07d0b043680d6b10b569debc6ffbbc198d993e09af7ccc2c9ba9743feca3"
+    "entryCount": 6343,
+    "dictionaryHash": "80957e12b24881e884efbbc78f133c4ee47e3c85fa51a3ffa93d933330f5ce47"
   }
 ]

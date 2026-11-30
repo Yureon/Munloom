@@ -1,61 +1,7 @@
-# 사이트 언어팩 묶음 / Site Language Pack Bundle
+# 사이트 언어팩 / Site language packs
 
-이 폴더의 `*.json` 파일은 txt_reader_multi v560+의 관리자 공통 언어팩 형식입니다.
+23개 언어의 전체 사전 JSON 가져오기용 복사본입니다. 서버와 오프라인 리더는 `public/scripts/offline-language/*.mjs`를 기준으로 사용합니다. 이번 v1222 검토에서 영어 기준 6,298개 키 중 언어별 누락 145개를 채웠습니다. 고유명사, 표준 및 일부 공용 용어는 영어와 동일할 수 있습니다. 자동 검증은 번역 키·변수·형식·서버/오프라인 정합성을 확인하며 원어민의 모든 문구 검수를 의미하지 않습니다.
 
-## 설치
+기본 설치 명령: `sh tools/install_site_language_packs.sh` (내장 사전에서 내보내며 기존 설치된 언어팩을 덮어쓰지 않습니다). JSON은 명시적인 가져오기에 사용할 수 있습니다. 관리자 편집 번역과 사용 여부는 유지됩니다.
 
-프로젝트 루트에서 다음을 실행합니다.
-
-```bash
-sh tools/install_site_language_packs.sh
-```
-
-기본 복사 위치:
-
-```text
-./data/site-languages
-```
-
-컨테이너 내부 기준:
-
-```text
-/app/data/site-languages
-```
-
-## 포함 언어
-
-- Arabic (`ar`)
-- Czech (`cs`)
-- German (`de`)
-- Greek (`el`)
-- Spanish (`es`)
-- French (`fr`)
-- Hindi (`hi`)
-- Indonesian (`id`)
-- Italian (`it`)
-- Japanese (`ja`)
-- Malay (`ms`)
-- Dutch (`nl`)
-- Polish (`pl`)
-- Portuguese Brazil (`pt-br`)
-- Romanian (`ro`)
-- Russian (`ru`)
-- Swedish (`sv`)
-- Thai (`th`)
-- Turkish (`tr`)
-- Ukrainian (`uk`)
-- Vietnamese (`vi`)
-- Chinese Simplified (`zh-cn`)
-- Chinese Traditional (`zh-tw`)
-
-## 품질 기준
-
-- 관리자/리더/검색/설정의 핵심 UI 레이블 위주로 번역했습니다.
-- v755에서 기본 제공 23개 언어팩 모두에 환경설정·리더·계정·수동 메타데이터·중복 판본·휴지통 등 고빈도 UI 문구 23개를 추가했습니다.
-- 모든 문구를 완전 번역한 것은 아닙니다.
-- 누락된 문구는 앱의 기본 영어 fallback으로 표시됩니다.
-- 운영 전 원어민 검수를 권장합니다.
-
-## 편집
-
-관리자 페이지의 `언어팩` 탭에서 각 언어팩을 편집할 수 있습니다.
+23 full JSON import dictionaries mirrored from the canonical bundled browser modules. All 6,298 English catalog keys are covered. Existing owner overrides are preserved; native-speaker review remains recommended.

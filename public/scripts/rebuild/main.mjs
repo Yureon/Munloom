@@ -70,6 +70,7 @@ async function runBoot(options = {}) {
   // Fetch the boot-only appearance runtime while server state is in flight. Applying it
   // still waits for the existing server-state hydration boundary below.
   const appearanceRuntimeRequest = import('./features/settings/appearance-runtime.mjs');
+  const serverLanguageRequest = isLocalLibrary ? Promise.resolve(null) : import('./features/settings/site-language-runtime.mjs').then(m=>m.fetchServerDefaultLanguage());
   const state = createState({ profile });
   if(isLocalLibrary){state.prefs.readerCache=false;state.prefs.preprocess={};state.isLocalReader=true;document.body.dataset.localReader='true';}
   state.userId = String(scopeBootstrap?.snapshot?.userId || '');
@@ -135,6 +136,8 @@ async function runBoot(options = {}) {
   await import('./features/sync/server-state-hydration.mjs').then(module => module.hydrateServerState(app, { serverStateRequest, deferPendingWrites:!isLocalLibrary }));
   if(isLocalLibrary){const localBookData=await import('./local/book-data.mjs');app.localBookEdit=localBookData.persistLocalBookEdit;state.localBookDataBaseline=localBookData.localBookSnapshot(state);await localBookData.recoverLocalBookEdits(app);}
   if(isLocalLibrary){state.prefs.readerCache=false;state.prefs.preprocess={};}
+  const languageRuntime=await import('./features/settings/site-language-runtime.mjs');
+  state.serverDefaultLanguage=(await serverLanguageRequest)?.language||languageRuntime.readCachedServerDefaultLanguage();
   if(isLocalLibrary){
     // Use the last settings used on this *browser/device* even when no network
     // or account session exists. Device switches never alter local reading data.
@@ -152,7 +155,8 @@ async function runBoot(options = {}) {
     // Do not persist this temporary override into account-synced preferences.
     try{
       const override=localStorage.getItem('txtReaderOfflineLanguage');
-      const fallback=localStorage.getItem('txtReaderLastAccountLanguage')||localStorage.getItem('txtReaderServerDefaultLanguage');
+      const last=localStorage.getItem('txtReaderLastAccountLanguage');
+      const fallback=last&&last!=='auto'?last:state.serverDefaultLanguage;
       const chosen=override&&override!=='follow'?override:fallback;
       if(chosen){
         state.prefs.siteLanguage=(await import('./features/settings/site-language-runtime.mjs')).normalizeSiteLanguage(chosen);

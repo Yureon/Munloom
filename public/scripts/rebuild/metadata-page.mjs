@@ -390,7 +390,8 @@ async function hydrateMetadataPageTheme() {
   refreshMetadataGamepad.refresh?.();
   document.documentElement.dataset.metadataThemeBootstrap = payload?.pass || METADATA_USER_THEME_BOOTSTRAP_PASS;
   applyPageTheme();
-  const {applySiteLanguage,installSiteLanguageRuntime,ensureEnglishMap} = await import('./features/settings/site-language-runtime.mjs');
+  const {applySiteLanguage,installSiteLanguageRuntime,ensureEnglishMap,fetchServerDefaultLanguage,readCachedServerDefaultLanguage} = await import('./features/settings/site-language-runtime.mjs');
+  appState.serverDefaultLanguage=(await fetchServerDefaultLanguage())?.language||readCachedServerDefaultLanguage();
   const languageApp = { state:appState, els:{} };
   applySiteLanguage(languageApp);
   installSiteLanguageRuntime(languageApp);

@@ -64,3 +64,20 @@ body.modal-layer-open #novel-list{overscroll-behavior:contain;}
 [data-modal-a11y-pass] :is(button,[href],input,select,textarea,[tabindex]):focus-visible{outline:2px solid var(--accent2);outline-offset:2px;}
 /* v915: confirmation/name-entry sheets stay inside the visible keyboard area. */
 @media(max-width:640px),(pointer:coarse){.ui-dialog-panel{max-height:100%}}
+
+/* v1222: modal bounds use the visible viewport, with native/manual safe areas
+   reserved once at the outside edge (not again inside the panel). */
+:root{
+  --modal-safe-top:calc(8px + max(0px,env(safe-area-inset-top,0px),var(--app-safe-top,0px),var(--reader-top-safe-inset,0px)));
+  --modal-safe-bottom:calc(8px + max(0px,env(safe-area-inset-bottom,0px),var(--reader-bottom-safe-extra,0px)));
+  --modal-safe-left:max(8px,env(safe-area-inset-left,0px));
+  --modal-safe-right:max(8px,env(safe-area-inset-right,0px));
+  --modal-safe-width:max(0px,calc(var(--app-vw,100vw) - var(--modal-safe-left) - var(--modal-safe-right)));
+  --modal-safe-height:max(0px,calc(var(--app-vh,100dvh) - var(--modal-safe-top) - var(--modal-safe-bottom)));
+}
+@media(max-width:760px),(max-height:500px),(pointer:coarse){
+  html body .ui-dialog-overlay{padding:var(--modal-safe-top) var(--modal-safe-right) var(--modal-safe-bottom) var(--modal-safe-left);}
+  html body .ui-dialog-overlay>.ui-dialog-panel{max-height:100%;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:16px;}
+  html body .ui-dialog-overlay>.ui-dialog-panel>.ui-dialog-content{flex:1 0 auto;max-height:60vh;max-height:calc(var(--modal-safe-height)*.6);}
+  html body .ui-dialog-overlay>.ui-dialog-panel>.ui-dialog-actions{flex-wrap:wrap;}
+}

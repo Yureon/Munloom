@@ -1,5 +1,7 @@
 const { APP_ORIGIN, REQUIRE_STRICT_ORIGIN } = require('./env');
 
+const { requestProxyContext } = require('../services/request-proxy-policy');
+
 function stripWrappingQuotes(value) {
   const raw = String(value || '').trim();
   if (raw.length >= 2) {
@@ -41,7 +43,7 @@ function getAllowedOrigins(req) {
   const list = uniqueOrigins(splitOriginList(APP_ORIGIN));
 
   const fallbackOrigin = req && req.get && req.get('host')
-    ? normalizeOrigin(`${req.protocol}://${req.get('host')}`)
+    ? normalizeOrigin(`${requestProxyContext(req).protocol}://${req.get('host')}`)
     : '';
 
   if (list.length === 0 && fallbackOrigin && shouldUseHostFallbackOrigin()) {

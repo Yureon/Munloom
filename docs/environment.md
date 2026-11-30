@@ -21,9 +21,9 @@
 | `PORT` | 1~65535 정수 (설치기) | 호스트 포트, 표준 Compose 내부는 3000 고정. |
 | `URL`, `APP_ORIGIN` | `http(s)://host[:port]` | 정확한 사용 출처. 서버는 두 값을 합쳐 쉼표 구분 Origin 목록으로 판정합니다. 실제 사용하는 주소만 지정합니다. |
 | `REQUIRE_STRICT_ORIGIN` | `0`, `1` | 운영 시 `1` 유지. |
-| `TRUST_PROXY` | 빈값 또는 `0`/`false`/`off`/`no` | direct에서는 false. 프록시 모드에서 빈값은 CIDR 기반 Express 신뢰 정책, false 계열은 Express trust proxy 해제. 다른 값도 전체 신뢰가 아니라 CIDR 정책입니다. 클라이언트 IP 판정은 별도 규칙도 사용합니다. |
-| `TRUSTED_PROXY_CIDRS` | 쉼표 구분 IPv4/IPv6 주소 또는 CIDR | 실제로 앱에 연결하는 직전 프록시만 좁게 지정. 설치기는 `/0`을 거부합니다. 수동 기본 예시의 넓은 Docker CIDR을 무조건 신뢰하지 마세요. |
-| `CLIENT_IP_HEADER` | 빈값 또는 신뢰 프록시가 재작성하는 헤더 이름 | trusted-proxy에서 예: `X-Real-IP`. cloudflare-tunnel은 신뢰된 직전 프록시에서 `CF-Connecting-IP` 우선. direct는 전달 헤더를 신뢰하지 않습니다. |
+| `TRUST_PROXY` | 빈값 또는 `0`/`false`/`off`/`no` | direct에서는 false. 프록시 모드에서 빈값은 CIDR 기반 Express 신뢰 정책, false 계열은 Express 및 인증·IP·Origin·OPDS의 전달 헤더 신뢰를 모두 해제합니다. 다른 값도 전체 신뢰가 아니라 CIDR 정책입니다. |
+| `TRUSTED_PROXY_CIDRS` | 쉼표 구분 IPv4/IPv6 주소 또는 CIDR | 실제로 앱에 연결하는 직전 프록시만 좁게 지정. 서버는 `/0` 및 잘못된 CIDR이 포함된 명시적 설정을 신뢰하지 않습니다. 수동 기본 예시의 넓은 Docker CIDR을 무조건 신뢰하지 마세요. |
+| `CLIENT_IP_HEADER` | 빈값 또는 신뢰 프록시가 재작성하는 헤더 이름 | trusted-proxy에서 예: `X-Real-IP`. cloudflare-tunnel은 신뢰된 직전 프록시에서 `CF-Connecting-IP` 우선. direct는 전달 헤더를 신뢰하지 않습니다. 단일 IP 헤더는 프록시가 덮어써야 합니다. X-Forwarded-For는 Express가 검증한 체인 결과를 사용합니다. |
 | `ALLOW_CLOUDFLARE_INSIGHTS` | `0`, `1` | CSP의 Cloudflare 분석 스크립트 허용. 필요할 때만 활성. |
 | `ALLOW_BLOB_WORKER` | `0`, `1` | blob Worker CSP 허용. 필요할 때만 활성. |
 | `CLOUDFLARE_TUNNEL_TOKEN` | 빈값 또는 실제 Tunnel 토큰 | 별도 Tunnel Compose 예제 전용. 비밀값입니다. |
@@ -189,3 +189,25 @@ node tools/migrate_env.js --apply
 | `NO_COLOR` | 설정 시 ANSI 색상 사용 안 함 (화면 전체 갱신 자체를 끄려면 `--plain`) |
 
 예: `TXT_READER_BUILD_TIMEOUT_SECONDS=14400 bash update.sh`. 실제 원인을 진단하기 전에 무작정 제한 시간을 늘리지 마세요. 자세한 사용법은 [업데이트](UPDATE.md)를 참고하세요.
+
+
+## P0 proxy trust boundary (v1222)
+
+- `TRUST_PROXY=` enables CIDR-based forwarding only in proxy modes; `0/false/off/no` disables all forwarded scheme and IP trust, including `CF-Visitor` and explicit `CLIENT_IP_HEADER`. Native socket TLS is still accepted.
+- A nonempty CIDR list containing an invalid entry or `/0` trusts no peers. Empty or unset CIDRs default to loopback, including in all Compose examples. Existing explicit CIDRs are preserved. Prefer one exact immediate proxy IP (`/32` or `/128`); confirm the actual source after Docker/NAT.
+- `X-Forwarded-Proto` must contain one scheme; a comma-separated or duplicate value is not accepted as HTTPS evidence. `CF-Visitor` fallback is only available in `cloudflare-tunnel` from a trusted immediate peer.
+- Explicit client-IP headers must contain one valid IP. `X-Forwarded-For` uses Express's CIDR-validated chain. A trusted proxy must overwrite client-controlled forwarding headers; trust does not authenticate Cloudflare itself. Block direct backend and proxy bypass paths.
+- Authentication, origin fallback, OPDS transport, diagnostics and IP rate limiting now share this policy. Test login through the normal external origin after updating.
+
+English environment template: `.env.example.en` has the same assignments as `.env.example`. To migrate existing settings without overwriting values, run:
+
+```sh
+node tools/migrate_env.js --template .env.example.en --check
+node tools/migrate_env.js --template .env.example.en --apply
+```
+
+The updater continues to use the Korean template by default. Comment-only changes do not require recreation.
+
+### 환경설정 언어 및 고급 기본값
+
+`install.sh --lang en`은 `.env.example.en`, `--lang ko`는 `.env.example`을 사용합니다. 업데이트는 기존 파일의 언어 표시를 자동 인식합니다. 고급 기본값은 주석 처리되어 필요한 경우에만 활성화합니다. 기존 사용자 설정은 자동 삭제하지 않습니다. 표준 Compose에서만 `node tools/migrate_env.js --prune-defaults --check`로 정리 대상을 확인한 뒤, 원할 때 `node tools/migrate_env.js --prune-defaults --apply`로 백업 후 적용하세요. 사용자 정의 Compose 및 셸 환경 덮어쓰기는 먼저 검토하세요.

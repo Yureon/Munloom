@@ -1,5 +1,7 @@
 
-const { createTrustedProxyPredicate, parseTrustedProxyCidrs, V676_TRUSTED_PROXY_SOURCE_PASS } = require('../services/trusted-proxy-policy');
+const { parseTrustedProxyCidrs, V676_TRUSTED_PROXY_SOURCE_PASS } = require('../services/trusted-proxy-policy');
+
+const { resolveProxyTrust, deploymentMode: normalizeDeploymentMode } = require('../services/request-proxy-policy');
 
 const KNOWN_INSECURE_SECRET_VALUES = new Set([
   'change_this_to_14_chars_or_more',
@@ -24,12 +26,6 @@ function joinConfiguredOrigins() {
     .filter(function(value) { return typeof value === 'string' && value.trim(); })
     .join(',')
     .trim();
-}
-
-function normalizeDeploymentMode(value) {
-  const raw = String(value || '').trim().toLowerCase();
-  if (raw === 'trusted-proxy' || raw === 'cloudflare-tunnel' || raw === 'direct') return raw;
-  return 'direct';
 }
 
 function parseNonNegativeInteger(value, fallback) {
@@ -146,10 +142,7 @@ function assertProductionSecretPolicy(options = {}) {
 }
 
 function resolveTrustProxyValue(mode = DEPLOYMENT_MODE) {
-  if (mode === 'direct') return false;
-  const raw = String(process.env.TRUST_PROXY == null ? '' : process.env.TRUST_PROXY).trim().toLowerCase();
-  if (raw && ['0','false','off','no'].includes(raw)) return false;
-  return createTrustedProxyPredicate(process.env.TRUSTED_PROXY_CIDRS);
+  return resolveProxyTrust(mode);
 }
 
 // APP_ORIGIN and URL are both accepted for compatibility. When both are set,

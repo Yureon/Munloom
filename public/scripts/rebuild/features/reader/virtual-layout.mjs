@@ -8,7 +8,7 @@ import { buildVirtualRowDomSignature } from './virtual-row-signature.mjs';
 import { READER_MULTI_FILE_BODY_ANCHOR_PASS, READER_VIRTUAL_SCROLL_STABILITY_PASS, applyVirtualScrollAnchor, captureVirtualScrollAnchor } from './virtual-scroll-stability.mjs';
 import { READER_RENDER_WINDOW_ANCHOR_PASS, captureVirtualRenderWindowAnchor, syncVirtualSpacerHeights } from './virtual-render-stability.mjs';
 import { READER_ACTIVE_RENDER_WINDOW_PIN_PASS, resolveStableVirtualRenderRange } from './virtual-window-range-stability.mjs';
-import { READER_VIRTUAL_ANCHOR_UTILS_PASS, estimateVirtualAnchorDeltaCore, pruneVirtualMeasureCacheByIds, pruneVirtualRowElementPoolByIds, resolveAnchorRowSnapshot, shiftRenderedIndex, pruneVirtualMeasureCacheState, pruneVirtualRowElementPoolState } from './virtual-layout-anchor-utils.mjs';
+import { READER_VIRTUAL_ANCHOR_UTILS_PASS, estimateVirtualAnchorDeltaCore, pruneVirtualMeasureCacheByIds, pruneVirtualRowElementPoolByIds, resolveAnchorRowSnapshot, shiftRenderedIndex, pruneVirtualMeasureCacheState, pruneVirtualRowElementPoolState, readVirtualAnchorOffsetPx, isReaderNearVirtualBottom, resolveEpisodeBottomAnchorThreshold, capturePositionCorrectionScope, isPositionCorrectionScopeCurrent } from './virtual-layout-anchor-utils.mjs';
 import { READER_ANCHOR_TRACE_EXPORT_PASS, READER_ANCHOR_TRACE_LOW_OVERHEAD_PASS, READER_ANCHOR_TRACE_LIMIT, READER_VIRTUAL_ANCHOR_TRACE_MODULE_PASS, nowForDiagnostics, traceAnchorResult, traceCapturedAnchor } from './virtual-anchor-trace.mjs';
 import { READER_ROW_MEASURED_MARGIN_HEIGHT_PASS, READER_VIRTUAL_ROW_MEASUREMENT_MODULE_PASS, collectVirtualMeasureUpdates, estimateRowHeight } from './virtual-row-measurement.mjs';
 import { READER_VELOCITY_BUFFER_PASS, READER_VIRTUAL_RENDER_WINDOW_MODULE_PASS, canReuseRenderedWindow, findVisibleRange, getVirtualOverscanPx } from './virtual-render-window.mjs';
@@ -112,10 +112,6 @@ const VIRTUAL_APPEND_CORRECTION_GUARD_GRACE_MS = 1200;
 const VIRTUAL_APPEND_CORRECTION_GUARD_SETTLE_MS = 520;
 const VIRTUAL_APPEND_CORRECTION_GUARD_MIN_DELTA_PX = 1;
 const VIRTUAL_APPEND_SEAM_ANCHOR_CORRECTION_GRACE_MS = 1400;
-const VIRTUAL_EPISODE_BOTTOM_ANCHOR_MIN_PX = 900;
-const VIRTUAL_EPISODE_BOTTOM_ANCHOR_VIEWPORT_MULTIPLIER = 2.2;
-const VIRTUAL_EPISODE_BOTTOM_ANCHOR_CHUNK_RATIO = 0.12;
-const VIRTUAL_EPISODE_BOTTOM_ANCHOR_MAX_PX = 4200;
 const VIRTUAL_ACTIVE_RENDER_PATCH_MAX_EDGE_ROWS = 72;
 const VIRTUAL_ACTIVE_RETAIN_LEADING_GRACE_MS = 900;
 const VIRTUAL_ACTIVE_RETAIN_LEADING_MAX_ROWS = 420;
@@ -590,11 +586,6 @@ function estimateVirtualAnchorDelta(reader = null, rows = [], prefix = [], ancho
   return estimateVirtualAnchorDeltaCore(reader, rows, prefix, anchor, offsetPx, VIRTUAL_SCROLL_STABILITY_ANCHOR_OFFSET_PX);
 }
 
-function readVirtualAnchorOffsetPx(anchor = null) {
-  const offset = Number(anchor?.offsetPx);
-  if (!Number.isFinite(offset)) return 0;
-  return anchor?.bodyAnchorAdjusted ? offset : Math.max(0, offset);
-}
 
 const recordBodyAnchorInertiaRetain = createVirtualDiagnosticRecorder({ pass:READER_BODY_ANCHOR_INERTIA_RETAIN_PASS, passField:'bodyAnchorInertiaRetainPass', lastField:'lastBodyAnchorInertiaRetain', missing:'null' });
 
@@ -2005,12 +1996,6 @@ function schedulePrependRebuildAnchorRecheck(app, anchor) {
   });
 }
 
-function isReaderNearVirtualBottom(reader) {
-  const scrollHeight = Math.max(0, Number(reader?.scrollHeight) || 0);
-  const scrollTop = Math.max(0, Number(reader?.scrollTop) || 0);
-  const clientHeight = Math.max(1, Number(reader?.clientHeight) || 1);
-  return scrollHeight - scrollTop - clientHeight < Math.max(240, clientHeight * 0.5);
-}
 
 export function snapshotVirtualScroll(app) {
   const v = ensureVirtualState(app);
@@ -2660,16 +2645,6 @@ function getPooledVirtualRow(app, row) {
   return el;
 }
 
-function resolveEpisodeBottomAnchorThreshold(reader, bounds = null) {
-  const viewport = Math.max(1, Number(reader?.clientHeight) || 1);
-  const chunkHeight = Math.max(1, Number(bounds?.height) || 1);
-  const dynamic = Math.max(
-    VIRTUAL_EPISODE_BOTTOM_ANCHOR_MIN_PX,
-    viewport * VIRTUAL_EPISODE_BOTTOM_ANCHOR_VIEWPORT_MULTIPLIER,
-    chunkHeight * VIRTUAL_EPISODE_BOTTOM_ANCHOR_CHUNK_RATIO
-  );
-  return Math.max(VIRTUAL_EPISODE_BOTTOM_ANCHOR_MIN_PX, Math.min(VIRTUAL_EPISODE_BOTTOM_ANCHOR_MAX_PX, dynamic));
-}
 
 function captureEpisodeBottomAnchor(app, options = {}) {
   const v = ensureVirtualState(app);
@@ -2816,13 +2791,7 @@ function recordEpisodeBottomAnchor(v, anchor = null, result = {}) {
   return v.lastEpisodeBottomAnchor;
 }
 
-function capturePositionCorrectionScope(app) {
-  return { current:app.state.current, session:app.state.readerSessionId, chapter:app.state.current?.chapterView, input:Number(app.state.readerPositionInputVersion)||0 };
-}
 
-function isPositionCorrectionScopeCurrent(app, scope) {
-  return app.state.current === scope.current && app.state.readerSessionId === scope.session && app.state.current?.chapterView === scope.chapter && (Number(app.state.readerPositionInputVersion)||0)===scope.input;
-}
 
 function scheduleEpisodeBottomAnchorRecheck(app, anchor = null, phase = 'episode-bottom-raf') {
   const v = ensureVirtualState(app);

@@ -21,34 +21,11 @@ const TXT_READER_MULTI_AUTH_IP_LIMIT_PASS = 'v535-auth-ip-wide-rate-limit-pass';
 const TXT_READER_MULTI_PASSWORD_CHANGE_LIMIT_PASS = 'v622-password-change-rate-limit-pass';
 const PRODUCTION_PASSWORD_MIN_LENGTH = OWNER_PASSWORD_MIN_LENGTH;
 function isProductionRuntime() { return process.env.NODE_ENV === 'production'; }
-function getForwardedProto(req) {
-  const raw = String(req && req.get && req.get('x-forwarded-proto') || '').trim().toLowerCase();
-  return raw.split(',')[0].trim();
-}
-function deploymentMode() { return String(process.env.DEPLOYMENT_MODE || 'direct').trim().toLowerCase(); }
-function isCloudflareTunnelMode() { return deploymentMode() === 'cloudflare-tunnel'; }
+// Scheme headers (x-forwarded-proto and CF-Visitor) use the shared peer policy.
+const { deploymentMode, requestProxyContext, getForwardedProto, getCloudflareVisitorScheme } = require('../services/request-proxy-policy');
 function isTrustedProxyMode() { return deploymentMode() !== 'direct'; }
-
-function getCloudflareVisitorScheme(req) {
-  const raw = String(req && req.get && req.get('cf-visitor') || '').trim();
-  if (!raw) return '';
-  try {
-    const parsed = JSON.parse(raw);
-    return String(parsed && parsed.scheme || '').trim().toLowerCase();
-  } catch (error) {
-    return '';
-  }
-}
-function isCloudflareVisitorHttps(req) {
-  return isCloudflareTunnelMode() && getCloudflareVisitorScheme(req) === 'https';
-}
-function isRequestSecure(req) {
-  if (!req) return false;
-  if (req.secure === true) return true;
-  if (String(req.protocol || '').toLowerCase() === 'https') return true;
-  if (isTrustedProxyMode() && getForwardedProto(req) === 'https') return true;
-  return isCloudflareVisitorHttps(req);
-}
+function isCloudflareVisitorHttps(req) { return requestProxyContext(req).cloudflareVisitorHttpsTrusted; }
+function isRequestSecure(req) { return requestProxyContext(req).secure; }
 function createProductionHttpsDiagnostic(req) {
   return {
     pass: LOGIN_PRODUCTION_HTTPS_DIAGNOSTIC_PASS,
@@ -59,6 +36,7 @@ function createProductionHttpsDiagnostic(req) {
     cloudflareVisitorScheme: getCloudflareVisitorScheme(req),
     cloudflareVisitorHttpsTrusted: isCloudflareVisitorHttps(req),
     cloudflareVisitorHttpsTrustPass: CLOUDFLARE_VISITOR_HTTPS_TRUST_PASS,
+    trustedProxySource: requestProxyContext(req).trusted,
     secure: isRequestSecure(req)
   };
 }

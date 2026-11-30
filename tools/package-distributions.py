@@ -4,17 +4,17 @@ import argparse,json,os,re,zipfile,tempfile,subprocess,sys,shutil
 from pathlib import Path
 from collections import defaultdict
 ROOT=Path(__file__).resolve().parents[1]
-ROOT_FILES=set('.dockerignore .env.example .gitignore .npmrc AGENTS.md CHANGELOG.md LICENSE.md NOTICE.md THIRD-PARTY-NOTICES.md CONTRIBUTING.md SECURITY.md README.en.md Dockerfile Makefile README.md docker-compose.yml docker-compose.example.yml docker-compose.cloudflare-tunnel.example.yml docker-entrypoint.sh frontend-build-receipt.json install.sh update.sh package.json package-lock.json server.js'.split())
+ROOT_FILES=set('.dockerignore .env.example .env.example.en .gitignore .npmrc AGENTS.md CHANGELOG.md LICENSE.md NOTICE.md THIRD-PARTY-NOTICES.md CONTRIBUTING.md SECURITY.md README.en.md Dockerfile Makefile README.md docker-compose.yml docker-compose.example.yml docker-compose.cloudflare-tunnel.example.yml docker-entrypoint.sh frontend-build-receipt.json install.sh update.sh package.json package-lock.json server.js'.split())
 APP_DIRS={'server','public','native-image-deps','extensions','site-language-packs','third-party'}
-DOCS={'docs/README.md','docs/INSTALL.md','docs/UPDATE.md','docs/USER-GUIDE.md','docs/PUBLICATION.md','docs/DEPENDENCY-REFRESH.md','docs/environment.md','docs/ARCHITECTURE.md'}
-TOOLS={'tools/'+n for n in '''audit-third-party.py checks/third-party-evidence-smoke.py collect-image-license-evidence.sh update.sh update-console.js check-update-host.sh prebuilt-source-proof.js run-image-fixture.sh migrate_env.js prepare-native-image-deps.sh build-rust-wasm.sh build-frontend-bundles.js frontend-build-proof.js sync-bundled-release-assets.js prune-unused-assets.js generate-pwa-content-hashes.js build-local-offline-packs.mjs qualify-image-docker.sh install_site_language_packs.sh fix_docker_data_permissions.sh checks/v1185-regression-runner.js checks/v1185-regression-suites.json checks/regression-process.js checks/v1192-comic-native-smoke.js checks/v1222-shared-local-metadata-browser.js'''.split()}
+DOCS={'docs/README.md','docs/INSTALL.md','docs/UPDATE.md','docs/USER-GUIDE.md','docs/PUBLICATION.md','docs/DEPENDENCY-REFRESH.md','docs/environment.md','docs/ENVIRONMENT-AUDIT.md','docs/QUALITY-VALIDATION.md','docs/ARCHITECTURE.md'}
+TOOLS={'tools/'+n for n in '''audit-third-party.py checks/third-party-evidence-smoke.py collect-image-license-evidence.sh collect-rust-license-evidence.sh checks/v1222-vendor-provenance.sh update.sh update-console.js check-update-host.sh prebuilt-source-proof.js run-image-fixture.sh migrate_env.js prepare-native-image-deps.sh build-rust-wasm.sh build-frontend-bundles.js frontend-build-proof.js sync-bundled-release-assets.js prune-unused-assets.js generate-pwa-content-hashes.js build-local-offline-packs.mjs qualify-image-docker.sh install_site_language_packs.sh fix_docker_data_permissions.sh checks/v1185-regression-runner.js checks/v1185-regression-suites.json checks/regression-process.js checks/v1192-comic-native-smoke.js checks/v1222-shared-local-metadata-browser.js checks/v1222-independent-measurement-browser.py checks/v1222-local-measurement-idb-browser.py checks/v1222-perf-observation.mjs checks/v1222-mobile-modal-bounds-browser.py checks/v1222-language-completion-browser.py checks/v1222-server-default-language-browser.py checks/v1222-service-observation.py'''.split()}
 def inventory(root=ROOT):
     paths={}
     for d,dirs,files in os.walk(root):
         dirs[:]=sorted(n for n in dirs if n not in {'.git','node_modules','data','target','coverage','.cache','__pycache__'} and not n.startswith(('.bundle-stage-','.bundles-backup-','.bundle-move-','.lock-stage.')))
         for f in sorted(files):
             p=Path(d)/f;rel=p.relative_to(root).as_posix()
-            if f=='.env' or (f.startswith('.env.') and f!='.env.example') or f in {'.install-pending','.compose-build.json','.DS_Store'} or f.endswith(('.log','.zip','.pyc')) or f.startswith('frontend-build-receipt.json.tmp-'):continue
+            if f=='.env' or (f.startswith('.env.') and f not in {'.env.example','.env.example.en'}) or f in {'.install-pending','.compose-build.json','.DS_Store'} or f.endswith(('.log','.zip','.pyc')) or f.startswith('frontend-build-receipt.json.tmp-'):continue
             if p.is_symlink() or not p.is_file():raise RuntimeError(f'Non-regular file: {rel}')
             paths[rel]=p
     return paths
@@ -22,7 +22,7 @@ def inventory(root=ROOT):
 def deployment(paths):
     suites=json.loads(paths['tools/checks/v1185-regression-suites.json'].read_text())
     seeds=TOOLS|{'tools/checks/'+name for group in ('core','extended','imageDocker','requiresPreviousRelease') for name in suites[group]}
-    keep=ROOT_FILES|DOCS|seeds|({'.gitattributes','LICENSE','LICENSE.md','NOTICE','NOTICE.md','PRIVATE_DEPLOYMENT_ONLY','PRIVATE-DEPLOYMENT.md'}&paths.keys())|{n for n in paths if n.split('/')[0] in APP_DIRS or n.startswith(('tools/fixtures/','tools/test-fixtures/','tools/checks/fixtures/','tools/checks/helpers/','docs/validation/v1218-'))}
+    keep=ROOT_FILES|DOCS|seeds|({'.gitattributes','LICENSE','LICENSE.md','NOTICE','NOTICE.md','PRIVATE_DEPLOYMENT_ONLY','PRIVATE-DEPLOYMENT.md'}&paths.keys())|{n for n in paths if n.split('/')[0] in APP_DIRS or n.startswith(('tools/fixtures/','tools/test-fixtures/','tools/checks/fixtures/','tools/checks/helpers/','docs/validation/v1218-','docs/validation/v1222-language-completion-'))}
     if keep-paths.keys():raise RuntimeError(f'Missing deployment inputs: {sorted(keep-paths.keys())}')
     # Conservative literal dependency closure for current gates; not historical registry names.
     candidates=defaultdict(set)
@@ -67,7 +67,7 @@ def main():
     write_zip(out/f'txt_reader_{label}_deploy.zip',paths,deploy,deploy_only=True)
     write_zip(out/f'txt_reader_{label}_full.zip',paths,set(paths))
     if args.github_candidate:
-        extra={'tools/package-distributions.py','tools/scan-publication.py','tools/checks/ci-install-update.sh','tools/checks/v1222-install-flow-fixture.py','tools/checks/prebuilt-source-proof-smoke.js','tools/checks/public-custom-providers-http-smoke.js','tools/checks/public-custom-providers-smoke.js','tools/checks/public-custom-providers-durable-smoke.js','tools/checks/public-custom-providers-collection-smoke.js','tools/stage-dependency-refresh.py','tools/stage-dependency-refresh.sh','tools/qa-dependency-refresh.py','tools/checks/qa-dependency-refresh-smoke.py','tools/checks/dependency-runtime-identity.js','tools/checks/dependency-runtime-identity-smoke.js','tools/checks/async-route-v610-smoke.js','tools/checks/dependency-refresh-policy-smoke.py','docs/DEPENDENCY-REFRESH.md'}|{n for n in paths if n.startswith(('.github/','tools/verified-npm-locks/'))}
+        extra={'tools/package-distributions.py','tools/scan-publication.py','tools/scan-git-history.py','tools/checks/v1222-quality-tools-smoke.py','tools/checks/ci-install-update.sh','tools/checks/v1222-install-flow-fixture.py','tools/checks/prebuilt-source-proof-smoke.js','tools/checks/public-custom-providers-http-smoke.js','tools/checks/public-custom-providers-smoke.js','tools/checks/public-custom-providers-durable-smoke.js','tools/checks/public-custom-providers-collection-smoke.js','tools/stage-dependency-refresh.py','tools/stage-dependency-refresh.sh','tools/qa-dependency-refresh.py','tools/checks/qa-dependency-refresh-smoke.py','tools/checks/dependency-runtime-identity.js','tools/checks/dependency-runtime-identity-smoke.js','tools/checks/async-route-v610-smoke.js','tools/checks/dependency-refresh-policy-smoke.py','docs/DEPENDENCY-REFRESH.md'}|{n for n in paths if n.startswith(('.github/','tools/verified-npm-locks/'))}
         if extra-paths.keys():raise RuntimeError(f'Missing GitHub candidate inputs: {sorted(extra-paths.keys())}')
         target=out/f'txt_reader_{label}_github_candidate.zip'
         if 'server/public-edition.json' in paths:

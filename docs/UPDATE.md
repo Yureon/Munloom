@@ -100,3 +100,7 @@ curl --max-time 5 -sS http://127.0.0.1:3000/healthz
 ```
 
 실제 공개 포트에 맞춰 수정합니다. 업데이트 이후 브라우저/PWA의 기존 탭은 새로고침합니다. 브라우저 캐시와 로컬 서재 데이터는 다르므로 문제 해결 과정에서 사이트 데이터를 일괄 삭제하지 마세요.
+
+### 환경설정 언어 및 고급 기본값
+
+`install.sh --lang en`은 `.env.example.en`, `--lang ko`는 `.env.example`을 사용합니다. 업데이트는 기존 파일의 언어 표시를 자동 인식합니다. 고급 기본값은 주석 처리되어 필요한 경우에만 활성화합니다. 기존 사용자 설정은 자동 삭제하지 않습니다. 표준 Compose에서만 `node tools/migrate_env.js --prune-defaults --check`로 정리 대상을 확인한 뒤, 원할 때 `node tools/migrate_env.js --prune-defaults --apply`로 백업 후 적용하세요. 사용자 정의 Compose 및 셸 환경 덮어쓰기는 먼저 검토하세요.

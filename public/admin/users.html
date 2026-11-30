@@ -4,18 +4,18 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TxT Reader Multi · 사용자 관리</title>
-  <link href="/asset-revisions/9a0671e787e3/styles/admin-users.css?v=rebuild-v1222" rel="stylesheet" data-owner-css-consolidated="v746">
-  <link rel="preload" as="style" href="/asset-revisions/9a0671e787e3/styles/update-banner.css?v=rebuild-v1222" data-update-banner-critical="v651">
+  <link href="/asset-revisions/f5f3e1e38aed/styles/admin-users.css?v=rebuild-v1222" rel="stylesheet" data-owner-css-consolidated="v746">
+  <link rel="preload" as="style" href="/asset-revisions/f5f3e1e38aed/styles/update-banner.css?v=rebuild-v1222" data-update-banner-critical="v651">
   <script data-cfasync="false" src="/service-worker-register.js?v=rebuild-v1222"></script>
-  <link href="/asset-revisions/9a0671e787e3/styles/non-auth-autofill-guard.css?v=rebuild-v1222" rel="stylesheet">
-  <script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/non-auth-autofill-guard.js?v=rebuild-v1222"></script>
-  <link href="/asset-revisions/9a0671e787e3/styles/update-banner.css?v=rebuild-v1222" rel="stylesheet" data-update-banner-full="v651">
-  <link href="/asset-revisions/9a0671e787e3/styles/scroll-to-top.css?v=rebuild-v1222" rel="stylesheet">
-  <script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/scroll-to-top.js?v=rebuild-v1222" defer></script>
-<link rel="stylesheet" href="/asset-revisions/9a0671e787e3/styles/server-connection-status.css?v=rebuild-v1222">
-<script data-cfasync="false" defer src="/asset-revisions/9a0671e787e3/scripts/server-connection-status.js?v=rebuild-v1222"></script>
-<link rel="stylesheet" href="/asset-revisions/9a0671e787e3/styles/dialog-layout.css?v=rebuild-v1222">
-  <script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/keyboard-navigation.js?v=rebuild-v1222" defer></script>
+  <link href="/asset-revisions/f5f3e1e38aed/styles/non-auth-autofill-guard.css?v=rebuild-v1222" rel="stylesheet">
+  <script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/non-auth-autofill-guard.js?v=rebuild-v1222"></script>
+  <link href="/asset-revisions/f5f3e1e38aed/styles/update-banner.css?v=rebuild-v1222" rel="stylesheet" data-update-banner-full="v651">
+  <link href="/asset-revisions/f5f3e1e38aed/styles/scroll-to-top.css?v=rebuild-v1222" rel="stylesheet">
+  <script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/scroll-to-top.js?v=rebuild-v1222" defer></script>
+<link rel="stylesheet" href="/asset-revisions/f5f3e1e38aed/styles/server-connection-status.css?v=rebuild-v1222">
+<script data-cfasync="false" defer src="/asset-revisions/f5f3e1e38aed/scripts/server-connection-status.js?v=rebuild-v1222"></script>
+<link rel="stylesheet" href="/asset-revisions/f5f3e1e38aed/styles/dialog-layout.css?v=rebuild-v1222">
+  <script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/keyboard-navigation.js?v=rebuild-v1222" defer></script>
 </head>
 <body class="admin-users-page" data-owner-theme-contract="fixed-dark">
 <main>
@@ -24,7 +24,7 @@
     <h1>사용자 관리</h1>
     <p class="muted"><code>.env LOGINID / LOGINPW</code> owner 전용 콘솔입니다. 사용자·가입코드·메타데이터 공급자와 운영 상태를 관리합니다.</p>
     <div class="actions owner-console-actions">
-      <label class="owner-language-control" for="owner-site-language-select"><span>사이트 언어</span><select id="owner-site-language-select" aria-label="Owner 콘솔 사이트 언어"><option value="auto">시스템 기본</option><option value="ko">한국어</option><option value="en">English</option></select></label>
+      <label class="owner-language-control" for="owner-site-language-select"><span>서버 기본 언어</span><select id="owner-site-language-select" aria-label="서버 기본 언어" disabled><option value="auto">시스템 기본</option><option value="ko">한국어</option><option value="en">English</option></select></label><span id="owner-default-language-status" class="muted small" role="status" aria-live="polite"></span>
       <button class="primary" id="refresh-btn" type="button">새로고침</button>
       <button id="owner-library-refresh-btn" type="button">라이브러리 갱신</button>
       <button id="owner-server-restart-btn" class="danger-soft" type="button" disabled>서버 재시작</button>
@@ -176,7 +176,6 @@
 
 
   <section class="admin-section" data-admin-section="languages" hidden>
-    <section class="card" id="owner-default-language-card"><h2>로그인·오프라인 기본 언어</h2><p class="muted small">마지막 로그인 사용자 언어 설정이 없는 기기의 로그인 화면과 오프라인 앱에 적용됩니다. 사용자별 선택 및 오프라인 수동 선택이 우선합니다.</p><div class="actions"><label for="owner-default-site-language">서버 기본 언어</label><select id="owner-default-site-language"><option value="auto">브라우저 언어</option><option value="ko">한국어</option><option value="en">English</option><option value="site:ja">日本語</option><option value="site:zh-cn">简体中文</option><option value="site:zh-tw">繁體中文</option></select><button type="button" id="owner-default-language-save" class="primary">기본 언어 저장</button></div><p id="owner-default-language-status" class="status small" role="status"></p></section>
     <section class="card" id="site-language-pack-card" data-site-language-pack-admin-pass="v560-site-language-pack-admin-ui-pass">
       <div class="admin-section-heading"><div><h2 class="admin-section-title">공통 언어팩 관리</h2><p class="muted small admin-section-desc">owner가 저장한 언어팩은 모든 사용자의 사이트 언어 선택 목록에 표시됩니다. 같은 언어 코드의 사용자 정의 언어가 있으면 개인 문구가 공통 언어팩 위에 덮어씁니다.</p></div></div>
       <div class="subgrid language-pack-admin-grid">
@@ -557,31 +556,31 @@
     </div>
   </div>
 </div>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/dialogs.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/credential.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/core.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/download-policy.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/site-notice.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/sections.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/ops.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/users.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/state.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/audit.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/signup.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/actions.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/audit-actions.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/signup-actions.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/site-languages.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/state-actions.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/permissions.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/feature-permissions.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/form-workflow.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/library-cleanup-bulk.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/library-cleanup.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/library-organization.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" type="module" src="/asset-revisions/9a0671e787e3/scripts/admin/site-language-runtime.mjs?v=rebuild-v1222"></script>
-<script data-cfasync="false" type="module" src="/asset-revisions/9a0671e787e3/scripts/admin/metadata.mjs?v=rebuild-v1222"></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin/illustrated-presets.js?v=rebuild-v1222" defer></script>
-<script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/admin-users.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/dialogs.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/credential.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/core.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/download-policy.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/site-notice.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/sections.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/ops.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/users.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/state.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/audit.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/signup.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/actions.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/audit-actions.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/signup-actions.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/site-languages.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/state-actions.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/permissions.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/feature-permissions.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/form-workflow.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/library-cleanup-bulk.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/library-cleanup.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/library-organization.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" type="module" src="/asset-revisions/f5f3e1e38aed/scripts/admin/site-language-runtime.mjs?v=rebuild-v1222"></script>
+<script data-cfasync="false" type="module" src="/asset-revisions/f5f3e1e38aed/scripts/admin/metadata.mjs?v=rebuild-v1222"></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin/illustrated-presets.js?v=rebuild-v1222" defer></script>
+<script data-cfasync="false" src="/asset-revisions/f5f3e1e38aed/scripts/admin-users.js?v=rebuild-v1222" defer></script>
 </body>
 </html>

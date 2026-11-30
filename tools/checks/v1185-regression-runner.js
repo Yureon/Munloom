@@ -9,7 +9,7 @@ if(fs.existsSync(path.join(root,'data')))throw Error('Run in build staging (no l
 if(process.env.NODE_PATH||process.env.NODE_OPTIONS)throw Error('Unset NODE_PATH/NODE_OPTIONS for qualification.');
 const tests=[...suite.core,...(coreOnly?[]:suite.extended),...(historical?suite.historicalUnresolved:[])];
 if(process.env.TXT_READER_QA_CONTENT_BASELINE_ROOT&&!coreOnly)tests.push(...suite.requiresPreviousRelease);
-const actualOnly=new Set(['public-custom-providers-http-smoke.js','v1180-rust-bitmap-kernel-smoke.js','server-text-encoding-autodetect-smoke.js','v1063-download-path-security.js','v1065-local-store-smoke.mjs','v1084-recovery-and-presets.js','v1114-fingerprint-path-cache-restart-smoke.js','v1114-fingerprint-unicode-paths-smoke.js','streaming-normalization-equivalence-smoke.js','streaming-normalized-content-worker-smoke.js',...suite.requiresPreviousRelease]);
+const actualOnly=new Set(['v1222-proxy-http-smoke.js','public-custom-providers-http-smoke.js','v1180-rust-bitmap-kernel-smoke.js','server-text-encoding-autodetect-smoke.js','v1063-download-path-security.js','v1065-local-store-smoke.mjs','v1084-recovery-and-presets.js','v1114-fingerprint-path-cache-restart-smoke.js','v1114-fingerprint-unicode-paths-smoke.js','streaming-normalization-equivalence-smoke.js','streaming-normalized-content-worker-smoke.js',...suite.requiresPreviousRelease]);
 const {runFixture}=require('./regression-process');
 const seconds=process.env.TXT_READER_REGRESSION_TIMEOUT_SECONDS||'120';
 assert(/^[1-9][0-9]{0,3}$/.test(seconds)&&Number(seconds)>=30&&Number(seconds)<=1800,'Invalid regression fixture timeout (30..1800s)');

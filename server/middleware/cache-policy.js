@@ -120,6 +120,12 @@ function applyStaticCachePolicy(res, filePath) {
     return;
   }
 
+  if (/\/public\/scripts\/(?:standalone-language(?:-ja|-zh)?\.mjs|(?:offline-language|language-bootstrap)\/[a-z0-9-]+\.mjs)$/.test(normalizedPath)) {
+    if (res.getHeader && res.getHeader('X-Versioned-Static-Asset')) return;
+    setNoStore(res);
+    return;
+  }
+
   if (normalizedPath.includes('/public/scripts/rebuild/')) {
     if (res.getHeader && res.getHeader('X-Versioned-Rebuild-Asset')) return;
     // Transitive ESM imports are intentionally relative and normally do not

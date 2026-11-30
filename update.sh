@@ -84,7 +84,7 @@ if [[ -e DEPENDENCY_REFRESH_PENDING || -L DEPENDENCY_REFRESH_PENDING ]]; then
 fi
 UPDATE_CONSOLE="$ROOT/tools/update-console.js"
 [[ ! -e txt-reader/package.json ]] || fail 'Nested txt-reader/package.json found. Move/extract the inner project into the correct root first.'
-for f in package.json package-lock.json .npmrc .env.example .env Dockerfile docker-compose.yml tools/migrate_env.js tools/prepare-native-image-deps.sh frontend-build-receipt.json tools/frontend-build-proof.js tools/update-console.js; do [[ -f "$f" && ! -L "$f" ]] || fail "Missing or non-regular file: $f"; done
+for f in package.json package-lock.json .npmrc .env.example .env.example.en .env Dockerfile docker-compose.yml tools/migrate_env.js tools/prepare-native-image-deps.sh frontend-build-receipt.json tools/frontend-build-proof.js tools/update-console.js; do [[ -f "$f" && ! -L "$f" ]] || fail "Missing or non-regular file: $f"; done
 for d in server public tools native-image-deps data; do [[ -d "$d" && ! -L "$d" ]] || fail "Missing or symlink directory: $d"; done
 [[ -z ${NODE_OPTIONS:-} && -z ${NODE_PATH:-} ]] || fail 'Unset NODE_OPTIONS and NODE_PATH before building.'
 node -e 'const [a,b,c]=process.versions.node.split(".").map(Number);if(a!==24||b<22||(b===22&&c<1))throw Error("Node >=24.22.1 <25 required");require("node:sqlite")'
@@ -202,7 +202,7 @@ fi
 frontend_input_digest(){ node -e 'const p=require("./tools/frontend-build-proof");console.log(p.sourceDigest()+":"+p.outputDigest())'; }
 original_frontend=$(frontend_input_digest)
 step rsync -a --exclude='node_modules/' --exclude='target/' --exclude='/server/native/*/*.wasm' --exclude='/server/services/metadata-site-adapter-providers/' --exclude='/server/resources/language-packs/*.json' \
-  server public tools native-image-deps docs extensions site-language-packs third-party update.sh README.md AGENTS.md LICENSE.md NOTICE.md THIRD-PARTY-NOTICES.md package.json package-lock.json .npmrc .env.example Dockerfile docker-compose.yml docker-entrypoint.sh server.js .dockerignore frontend-build-receipt.json "$STAGE/"
+  server public tools native-image-deps docs extensions site-language-packs third-party update.sh README.md AGENTS.md LICENSE.md NOTICE.md THIRD-PARTY-NOTICES.md package.json package-lock.json .npmrc .env.example .env.example.en Dockerfile docker-compose.yml docker-compose.example.yml docker-compose.cloudflare-tunnel.example.yml docker-entrypoint.sh server.js .dockerignore frontend-build-receipt.json "$STAGE/"
 cp -a -- .env "$STAGE/.env"
 cd "$STAGE"
 [[ $(frontend_input_digest) == "$original_frontend" ]] || fail 'Frontend inputs changed while staging; retry.'

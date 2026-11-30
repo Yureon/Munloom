@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { requestProxyContext, getForwardedProto: firstForwardedProto, getCloudflareVisitorScheme } = require('./request-proxy-policy');
 const path = require('path');
 const { readLibraryForRequest, hasLibraryRequestReader } = require('./library-request-access');
 
@@ -47,35 +48,14 @@ function countSessions(sessionStore) {
   return out;
 }
 
-function firstForwardedProto(req) {
-  const raw = String(req && req.get && req.get('x-forwarded-proto') || '').trim().toLowerCase();
-  return raw.split(',')[0].trim();
-}
-
 function firstForwardedScheme(req) {
   const raw = String(req && req.get && req.get('x-forwarded-scheme') || '').trim().toLowerCase();
   return raw.split(',')[0].trim();
 }
 
-function getCloudflareVisitorScheme(req) {
-  const raw = String(req && req.get && req.get('cf-visitor') || '').trim();
-  if (!raw) return '';
-  try {
-    const parsed = JSON.parse(raw);
-    return String(parsed && parsed.scheme || '').trim().toLowerCase();
-  } catch (error) {
-    return '';
-  }
-}
-
-function isCloudflareTunnelMode(mode) {
-  return String(mode || '').trim().toLowerCase() === 'cloudflare-tunnel';
-}
-
 function isCloudflareVisitorHttpsTrusted(req, mode) {
-  return isCloudflareTunnelMode(mode) && getCloudflareVisitorScheme(req) === 'https';
+  return requestProxyContext(req, { deploymentMode: mode }).cloudflareVisitorHttpsTrusted;
 }
-
 
 function hasHeader(req, name) {
   return !!String(req && req.get && req.get(name) || '').trim();
@@ -97,7 +77,7 @@ function buildCloudflareTunnelExposureDiagnostics(req, runtime, request) {
   };
   const presentHeaders = Object.keys(cloudflareHeaders).filter(key => cloudflareHeaders[key]);
   const cloudflareHeaderScore = presentHeaders.length;
-  const currentRequestLooksCloudflare = cloudflareHeaderScore >= 2 || !!(request && request.cloudflareVisitorHttpsTrusted);
+  const currentRequestLooksCloudflare = !!request?.trustedProxySource && (cloudflareHeaderScore >= 2 || !!request.cloudflareVisitorHttpsTrusted);
   const clientIpHeader = String(process.env.CLIENT_IP_HEADER || '').trim();
   const clientIpHeaderValue = clientIpHeader && req && req.get ? String(req.get(clientIpHeader) || '').trim() : '';
   const directWanExposure = {
@@ -146,8 +126,7 @@ function normalizeOrigin(value) {
 
 function requestExternalOrigin(req, protoOverride = '') {
   const host = String(req && req.get && req.get('host') || '').trim();
-  const forwarded = firstForwardedProto(req);
-  const proto = protoOverride || forwarded || String(req && req.protocol || '').trim() || 'http';
+  const proto = protoOverride || requestProxyContext(req).protocol;
   return host ? `${proto}://${host}` : '';
 }
 
@@ -355,12 +334,13 @@ function createAdminDiagnosticsService(options = {}) {
     const forwardedProto = firstForwardedProto(req);
     const forwardedScheme = firstForwardedScheme(req);
     const cloudflareVisitorScheme = getCloudflareVisitorScheme(req);
-    const cloudflareVisitorHttpsTrusted = isCloudflareVisitorHttpsTrusted(req, runtime.deploymentMode);
+    const context = requestProxyContext(req, { deploymentMode: runtime.deploymentMode });
+    const cloudflareVisitorHttpsTrusted = context.cloudflareVisitorHttpsTrusted;
     const requestProtocol = String(req && req.protocol || '');
     const requestSecure = !!(req && req.secure);
-    const forwardedProtoTrusted = String(runtime.deploymentMode || 'direct').trim().toLowerCase() !== 'direct' && forwardedProto === 'https';
-    const effectiveSecure = requestSecure || requestProtocol.toLowerCase() === 'https' || forwardedProtoTrusted || cloudflareVisitorHttpsTrusted;
-    const effectiveProtocol = effectiveSecure ? 'https' : (forwardedProto || forwardedScheme || requestProtocol || 'http');
+    const forwardedProtoTrusted = context.forwardedProtoTrusted;
+    const effectiveSecure = context.secure;
+    const effectiveProtocol = context.protocol;
     const request = {
       protocol: requestProtocol,
       secure: requestSecure,
@@ -369,6 +349,7 @@ function createAdminDiagnosticsService(options = {}) {
       externalOrigin: requestExternalOrigin(req, effectiveProtocol),
       forwardedProto,
       forwardedProtoTrusted,
+      trustedProxySource: context.trusted,
       forwardedScheme,
       cloudflareVisitorScheme,
       cloudflareVisitorHttpsTrusted,
@@ -420,7 +401,9 @@ function createAdminDiagnosticsService(options = {}) {
       pushFinding(findings, 'ok', 'production_https', 'HTTPS/production 조합', detail, '', 'docs/deployment-guide.md');
     }
 
-    if ((mode === 'trusted-proxy' || mode === 'cloudflare-tunnel') && !forwarded) {
+    if ((mode === 'trusted-proxy' || mode === 'cloudflare-tunnel') && !request.trustedProxySource) {
+      pushFinding(findings, 'warn', 'proxy_source_untrusted', '신뢰되지 않은 프록시', '직전 연결이 신뢰 CIDR 범위 밖이거나 TRUST_PROXY가 꺼져 있습니다.', '실제 직전 프록시 주소 및 TRUST_PROXY를 확인하세요.', 'docs/environment.md');
+    } else if ((mode === 'trusted-proxy' || mode === 'cloudflare-tunnel') && !forwarded) {
       pushFinding(findings, 'warn', 'forwarded_proto_missing', 'proxy header 누락', `${mode} 모드이지만 X-Forwarded-Proto가 비어 있습니다.`, 'NPM/Cloudflare/Nginx에서 X-Forwarded-Proto를 원본 요청 scheme으로 전달하세요.', 'docs/proxy-tunnel-setup.md');
     } else if (mode === 'cloudflare-tunnel' && forwarded !== 'https' && nodeEnv === 'production' && request.cloudflareVisitorHttpsTrusted) {
       pushFinding(findings, 'ok', 'forwarded_proto_cf_visitor', 'proxy scheme 보조 판정', `X-Forwarded-Proto=${forwarded || '(empty)'}이지만 CF-Visitor scheme=https를 신뢰했습니다.`, 'NPM이 X-Forwarded-Proto를 http로 덮어쓰는 경우입니다. origin 직접 노출 차단을 유지하세요.', 'docs/proxy-tunnel-setup.md#cloudflare-tunnel--npm에서-x-forwarded-proto가-http로-보일-때');

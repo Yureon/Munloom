@@ -61,7 +61,11 @@ const PUBLIC_AUTH_PATHS = new Set([
   '/icon/maskable-512.png'
 ]);
 
-function isPublicAuthPath(reqPath) {
+function isPublicAuthPath(reqPath, req) {
+  if (reqPath === '/api/public/site-language-default') return !req || ['GET','HEAD'].includes(req.method);
+  if (/^\/scripts\/standalone-language(?:-ja|-zh)?\.mjs$/.test(reqPath)) return true;
+  if (/^\/scripts\/rebuild\/features\/settings\/site-language-(?:runtime|messages|en|en-full|en-slots)\.mjs$/.test(reqPath)) return true;
+  if (/^\/scripts\/(?:offline-language|language-bootstrap)\/(?:ja|zh-cn|zh-tw|ar|cs|de|el|es|fr|hi|id|it|ms|nl|pl|pt-br|ro|ru|sv|th|tr|uk|vi)\.mjs$/.test(reqPath)) return true;
   // Public executable files needed by the offline reader, including language
   // packs and its search worker. Keep other scripts/admin paths authenticated.
   if(/^\/local-assets\/[a-f0-9]{12}\/scripts\/offline-packs\/\d{2}\.json$/.test(String(reqPath||'')))return true;

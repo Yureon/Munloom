@@ -157,27 +157,6 @@
       if (edit) { var id = edit.getAttribute('data-lang-edit'), trigger=edit; confirmDiscard(ctx,'저장하지 않은 언어팩 변경이 있습니다. 변경을 버리고 다른 언어팩을 편집할까요?',trigger).then(function(ok){ if(!ok) return; var requestVersion=++editRequestVersion, startedSnapshot=snapshot(ctx); ctx.jf('/api/admin/site-languages?selected='+encodeURIComponent(id)+'&edit=1').then(function(data){ if(requestVersion!==editRequestVersion || snapshot(ctx)!==startedSnapshot)return; var lang = (data.languages || []).find(function(x){ return x.id === id; }); if (lang) fillLanguage(ctx,lang); }).catch(ctx.log); }); }
       if (del) deleteSiteLanguage(ctx, del);
     };
-    // This preference is a server default, not the Owner console's own locale.
-    var defaultSelect=ctx.$('owner-default-site-language'),defaultStatus=ctx.$('owner-default-language-status');
-    if(defaultSelect){
-      ctx.jf('/api/site-languages?selected=').then(function(data){
-        (data.languages||[]).filter(function(lang){return lang.enabled!==false;}).forEach(function(lang){
-          var value='site:'+normalizeId(lang.id);
-          if(!Array.from(defaultSelect.options).some(function(opt){return opt.value===value;})){
-            var option=document.createElement('option');option.value=value;option.textContent=lang.name||lang.id;defaultSelect.append(option);
-          }
-        });
-      }).catch(function(){});
-      ctx.jf('/api/public/site-language-default').then(function(data){
-        var value=data.language||'auto';
-        if(!Array.from(defaultSelect.options).some(function(opt){return opt.value===value;})){
-          var option=document.createElement('option');option.value=value;option.textContent=value;defaultSelect.append(option);
-        }
-        defaultSelect.value=value;
-        if(defaultStatus)defaultStatus.textContent='현재 기본 언어를 불러왔습니다.';
-      }).catch(function(error){if(defaultStatus)defaultStatus.textContent=error.message;});
-      var saveDefault=ctx.$('owner-default-language-save');if(saveDefault)saveDefault.onclick=function(){saveDefault.disabled=true;ctx.jf('/api/admin/site-language-default',{method:'PUT',body:JSON.stringify({language:defaultSelect.value})}).then(function(data){try{localStorage.setItem('txtReaderServerDefaultLanguage',data.language);}catch(_){}if(defaultStatus)defaultStatus.textContent='서버 기본 언어가 저장됐습니다.';}).catch(function(error){if(defaultStatus)defaultStatus.textContent='저장 실패: '+error.message;}).finally(function(){saveDefault.disabled=false;});};
-    }
     resetForm(ctx);
     global.AdminSiteLanguageGuard = { isDirty:function(){ return isDirty(ctx); }, confirmLeave:function(message,trigger){ return confirmDiscard(ctx,message,trigger); }, markClean:function(){ markClean(ctx); } };
   }

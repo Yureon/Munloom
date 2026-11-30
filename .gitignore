@@ -23,3 +23,6 @@ frontend-build-receipt.json.tmp-*
 # Unapproved dependency refresh staging records (pending marker intentionally NOT ignored)
 dependency-refresh-plan.json
 dependency-regression-report.json
+
+# Keep both safe, versioned environment templates.
+!/.env.example.en

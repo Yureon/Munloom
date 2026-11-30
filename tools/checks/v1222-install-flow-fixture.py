@@ -48,7 +48,7 @@ def run(name, mode='plain', existing=None, expect=0, resume=False, pty_mode=Fals
     base=tmp/name; root=base/'txt-reader'; bin=base/'bin'; lib=base/'novels 한글'; events=base/'events'
     if not resume:
         root.mkdir(parents=True);bin.mkdir();lib.mkdir();(lib/'book.txt').write_text('do not change')
-        for f in ('install.sh','.env.example','docker-compose.yml','Dockerfile','package.json','package-lock.json','.npmrc','public/version.json','tools/run-image-fixture.sh','tools/prebuilt-source-proof.js','tools/checks/v1222-shared-local-metadata-browser.js','server/services/trusted-proxy-policy.js','native-image-deps/package.json','native-image-deps/package-lock.json','native-image-deps/check-lock.js'):
+        for f in ('install.sh','.env.example','.env.example.en','docker-compose.yml','Dockerfile','package.json','package-lock.json','.npmrc','public/version.json','tools/run-image-fixture.sh','tools/prebuilt-source-proof.js','tools/checks/v1222-shared-local-metadata-browser.js','server/services/trusted-proxy-policy.js','native-image-deps/package.json','native-image-deps/package-lock.json','native-image-deps/check-lock.js'):
             dst=root/f;dst.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(ROOT/f,dst)
         if name in ('missing-sharp-lock','imagemagick-no-lock'): (root/'native-image-deps/package-lock.json').unlink()
         # Restricted PATH means the package branch can be exercised even if host Docker is installed.
@@ -115,7 +115,7 @@ def run(name, mode='plain', existing=None, expect=0, resume=False, pty_mode=Fals
     for x in set(logpaths):
         if x.is_file(): assert x.stat().st_mode&0o777==0o600; x.unlink()
     if (root/'.env').exists() and existing!='env':
-        conf=(root/'.env').read_text();pw=re.search(r'^LOGINPW=([0-9a-f]{48})$',conf,re.M);secret=re.search(r'^SESSION_STORE_SECRET=([0-9a-f]{64})$',conf,re.M)
+        conf=(root/'.env').read_text(); assert ('# TXT Reader template language: '+(language if answers is not None else 'ko' if mode=='pretty' else 'en')) in conf,name;pw=re.search(r'^LOGINPW=([0-9a-f]{48})$',conf,re.M);secret=re.search(r'^SESSION_STORE_SECRET=([0-9a-f]{64})$',conf,re.M)
         assert secret and secret[1] not in output+logtext
         assert re.findall(r'^IMAGE_NATIVE_ENGINE=(.*)$',conf,re.M)==[expected_engine],name
         assert re.findall(r'^TXT_READER_INSTALL_SHARP=(.*)$',conf,re.M)==['1' if expected_engine=='sharp' else '0'],name
@@ -127,6 +127,9 @@ def run(name, mode='plain', existing=None, expect=0, resume=False, pty_mode=Fals
         else: assert pw and pw[1] not in output+logtext
         if answers is not None:
             assert f'LOGINID={expected_owner}\n' in conf and f'DEPLOYMENT_MODE={expected_mode}\n' in conf
+        seed=root/'data/site-languages/.default-language.conf'
+        assert seed.read_text().strip()==('en' if '# TXT Reader template language: en' in conf else 'ko'),name
+        assert seed.stat().st_uid==1000 and seed.stat().st_gid==0 and seed.stat().st_mode&0o777==0o600
         assert (root/'.env').stat().st_mode&0o777==0o600 and (root/'data').stat().st_uid==1000 and (root/'data').stat().st_gid==0
         assert "LIBRARY_PATH='"+str(lib)+"'" in conf and 'PORT=3456' in conf and ('NODE_ENV=production' if '--mode' in flags or expected_mode!='direct' else 'NODE_ENV=development') in conf
         # Actual environment migrator should recognize the freshly generated configuration.

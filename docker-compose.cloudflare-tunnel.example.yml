@@ -9,7 +9,7 @@ services:
       - DEPLOYMENT_MODE=cloudflare-tunnel
       - REQUIRE_STRICT_ORIGIN=1
       - CLIENT_IP_HEADER=CF-Connecting-IP
-      - TRUSTED_PROXY_CIDRS=127.0.0.0/8,::1/128,172.16.0.0/12
+      - TRUSTED_PROXY_CIDRS=${TRUSTED_PROXY_CIDRS-127.0.0.0/8,::1/128}
       - LIBRARY_PATH=/library
       - HOST=0.0.0.0
       - PORT=3000

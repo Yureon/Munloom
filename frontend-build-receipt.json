@@ -1,5 +1,4 @@
 {
   "schema": 0,
-  "build": "rebuild-v1222",
-  "reason": "Public multilingual reader source updated; fresh esbuild compilation required. Prior public bundles are not qualified."
+  "reason": "Server default/login locale and Owner selector changed; real frontend recompilation required"
 }

@@ -9,13 +9,14 @@ const root=path.resolve('public/scripts/offline-language'),read=p=>JSON.parse(fs
 const before=read(docs+'native-language-before.json'),add=read(docs+'native-language-additions.json'),cor=read(docs+'language-alias-corrections.json'),aliases=read(docs+'language-canonical-aliases.json'),baselines=read('server/resources/language-bundle-baselines-v1022.json').languages;
 // The current language audit guards declared English fallback keys. These
 // older release checks reconstruct their respective native dictionaries.
-const declaredFallbacks = JSON.parse(fs.readFileSync(new URL('./fixtures/v1185-native-language-missing.json',import.meta.url)));
+const completion=read('docs/validation/v1222-language-completion-additions.json');
+const declaredFallbacks=Object.fromEntries(Object.entries(completion).map(([id,map])=>[id,Object.keys(map)]));
 const tokens=s=>[...s.matchAll(/\{[A-Za-z][A-Za-z0-9_]*\}/g)].map(m=>m[0]).sort();
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'v1218-languages-'));let cells=0,added=0,corrected=0,direct=0,dynamic=0,upgrades=0,custom=0,shared=0;
 try{
  const service=createSiteLanguageService({siteLanguagesDir:tmp,bundledSiteLanguagesDir:root});
  for(const file of fs.readdirSync(root).filter(x=>x.endsWith('.mjs'))){
-  const pack=readBundledLanguagePack(path.join(root,file)),{id,map}=pack,{default:offline}=await import('../../public/scripts/offline-language/'+id+'.mjs');assert.deepEqual(offline,pack,id);assert(Object.keys(map).length<=6400);cells+=Object.keys(map).length;
+  const pack=readBundledLanguagePack(path.join(root,file)),{id}=pack,latestMap=pack.map,map={...latestMap},{default:offline}=await import('../../public/scripts/offline-language/'+id+'.mjs');assert.deepEqual(offline,pack,id);for(const [key,value] of Object.entries(completion[id])){assert.equal(latestMap[key],value);delete map[key];}assert(Object.keys(map).length<=6400);cells+=Object.keys(map).length;
   assert.deepEqual(Object.keys(EN).filter(k=>!Object.hasOwn(map,k)&&!declaredFallbacks[id]?.includes(k)),[],id+' missing');for(const [k,v] of Object.entries(map))assert.deepEqual(tokens(k),tokens(v),id+' variables '+k);
   if(!add[id]){assert.equal(before[id].length,0);continue;}
   const merged={...EN,...map},old={...map};assert.equal(Object.keys(add[id]).length,48);assert.deepEqual(Object.keys(add[id]).sort(),before[id].slice().sort());
@@ -37,7 +38,7 @@ try{
   }
   const norm=normalizeLanguageMap(old),sorted=Object.fromEntries(Object.keys(norm).sort().map(k=>[k,norm[k]])),sha256=createHash('sha256').update(JSON.stringify(sorted)).digest('hex');assert([baselines[id],...(baselines[id].additional||[])].some(x=>x.entries===Object.keys(norm).length&&x.sha256===sha256));
   const filePath=path.join(tmp,id+'.json'),previous={...pack,map:old,name:'QA owner label',enabled:false},bytes=JSON.stringify(previous);fs.writeFileSync(filePath,bytes);
-  for(const result of [service.getLanguage(id),await service.getLanguageAsync(id)]){assert.deepEqual({...result.map},map);assert.equal(result.name,previous.name);assert.equal(result.enabled,false);upgrades++;}assert.equal(fs.readFileSync(filePath,'utf8'),bytes);
+  for(const result of [service.getLanguage(id),await service.getLanguageAsync(id)]){assert.deepEqual({...result.map},latestMap);assert.equal(result.name,previous.name);assert.equal(result.enabled,false);upgrades++;}assert.equal(fs.readFileSync(filePath,'utf8'),bytes);
   const alias='(선택 {v0} · 제외 {v1})',edited={...previous,map:{...old,[alias]:'QA {v0} selected {v1} excluded','owner.private':'QA private','이미지 밝기':'QA custom'}},editedBytes=JSON.stringify(edited);fs.writeFileSync(filePath,editedBytes);
   for(const result of [service.getLanguage(id),await service.getLanguageAsync(id)]){assert.equal(result.map[alias],edited.map[alias]);assert.equal(result.map['owner.private'],'QA private');assert.equal(result.map['이미지 밝기'],'QA custom');assert.equal(result.name,previous.name);assert.equal(result.enabled,false);for(const [k,v] of Object.entries(add[id]))assert.equal(result.map[k],v);custom++;}assert.equal(fs.readFileSync(filePath,'utf8'),editedBytes);
  }

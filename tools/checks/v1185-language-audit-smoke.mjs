@@ -12,7 +12,7 @@ const tokens=s=>[...s.matchAll(/\{[A-Za-z][A-Za-z0-9_]*\}/g)].map(m=>m[0]).sort(
 const coverage={};let parity=0,legacyVariableMismatches=0;
 for(const file of fs.readdirSync(root).filter(n=>n.endsWith('.mjs'))){
  const pack=readBundledLanguagePack(fileURLToPath(new URL(file,root)));const {default:offline}=await import('../../public/scripts/offline-language/'+pack.id+'.mjs');assert.deepEqual(offline.map,pack.map,pack.id+' server/offline parity');
- const missing=Object.keys(EN).filter(k=>!Object.hasOwn(pack.map,k)).sort();assert.deepEqual(missing,(known[pack.id]||[]).slice().sort(),pack.id+' unexpected native translation coverage change');
+ const missing=Object.keys(EN).filter(k=>!Object.hasOwn(pack.map,k)).sort();assert.deepEqual(missing,[],pack.id+' missing native catalog keys');assert.deepEqual(known[pack.id],[],pack.id+' fallback fixture must be empty');
  const merged={...EN,...pack.map};for(const key of missing)assert.equal(merged[key],EN[key]);
  for(const [key,value] of Object.entries(pack.map)){assert(typeof value==='string'&&value.trim(),pack.id+' empty translation '+key);if(JSON.stringify(tokens(key))!==JSON.stringify(tokens(value)))legacyVariableMismatches++;parity++;}
  assert.equal(translateMessage('CBZ · 로컬 · 1.0 MB',merged,{}).includes('로컬'),false,pack.id+' mixed format label');

@@ -34,29 +34,54 @@ bash install.sh --yes --lang en --plain --library "$work/library" --port 3000 --
 [[ ! -e .install-pending ]] || { echo 'Installer did not finalize.' >&2; exit 1; }
 # Use generated credentials without printing them or placing them on the command line.
 cat > "$work/probe.py" <<'PY'
-import json, pathlib, urllib.request, urllib.error, http.cookiejar, time, sys, secrets
+import json, pathlib, urllib.request, urllib.error, http.cookiejar, time, sys, secrets, os, importlib.util
 base='http://127.0.0.1:3000'; root=pathlib.Path.cwd()
 values={}
 for line in (root/'.env').read_text().splitlines():
     if line.startswith(('LOGINID=','LOGINPW=')):
         k,v=line.split('=',1); values[k]=v
 jar=http.cookiejar.CookieJar(); op=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar),urllib.request.ProxyHandler({}))
-def request(path, body=None, csrf=None, method=None):
+def request(path, body=None, csrf=None, method=None, extra=None, expected=200):
     headers={'Origin':base,'Content-Type':'application/json','Accept-Language':'ko'}
     if csrf: headers['X-CSRF-Token']=csrf
+    headers.update(extra or {})
     req=urllib.request.Request(base+path, data=None if body is None else json.dumps(body).encode(), headers=headers, method=method)
-    with op.open(req,timeout=20) as r: return json.load(r)
+    try:
+        response=op.open(req,timeout=20)
+    except urllib.error.HTTPError as e: response=e
+    with response as r:
+        assert r.code in (expected if isinstance(expected,tuple) else (expected,)), f'HTTP policy check: expected {expected}, got {r.code}'
+        return json.load(r)
 health=request('/healthz'); assert health['ok'] and health['packageBuild']==json.loads((root/'public/version.json').read_text())['buildId']
+request('/api/novels?offset=0&limit=10',expected=401)
+initial_language=request('/api/public/site-language-default')['language']
+assert initial_language in ('ko','en','site:ja'),initial_language
+request('/api/admin/site-language-default',{'language':'ko'},method='PUT',expected=401)
+request('/api/login',{'id':values['LOGINID'],'pw':values['LOGINPW']},extra={'Origin':'https://untrusted.invalid'},expected=403)
+assert not list(jar),'Cross-origin login set a session'
 login=request('/api/login',{'id':values['LOGINID'],'pw':values['LOGINPW']})
 assert login['success'] and login['sessionKind']=='owner' and any(c.name=='session_token' for c in jar),'Owner session missing'
 marker=pathlib.Path(sys.argv[1]); credential=marker.with_suffix('.password')
+if not marker.exists():
+    seed='en' if '# TXT Reader template language: en' in (root/'.env').read_text() else 'ko'
+    assert initial_language==seed,(initial_language,seed)
+    request('/api/admin/site-language-default',{'language':'site:ja'},csrf=login['csrfToken'],method='PUT')
+else: assert initial_language=='site:ja'
+anonymous=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+with anonymous.open(base+'/api/public/site-language-default?dictionary=1',timeout=20) as response:
+    public_language=json.load(response)
+    assert 'no-store' in response.headers.get('Cache-Control','')
+assert public_language['language']=='site:ja' and public_language['pack']['id']=='ja' and public_language['pack']['map']['입장하기']
+assert set(public_language)=={'ok','language','pack'} and set(public_language['pack'])=={'id','name','enabled','map','updatedAt'}
+request('/api/admin/site-language-default',{'language':'site:missing-fixture'},csrf=login['csrfToken'],method='PUT',expected=400)
+print('HTTP_SERVER_DEFAULT_LANGUAGE_OK')
 public=(root/'server/public-edition.json').is_file()
 providers=request('/api/metadata/providers')['providers']
 if public:
     if not marker.exists():
         assert providers==[], 'Public baseline ships presets'
         definition={'id':'ci-fixture','name':'CI synthetic provider','searchUrlTemplate':'https://books.example.com/search?q={query}','detailUrlTemplate':'https://books.example.com/book/{id}','selectors':{'searchResult':'a.result','searchTitle':'.title','searchLink':':scope','detailTitle':'h1'},'enabled':False}
-        saved=request('/api/metadata/providers/custom',definition,csrf=login['csrfToken'])
+        saved=request('/api/metadata/providers/custom',definition,csrf=login['csrfToken'],expected=201)
         assert saved['ok'] and saved['provider']['id']=='custom-ci-fixture'
     else:
         assert [p['id'] for p in providers]==['custom-ci-fixture'], 'Custom provider lost or built-in presets introduced during update'
@@ -70,12 +95,21 @@ else:
     print('HTTP_PRIVATE_PRESETS_PRESERVED')
 if not marker.exists():
     pw=secrets.token_hex(24); credential.write_text(pw)
-    created=request('/api/admin/users',{'username':'ci-reader','password':pw,'libraryAccess':{'mode':'all'}},csrf=login['csrfToken'])
+    created=request('/api/admin/users',{'username':'ci-reader','password':pw,'libraryAccess':{'mode':'all'}},csrf=login['csrfToken'],expected=201)
     assert created['ok'] and created['user']['id']=='ci-reader'
+    denied_pw=secrets.token_hex(24); credential.with_suffix('.denied').write_text(denied_pw)
+    denied=request('/api/admin/users',{'username':'ci-denied','password':denied_pw,'libraryAccess':{'mode':'none'}},csrf=login['csrfToken'],expected=201)
+    assert denied['ok'] and denied['user']['id']=='ci-denied'
 else: pw=credential.read_text()
+owner_csrf=login['csrfToken']
 jar.clear()
 reader=request('/api/login',{'id':'ci-reader','pw':pw})
 assert reader['success'] and reader['sessionKind']=='user' and reader['userId']=='ci-reader'
+request('/api/admin/users',expected=403)
+request('/api/admin/site-language-default',{'language':'ko'},csrf=reader['csrfToken'],method='PUT',expected=403)
+assert request('/api/public/site-language-default')['language']=='site:ja'
+request('/api/admin/users/ci-reader/state/export',expected=403)
+request('/api/novels?offset=0&limit=10',extra={'X-Txt-Reader-Session':'wrong-account'},expected=409)
 for _ in range(30):
     result=request('/api/novels?offset=0&limit=10')
     if result.get('items'): break
@@ -87,6 +121,9 @@ from urllib.parse import quote
 content=request('/api/novels/'+quote(novel_id,safe='')+'/content?chunk=1')
 assert 'A synthetic novel for automated testing' in content['content'],'Fixture content missing'
 progress_path='/api/user-state/progress/'+quote(novel_id,safe='')
+request(progress_path,{},method='PATCH',expected=403)
+request(progress_path,{},csrf=owner_csrf,method='PATCH',expected=403)
+request(progress_path,{},csrf=reader['csrfToken'],method='PATCH',extra={'Sec-Fetch-Site':'cross-site'},expected=403)
 if not marker.exists():
     now=int(time.time()*1000); snapshot={'novelId':novel_id,'episodeId':None,'chunk':1,'totalChunks':content['totalChunks'],'ratio':0.5,'documentRatio':0.5,'fileCharIndex':10,'ts':now,'sourceDeviceId':'ci_reader_001','sourceDeviceName':'CI'}
     current=request(progress_path)
@@ -98,8 +135,36 @@ identity={'id':novel_id,'owner':values['LOGINID'],'reader':reader['userId'],'fil
 if marker.exists(): assert json.loads(marker.read_text())==identity,'Identity changed during update'
 else: marker.write_text(json.dumps(identity))
 print('HTTP_OWNER_CATALOG_CONTENT_OK')
+# A second real account has no library access and must not see another reader's progress.
+reader_cookies=list(jar);jar.clear()
+restricted=request('/api/login',{'id':'ci-denied','pw':credential.with_suffix('.denied').read_text()})
+assert restricted['success'] and restricted['userId']=='ci-denied'
+assert request('/api/novels?offset=0&limit=10')['total']==0
+# Access denial may intentionally mask the work as not found; never accept content.
+request('/api/novels/'+quote(novel_id,safe='')+'/content?chunk=1',expected=(403,404))
+restricted_progress=request(progress_path)['shared']['progress']
+assert novel_id not in restricted_progress.get('byNovel',{}),'Cross-account reading state exposed'
+request('/api/admin/users/ci-reader/state/export',expected=403)
+jar.clear()
+for c in reader_cookies: jar.set_cookie(c)
+assert request(progress_path)['shared']['progress']['byNovel'][novel_id]['fileCharIndex']==10
+print('HTTP_AUTHORIZATION_NEGATIVE_CHECKS_PASS')
+# Only after the second probe: test the exact newly deployed runtime. No production credentials.
+if os.environ.get('TXT_READER_SERVICE_OBSERVE')=='1':
+    spec=importlib.util.spec_from_file_location('observe_service',sys.argv[2]); mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+    cookie='; '.join(c.name+'='+c.value for c in jar)
+    paths={'health':'/healthz','catalog':'/api/novels?offset=0&limit=10','content':'/api/novels/'+quote(novel_id,safe='')+'/content?chunk=1','progress':progress_path}
+    def verify(label,data):
+        if label=='health': assert data['ok'] and data['instanceId']==health['instanceId']
+        if label=='catalog': assert data['total']==1 and data['items'][0]['id']==novel_id
+        if label=='content': assert 'A synthetic novel for automated testing' in data['content']
+        if label=='progress': assert data['shared']['progress']['byNovel'][novel_id]['fileCharIndex']==10
+    report=mod.observe(base,cookie,paths,verify,seconds=int(os.environ.get('TXT_READER_SOAK_SECONDS','30')),sample=mod.docker_sample)
+    mod.write_report(report,os.environ.get('TXT_READER_SOAK_REPORT'))
+    assert report['pass'],'service observation failed'
+
 PY
-python3 "$work/probe.py" "$work/identity.json"
+TXT_READER_SERVICE_OBSERVE=0 python3 "$work/probe.py" "$work/identity.json" "$ROOT/tools/checks/v1222-service-observation.py"
 printf 'preserve this synthetic data\n' > data/.ci-sentinel
 cp .env "$work/original.env"
 # Test the real updater against the deployment ZIP (not the full development checkout).
@@ -111,7 +176,7 @@ engine_args=(); [[ -z $candidate ]] || engine_args+=(--sharp)
 TXT_READER_ROOT="$project" TXT_READER_BACKUP_DIR="$work/backups" bash tools/update.sh --deploy --regression --plain "${engine_args[@]}"
 [[ $(cat data/.ci-sentinel) == 'preserve this synthetic data' ]]
 cmp <(grep -E '^(LOGINID|LOGINPW|SESSION_STORE_SECRET)=' "$work/original.env") <(grep -E '^(LOGINID|LOGINPW|SESSION_STORE_SECRET)=' .env) >/dev/null
-python3 "$work/probe.py" "$work/identity.json"
+TXT_READER_SERVICE_OBSERVE=1 python3 "$work/probe.py" "$work/identity.json" "$ROOT/tools/checks/v1222-service-observation.py"
 # Ensure qualified deployment ID is what the caller will publish.
 id=$(docker inspect -f '{{.Image}}' txt_reader)
 [[ $id =~ ^sha256:[a-f0-9]{64}$ ]]

@@ -31,3 +31,5 @@ find "$(rustc --print sysroot)" -type f \
 ```
 
 Exact-revision source references (not retrieved in this review): [Rust LICENSE-MIT](https://github.com/rust-lang/rust/blob/0ef1bc386059596dada8fb65b50425aab2ea637a/LICENSE-MIT), [LICENSE-APACHE](https://github.com/rust-lang/rust/blob/0ef1bc386059596dada8fb65b50425aab2ea637a/LICENSE-APACHE), [COPYRIGHT](https://github.com/rust-lang/rust/blob/0ef1bc386059596dada8fb65b50425aab2ea637a/COPYRIGHT).
+
+The new `Third-party provenance evidence (not approval)` workflow collects compiler identity and revision-specific files. Review its artifacts; successful collection does not automatically approve publication. See [quality validation](../../docs/QUALITY-VALIDATION.md).

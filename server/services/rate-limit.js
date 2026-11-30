@@ -1,6 +1,7 @@
 const { getSessionTokenFromCookieHeader } = require('../middleware/auth');
 const net = require('net');
-const { createTrustedProxyPredicate, normalizeIp, V676_TRUSTED_PROXY_SOURCE_PASS } = require('./trusted-proxy-policy');
+const { normalizeIp, V676_TRUSTED_PROXY_SOURCE_PASS } = require('./trusted-proxy-policy');
+const { clientIp } = require('./request-proxy-policy');
 function firstHeaderIp(value) {
   for (const token of String(value || '').split(',')) {
     const ip = normalizeIp(token);
@@ -9,27 +10,8 @@ function firstHeaderIp(value) {
   return '';
 }
 
-function normalizeHeaderName(value) {
-  return String(value || '').trim().toLowerCase();
-}
-
 function getClientIp(req, options = {}) {
-  const headers = (req && req.headers) || {};
-  const mode = String(options.deploymentMode || process.env.DEPLOYMENT_MODE || 'direct').trim().toLowerCase();
-  const configuredHeader = normalizeHeaderName(options.clientIpHeader || process.env.CLIENT_IP_HEADER || '');
-  const rawSocketIp = (req && req.socket && req.socket.remoteAddress) || '';
-  const socketIp = net.isIP(normalizeIp(rawSocketIp)) ? normalizeIp(rawSocketIp) : 'unknown';
-  const requestIp = firstHeaderIp(req && req.ip || '');
-
-  if (mode === 'cloudflare-tunnel' || mode === 'trusted-proxy') {
-    const predicate = options.isTrustedProxySource || createTrustedProxyPredicate(options.trustedProxyCidrs || process.env.TRUSTED_PROXY_CIDRS);
-    if (!predicate(socketIp)) return socketIp;
-    if (mode === 'cloudflare-tunnel') return firstHeaderIp(headers['cf-connecting-ip']) || requestIp || socketIp;
-    if (configuredHeader) return firstHeaderIp(headers[configuredHeader]) || requestIp || socketIp;
-    return requestIp || socketIp;
-  }
-
-  return socketIp;
+  return clientIp(req, options);
 }
 
 function pruneExpiredEntries(map, now) {

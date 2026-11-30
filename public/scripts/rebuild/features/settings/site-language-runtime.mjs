@@ -245,15 +245,41 @@ function getSiteLanguagePack(app, value = '') {
   return getSiteLanguagePacks(app).find(lang => lang.id === id && lang.enabled !== false) || null;
 }
 
+export function normalizeServerDefaultLanguage(value) {
+  const pref=normalizeSiteLanguage(value);
+  return isCustomSiteLanguage(pref)?'auto':pref;
+}
+export function readCachedServerDefaultLanguage() {
+  try{return normalizeServerDefaultLanguage(localStorage.getItem('txtReaderServerDefaultLanguage'));}catch{return 'auto';}
+}
+export function cacheServerDefaultLanguage(value) {
+  try{localStorage.setItem('txtReaderServerDefaultLanguage',normalizeServerDefaultLanguage(value));}catch{}
+}
+export async function fetchServerDefaultLanguage({dictionary=false,timeoutMs=1500}={}) {
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeoutMs);
+  try{
+    const response=await fetch('/api/public/site-language-default'+(dictionary?'?dictionary=1':''),{credentials:'omit',cache:'no-store',signal:controller.signal});
+    if(!response.ok)return null;
+    const data=await response.json();if(data?.ok!==true||typeof data.language!=='string')return null;
+    const language=normalizeServerDefaultLanguage(data.language);
+    cacheServerDefaultLanguage(language);
+    return {language,pack:dictionary?data.pack:null};
+  }catch{return null;}finally{clearTimeout(timer);}
+}
+export function effectiveSiteLanguagePreference(app) {
+  const pref=normalizeSiteLanguage(app?.state?.prefs?.siteLanguage || 'auto');
+  return pref==='auto'?normalizeServerDefaultLanguage(app?.state?.serverDefaultLanguage):pref;
+}
 function resolveLanguageForApp(app) {
-  const pref = normalizeSiteLanguage(app?.state?.prefs?.siteLanguage || 'auto');
+  const pref = effectiveSiteLanguagePreference(app);
   if (isCustomSiteLanguage(pref) && !getCustomLanguage(app, pref)) return 'auto';
   if (isSiteLanguagePack(pref) && !getSiteLanguagePack(app, pref)) return 'auto';
   return resolveSiteLanguage(pref);
 }
 
 export function applySiteLanguage(app) {
-  const rawPref = normalizeSiteLanguage(app?.state?.prefs?.siteLanguage || 'auto');
+  const savedPref = normalizeSiteLanguage(app?.state?.prefs?.siteLanguage || 'auto');
+  const rawPref = effectiveSiteLanguagePreference(app);
   const sitePack = getSiteLanguagePack(app, rawPref);
   const sitePacksLoaded = !!(app?.state?.siteLanguagesLoaded || globalThis.__txtReaderSiteLanguagesLoaded);
   if (sitePack && !sitePack.dictionaryPending) touchLanguageDictionary(sitePack.id);
@@ -262,7 +288,9 @@ export function applySiteLanguage(app) {
   }
   const custom = getCustomLanguage(app, rawPref);
   const pref = (isCustomSiteLanguage(rawPref) && !custom) || (isSiteLanguagePack(rawPref) && !sitePack && sitePacksLoaded) ? 'auto' : rawPref;
-  if (app?.state?.prefs && app.state.prefs.siteLanguage !== pref) app.state.prefs.siteLanguage = pref;
+  // Inherited locale must not become an explicit per-user override.
+  const storedPref=savedPref==='auto'?'auto':pref;
+  if (app?.state?.prefs && app.state.prefs.siteLanguage !== storedPref) app.state.prefs.siteLanguage = storedPref;
   const lang = resolveSiteLanguage(pref);
   if (lang !== 'ko' && !englishMapLoaded) ensureEnglishMap(app);
   activeSiteLanguageMap = sitePack?.map || null;
@@ -272,16 +300,16 @@ export function applySiteLanguage(app) {
   rebuildActiveTranslationMap();
   document.documentElement.lang = lang === 'en' ? 'en' : lang === 'ko' ? 'ko' : (sitePack?.id || custom?.id || 'custom');
   document.documentElement.dataset.siteLanguage = lang;
-  document.documentElement.dataset.siteLanguagePref = pref;
+  document.documentElement.dataset.siteLanguagePref = storedPref;
   if (sitePack) document.documentElement.dataset.siteLanguagePack = sitePack.id;
   else delete document.documentElement.dataset.siteLanguagePack;
   if (custom) document.documentElement.dataset.siteLanguageCustom = custom.id;
   else delete document.documentElement.dataset.siteLanguageCustom;
   try { localStorage.setItem(STORAGE_KEY, lang);
-    if (app?.state?.userAccessSnapshot?.userId && !app.isLocalLibrary) localStorage.setItem('txtReaderLastAccountLanguage',pref);
+    if (app?.state?.userAccessSnapshot?.userId && !app.isLocalLibrary) localStorage.setItem('txtReaderLastAccountLanguage',storedPref);
   } catch {}
   notifyOfflineLanguage(lang);
-  syncSiteLanguageInput(app, pref);
+  syncSiteLanguageInput(app, storedPref);
   const catalog = [document.body, app, lang, EN, activeSiteLanguageMap, activeCustomLanguageMap];
   const translationChanged = catalog.some((value, index) => value !== translatedCatalog[index]);
   if (translationChanged) {
@@ -336,7 +364,7 @@ export function syncSiteLanguageInput(app, pref = null) {
 function renderSiteLanguageOptions(select, siteLanguages = [], customLanguages = [], selected = 'auto') {
   if (!select) return;
   const desired = [
-    ['auto', t('시스템 기본')],
+    ['auto', t(select.id==='owner-site-language-select'?'브라우저 언어':'서버 기본 언어')],
     ['ko', '한국어'],
     ['en', 'English'],
     ...sharedCatalog(siteLanguages).filter(lang => lang.enabled !== false).map(lang => [siteLanguagePackValue(lang.id), lang.name + ' · ' + t('공통')]),
@@ -448,7 +476,7 @@ function loadLocalLanguagePacks(app, selected, applyAfterLoad) {
 }
 
 export function loadSiteLanguagePacks(app, { applyAfterLoad = true } = {}) {
-  const preference = normalizeSiteLanguage(app?.state?.prefs?.siteLanguage || 'auto');
+  const preference = effectiveSiteLanguagePreference(app);
   const selected = isSiteLanguagePack(preference) ? preference.slice(SITE_LANGUAGE_PACK_PREFIX.length) : '';
   if (app?.isLocalLibrary) return loadLocalLanguagePacks(app, selected, applyAfterLoad);
   if (siteLanguageRequests.has(selected)) return siteLanguageRequests.get(selected);
@@ -493,8 +521,8 @@ function notifyOfflineLanguage(language) {
   } catch {}
 }
 
-export function installSiteLanguageRuntime(app) {
-  loadSiteLanguagePacks(app, { applyAfterLoad: true });
+export function installSiteLanguageRuntime(app, {loadCatalog=true}={}) {
+  if(loadCatalog)loadSiteLanguagePacks(app, { applyAfterLoad: true });
   observerApp = app;
   globalThis.navigator?.serviceWorker?.addEventListener?.('controllerchange',()=>notifyOfflineLanguage(currentSiteLanguage()),{once:true});
   syncLanguageObserver(app, resolveLanguageForApp(app));

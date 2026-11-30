@@ -15,3 +15,11 @@
 #read-data-modal .rdm-cleanup:focus-visible{outline:2px solid var(--accent2);outline-offset:2px}
 #read-data-modal .rdm-cleanup:disabled{opacity:.6;cursor:wait;box-shadow:none}
 @media(max-width:760px){#read-data-modal .rdm-cleanup{width:100%;min-height:44px}}
+
+/* Import conflict details are a separate body-level dialog, not part of the
+   read-data panel. Constrain this nested layer independently. */
+.rdm-detail-overlay{inset:auto;top:var(--viewport-offset-top,0px);left:var(--viewport-offset-left,0px);width:var(--app-vw,100vw);height:var(--app-vh,100dvh);box-sizing:border-box;padding:var(--modal-safe-top) var(--modal-safe-right) var(--modal-safe-bottom) var(--modal-safe-left);overflow:hidden;align-items:center;}
+.rdm-detail-modal{width:min(680px,var(--modal-safe-width));max-height:min(760px,var(--modal-safe-height));overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;border:1px solid var(--border);border-radius:14px;}
+.rdm-detail-header,.rdm-detail-footer{flex:none;}
+.rdm-detail-header>div{min-width:0;overflow-wrap:anywhere;}
+.rdm-detail-section{flex:1 0 auto;min-height:72px;max-height:max(72px,calc(var(--modal-safe-height)*.6));}

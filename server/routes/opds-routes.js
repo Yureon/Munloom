@@ -4,7 +4,7 @@ const { createAsyncSafeRouter } = require('../utils/async-route');
 const { createHash, randomUUID } = require('node:crypto');
 const { pipeline } = require('node:stream/promises');
 const { getAllowedOrigins, normalizeOrigin } = require('../config/origins');
-const { isCloudflareVisitorHttps } = require('./auth-routes');
+const { requestProxyContext } = require('../services/request-proxy-policy');
 const { getUserLibraryAccessForSession, assertNovelAllowed, assertEpisodeAllowed } = require('../services/library-access-service');
 const { comicArchiveExtension } = require('../services/illustrated-presets');
 const { documentSourceExtension } = require('../../public/scripts/rebuild/shared/document-source-types.mjs');
@@ -32,9 +32,7 @@ const formatFor = file => {
 };
 
 function transportProtocol(req) {
-  if (req.secure) return 'https';
-  const trustProxy = req.app.get('trust proxy fn');
-  if (trustProxy(req.socket.remoteAddress,0) && isCloudflareVisitorHttps(req)) return 'https';
+  if (requestProxyContext(req).secure) return 'https';
   if (req.get('x-forwarded-proto') || req.get('cf-visitor')) return '';
   const loopback = ['localhost','127.0.0.1','[::1]'].includes(req.hostname)
     && ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress);

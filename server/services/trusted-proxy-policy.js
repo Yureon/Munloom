@@ -44,13 +44,15 @@ function ipv6ToBigInt(input) {
 }
 
 function parseCidr(entry) {
-  const [rawIp, rawPrefix] = String(entry || '').trim().split('/');
+  const parts = String(entry || '').trim().split('/');
+  if (parts.length > 2 || (parts.length === 2 && !/^\d+$/.test(parts[1]))) throw new Error('invalid CIDR');
+  const [rawIp, rawPrefix] = parts;
   const ip = normalizeIp(rawIp);
   const family = net.isIP(ip);
   if (!family) throw new Error('invalid CIDR address');
   const bits = family === 4 ? 32 : 128;
   const prefix = rawPrefix == null || rawPrefix === '' ? bits : Number(rawPrefix);
-  if (!Number.isInteger(prefix) || prefix < 0 || prefix > bits) throw new Error('invalid CIDR prefix');
+  if (!Number.isInteger(prefix) || prefix < 1 || prefix > bits) throw new Error('invalid CIDR prefix');
   const value = family === 4 ? ipv4ToBigInt(ip) : ipv6ToBigInt(ip);
   const shift = BigInt(bits - prefix);
   const network = shift ? (value >> shift) << shift : value;
@@ -58,16 +60,21 @@ function parseCidr(entry) {
 }
 
 function parseTrustedProxyCidrs(value, fallback = DEFAULT_TRUSTED_PROXY_CIDRS) {
-  const entries = String(value == null ? '' : value).split(/[\s,;]+/).map(item => item.trim()).filter(Boolean);
+  const raw = String(value == null ? '' : value).trim();
+  const entries = raw.split(/[\s,;]+/).map(item => item.trim()).filter(Boolean);
+  if (raw && !entries.length) return [];
   const selected = entries.length ? entries : Array.from(fallback || []);
   const valid = [];
   for (const entry of selected) {
-    try { parseCidr(entry); valid.push(entry); } catch {}
+    try { parseCidr(entry); valid.push(entry); } catch { return []; }
   }
-  return valid.length ? valid : ['127.0.0.0/8', '::1/128'];
+  return valid;
 }
 
+let cachedKey, cachedPredicate;
 function createTrustedProxyPredicate(value) {
+  const key = String(value == null ? '' : value);
+  if (cachedPredicate && key === cachedKey) return cachedPredicate;
   const cidrs = parseTrustedProxyCidrs(value);
   const rules = cidrs.map(parseCidr);
   const predicate = input => {
@@ -78,8 +85,9 @@ function createTrustedProxyPredicate(value) {
     try { address = family === 4 ? ipv4ToBigInt(ip) : ipv6ToBigInt(ip); } catch { return false; }
     return rules.some(rule => rule.family === family && (rule.shift ? (address >> rule.shift) << rule.shift : address) === rule.network);
   };
-  predicate.cidrs = cidrs;
+  predicate.cidrs = Object.freeze(cidrs);
   predicate.pass = V676_TRUSTED_PROXY_SOURCE_PASS;
+  cachedKey = key; cachedPredicate = predicate;
   return predicate;
 }
 

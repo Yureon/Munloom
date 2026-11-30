@@ -54,6 +54,8 @@ if [[ -z $lang ]]; then
  else case ${LANG:-} in ko*) lang=ko;; *) lang=en;; esac; fi
 fi
 [[ $lang == ko || $lang == en ]] || fail 'Language must be ko or en.'
+env_template=.env.example
+[[ $lang != en ]] || env_template=.env.example.en
 [[ -z $prebuilt || $prebuilt =~ ^ghcr\.io/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}$ ]] || fail 'Use a trusted GHCR image by immutable digest (not a tag).'
 tr_msg(){ if [[ $lang == ko ]]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
 [[ $ui != auto ]] || { if [[ -t 1 && ${TERM:-dumb} != dumb ]]; then ui=pretty; else ui=plain; fi; }
@@ -106,7 +108,7 @@ cleanup(){ local rc=$?; trap - EXIT; set +e
 trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 [[ $(id -u) == 0 ]] || fail 'Run as root (sudo bash install.sh).'
 for c in bash flock timeout mktemp sha256sum od tr awk grep sed realpath stat chmod chown date sleep tee ln; do command -v "$c" >/dev/null || fail "Missing tool: $c"; done
-for f in .env.example docker-compose.yml Dockerfile package.json package-lock.json .npmrc public/version.json tools/run-image-fixture.sh tools/prebuilt-source-proof.js tools/checks/v1222-shared-local-metadata-browser.js; do [[ -f $f && ! -L $f ]] || fail "Missing project file: $f"; done
+for f in .env.example .env.example.en docker-compose.yml Dockerfile package.json package-lock.json .npmrc public/version.json tools/run-image-fixture.sh tools/prebuilt-source-proof.js tools/checks/v1222-shared-local-metadata-browser.js; do [[ -f $f && ! -L $f ]] || fail "Missing project file: $f"; done
 [[ ! -e txt-reader/package.json ]] || fail 'Nested project detected; extract into the correct root.'
 [[ $ROOT != *','* && $ROOT != *':'* && $ROOT != *'$'* && $ROOT != *$'\n'* ]] || fail 'Project path contains an unsupported character.'
 # One installation per host; do not unlink the lock while it may be held.
@@ -212,7 +214,7 @@ printf '  Log: %s\n' "$log"
 # Explicit local Docker daemon; ignore ambient compose and app environment overrides.
 unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE
 export DOCKER_HOST=unix:///var/run/docker.sock
-while IFS= read -r key; do unset "$key"; done < <(awk '/^[A-Za-z_][A-Za-z0-9_]*=/{sub(/=.*/,"");print}' .env.example)
+while IFS= read -r key; do unset "$key"; done < <(awk '/^(# )?[A-Za-z_][A-Za-z0-9_]*=/{sub(/^# /,"");sub(/=.*/,"");print}' "$env_template")
 # Commented optional defaults are not in the active template.
 unset TXT_READER_INSTALL_SHARP IMAGE_NATIVE_ENGINE SYSTEM_RESTART_ENABLED
 build_timeout=${TXT_READER_BUILD_TIMEOUT_SECONDS:-7200}; health_attempts=90; health_limit=${TXT_READER_INSTALL_HEALTH_TIMEOUT_SECONDS:-300}
@@ -266,11 +268,15 @@ if ((!resume)); then
    PORT=*) printf 'PORT=%s\n' "$port";; TXT_READER_BIND_ADDRESS=*) printf 'TXT_READER_BIND_ADDRESS=%s\n' "$bind";; DEPLOYMENT_MODE=*) printf 'DEPLOYMENT_MODE=%s\n' "$mode";; URL=*) printf 'URL=%s\n' "$origin";; APP_ORIGIN=*) printf 'APP_ORIGIN=%s\n' "$origin";;
    LIBRARY_PATH=*) printf "LIBRARY_PATH='%s'\n" "$library";; LIBRARY_MOUNT_MODE=*) printf 'LIBRARY_MOUNT_MODE=%s\n' "$mount";; TRUSTED_PROXY_CIDRS=*) if [[ -n $proxy_cidrs ]]; then printf 'TRUSTED_PROXY_CIDRS=%s\n' "$proxy_cidrs"; else printf '%s\n' "$line"; fi;; *) printf '%s\n' "$line";;
   esac
- done < .env.example > "$env_tmp"
+ done < "$env_template" > "$env_tmp"
  printf '\nTXT_READER_INSTALL_SHARP=%s\nIMAGE_NATIVE_ENGINE=%s\n' "$install_sharp" "$image_engine" >> "$env_tmp"
  unset password secret
  # Atomic no-clobber creation; never chown a pre-existing directory.
  mkdir -m 770 data; chown 1000:0 data
+ # Seed the same persisted language used by the Owner console. Never overwrite it on resume/update.
+ mkdir -m 770 data/site-languages; chown 1000:0 data/site-languages
+ (umask 077; set -o noclobber; printf "%s\n" "$lang" > data/site-languages/.default-language.conf)
+ chown 1000:0 data/site-languages/.default-language.conf
  ln -- "$env_tmp" .env; rm -f -- "$env_tmp"; env_tmp=''
  (set -o noclobber; sha256sum .env > .install-pending)
 else

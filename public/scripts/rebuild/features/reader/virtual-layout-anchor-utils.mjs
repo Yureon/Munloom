@@ -135,3 +135,42 @@ export function pruneVirtualRowElementPoolState(v, maxRows, createRowElementPool
   }
   v.rowElementPoolStats = stats;
 }
+
+// Pure anchor geometry; state mutations and scroll correction remain in virtual-layout.
+const VIRTUAL_EPISODE_BOTTOM_ANCHOR_MIN_PX = 900;
+const VIRTUAL_EPISODE_BOTTOM_ANCHOR_VIEWPORT_MULTIPLIER = 2.2;
+const VIRTUAL_EPISODE_BOTTOM_ANCHOR_CHUNK_RATIO = 0.12;
+const VIRTUAL_EPISODE_BOTTOM_ANCHOR_MAX_PX = 4200;
+
+export function readVirtualAnchorOffsetPx(anchor = null) {
+  const offset = Number(anchor?.offsetPx);
+  if (!Number.isFinite(offset)) return 0;
+  return anchor?.bodyAnchorAdjusted ? offset : Math.max(0, offset);
+}
+
+export function isReaderNearVirtualBottom(reader) {
+  const scrollHeight = Math.max(0, Number(reader?.scrollHeight) || 0);
+  const scrollTop = Math.max(0, Number(reader?.scrollTop) || 0);
+  const clientHeight = Math.max(1, Number(reader?.clientHeight) || 1);
+  return scrollHeight - scrollTop - clientHeight < Math.max(240, clientHeight * 0.5);
+}
+
+export function resolveEpisodeBottomAnchorThreshold(reader, bounds = null) {
+  const viewport = Math.max(1, Number(reader?.clientHeight) || 1);
+  const chunkHeight = Math.max(1, Number(bounds?.height) || 1);
+  const dynamic = Math.max(
+    VIRTUAL_EPISODE_BOTTOM_ANCHOR_MIN_PX,
+    viewport * VIRTUAL_EPISODE_BOTTOM_ANCHOR_VIEWPORT_MULTIPLIER,
+    chunkHeight * VIRTUAL_EPISODE_BOTTOM_ANCHOR_CHUNK_RATIO
+  );
+  return Math.max(VIRTUAL_EPISODE_BOTTOM_ANCHOR_MIN_PX, Math.min(VIRTUAL_EPISODE_BOTTOM_ANCHOR_MAX_PX, dynamic));
+}
+
+// Identity fence for deferred scroll correction (no mutation or scheduling).
+export function capturePositionCorrectionScope(app) {
+  return { current:app.state.current, session:app.state.readerSessionId, chapter:app.state.current?.chapterView, input:Number(app.state.readerPositionInputVersion)||0 };
+}
+
+export function isPositionCorrectionScopeCurrent(app, scope) {
+  return app.state.current === scope.current && app.state.readerSessionId === scope.session && app.state.current?.chapterView === scope.chapter && (Number(app.state.readerPositionInputVersion)||0)===scope.input;
+}

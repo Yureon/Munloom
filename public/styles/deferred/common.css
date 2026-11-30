@@ -792,3 +792,42 @@ html body :is(.settings-submodal-head,.tem-head,.pem-head,#font-modal-header,.cu
   #font-modal-header,.shortcut-panel-head{padding-top:calc(12px + env(safe-area-inset-top,0px))}
   #font-modal-body > .fmp:last-child,.shortcut-panel-body{padding-bottom:calc(18px + env(safe-area-inset-bottom,0px))}
 }
+
+/* v1222: data/account child dialogs must not be centered on the layout viewport
+   or extend beneath reader safe-area corrections. These override legacy fill. */
+html body :is(#device-management-modal,#custom-css-panel,#account-password-modal)[data-modal-a11y-pass].open{
+  top:calc(var(--viewport-offset-top,0px) + var(--modal-safe-top) + var(--modal-safe-height)/2)!important;
+  left:calc(var(--viewport-offset-left,0px) + var(--modal-safe-left) + var(--modal-safe-width)/2)!important;
+  max-width:var(--modal-safe-width)!important;max-height:var(--modal-safe-height)!important;
+  min-height:0!important;overflow-y:auto!important;overscroll-behavior:contain;
+  transform:translate(-50%,-50%)!important;
+}
+html body #read-data-overlay.open{
+  padding:var(--modal-safe-top) var(--modal-safe-right) var(--modal-safe-bottom) var(--modal-safe-left)!important;
+  align-items:center!important;justify-content:center!important;grid-template-columns:minmax(0,1fr);
+}
+html body #read-data-modal[data-modal-a11y-pass]{
+  width:min(760px,var(--modal-safe-width))!important;max-width:var(--modal-safe-width)!important;height:min(760px,var(--modal-safe-height))!important;max-height:var(--modal-safe-height)!important;
+  grid-template-rows:auto auto auto auto minmax(96px,1fr) auto!important;
+  overflow-y:auto!important;overflow-x:hidden!important;overscroll-behavior:contain;
+}
+html body #read-data-modal .rdm-import-preview{max-height:min(260px,calc(var(--modal-safe-height)*.3));}
+@media(max-width:760px),(max-height:500px),(pointer:coarse){
+  html body :is(#device-management-modal,#custom-css-panel,#account-password-modal)[data-modal-a11y-pass].open{
+    top:calc(var(--viewport-offset-top,0px) + var(--modal-safe-top))!important;
+    left:calc(var(--viewport-offset-left,0px) + var(--modal-safe-left))!important;
+    width:var(--modal-safe-width)!important;height:var(--modal-safe-height)!important;
+    max-width:var(--modal-safe-width)!important;max-height:var(--modal-safe-height)!important;
+    right:auto!important;bottom:auto!important;transform:none!important;
+    border:1px solid var(--border)!important;border-radius:14px!important;
+  }
+  html body #read-data-modal[data-modal-a11y-pass]{width:var(--modal-safe-width)!important;height:var(--modal-safe-height)!important;border:1px solid var(--border)!important;border-radius:14px!important;}
+  html body #read-data-modal .rdm-header{padding:10px 12px;}
+  html body #read-data-modal .rdm-footer{padding:10px 12px;}
+  html body #device-management-modal .settings-submodal-head{padding:12px 14px;}
+  html body #device-management-modal .device-management-body{flex:1 0 auto;min-height:96px;max-height:calc(var(--modal-safe-height)*.8);padding:12px 14px;overflow:auto;}
+  html body #custom-css-panel[data-custom-css-quality-pass] .custom-css-head{padding:12px 14px;}
+  html body #custom-css-panel[data-custom-css-quality-pass] .custom-css-body{flex:1 0 auto;min-height:140px;}
+  html body #custom-css-panel .custom-css-editor{min-height:96px;}
+  html body #account-password-modal .settings-submodal-body{min-height:96px;flex:1 0 auto;max-height:calc(var(--modal-safe-height)*.8);}
+}

@@ -18,7 +18,8 @@ const nextAdditions=readJson('docs/validation/v1218-native-language-additions.js
 const baselines=readJson('server/resources/language-bundle-baselines-v1022.json').languages;
 // The current language audit guards declared English fallback keys. These
 // older release checks reconstruct their respective native dictionaries.
-const declaredFallbacks = JSON.parse(fs.readFileSync(new URL('./fixtures/v1185-native-language-missing.json',import.meta.url)));
+const completion=readJson('docs/validation/v1222-language-completion-additions.json');
+const declaredFallbacks=Object.fromEntries(Object.entries(completion).map(([id,map])=>[id,Object.keys(map)]));
 const tokens=s=>Array.from(s.matchAll(/\{[A-Za-z][A-Za-z0-9_]*\}/g),m=>m[0]).sort();
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'v1217-languages-'));
 let cells=0,templateTests=0,parity=0,sharedTerms=0,upgradeTests=0,editedTests=0,aliasCorrections=0;
@@ -28,6 +29,7 @@ try{
   const pack=readBundledLanguagePack(path.join(root,file)),{id}=pack,{default:offline}=await import('../../public/scripts/offline-language/'+id+'.mjs');
   assert.deepEqual(offline,pack,id+' full server/offline record');
   const latestMap=pack.map,map={...latestMap};
+  for(const [key,value] of Object.entries(completion[id])){assert.equal(latestMap[key],value);delete map[key];}
   // Preserve the historical v1217 contract, reconstructing it from the
   // explicitly documented v1218 changes rather than weakening the assertions.
   for(const [key,value] of Object.entries(nextAdditions[id]||{})){assert.equal(latestMap[key],value);delete map[key];}

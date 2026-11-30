@@ -136,7 +136,7 @@ def main():
  # Copy only ordinary files; skip local state and caches. Reject symlinks before copying.
  excluded={'.git','node_modules','data','target','coverage','__pycache__','.cache'}
  def ignore(d,names):
-  drop={n for n in names if n in excluded or n=='.env' or (n.startswith('.env.') and n!='.env.example') or n.endswith(('.log','.zip','.pyc'))}
+  drop={n for n in names if n in excluded or n=='.env' or (n.startswith('.env.') and n not in {'.env.example','.env.example.en'}) or n.endswith(('.log','.zip','.pyc'))}
   for n in names:
    if n not in drop and (pathlib.Path(d)/n).is_symlink():raise ValueError('Symlink in source: '+n)
   return drop

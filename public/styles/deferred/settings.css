@@ -1112,3 +1112,8 @@ dialog.control-layout-dialog{width:min(780px,calc(100vw - 24px))}
 #image-reader-display-settings .setting-action-btn{min-height:40px}
 
 .image-crop-preview{position:relative;width:max-content;max-width:100%;margin:8px auto;overflow:hidden}.image-crop-preview[hidden]{display:none}.image-crop-preview canvas{display:block;max-width:100%;height:auto}.image-crop-preview [data-image-crop-guide]{position:absolute;inset:0;box-shadow:0 0 0 300px rgba(0,0,0,.55);border:1px dashed #fff;pointer-events:none}
+
+@media(max-width:760px),(max-height:500px),(pointer:coarse){
+  html body #settings-adult-tags-overlay{padding:var(--modal-safe-top) var(--modal-safe-right) var(--modal-safe-bottom) var(--modal-safe-left);}
+  html body #settings-adult-tags-panel{max-height:100%;overflow:auto;}
+}

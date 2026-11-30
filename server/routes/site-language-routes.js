@@ -66,9 +66,21 @@ function createSiteLanguageRouter(options = {}) {
     try{return normalizeDefault((await fs.promises.readFile(defaultLanguageFile,'utf8')).trim());}
     catch(error){if(error.code==='ENOENT')return 'auto';throw error;}
   }
+  async function lookupDefaultPack(language){
+    if(!language.startsWith('site:'))return null;
+    try {
+      const pack=await siteLanguageService.getLanguageAsync(language.slice(5));
+      return pack?.enabled!==false && pack?.id===language.slice(5) ? pack : null;
+    } catch(error) { if(error.statusCode===404)return null; throw error; }
+  }
   router.get('/public/site-language-default',async(req,res)=>{
     setNoStore(res);
-    try{return res.json({ok:true,language:await readDefault()});}
+    try{
+      const saved=await readDefault(),pack=await lookupDefaultPack(saved);
+      const language=saved.startsWith('site:')&&!pack?'auto':saved;
+      // Only the active public dictionary, never the private Owner editing metadata.
+      return res.json({ok:true,language,...(req.query?.dictionary==='1'&&pack?{pack:{id:pack.id,name:pack.name,enabled:true,map:pack.map,updatedAt:pack.updatedAt}}:{})});
+    }
     catch(error){return sendError(res,error,'site language default unavailable');}
   });
   router.put('/admin/site-language-default',ownerOnly,requireSameOrigin,requireCsrf,async(req,res)=>{
@@ -76,6 +88,7 @@ function createSiteLanguageRouter(options = {}) {
     const language=String(req.body?.language||'auto');
     if(normalizeDefault(language)!==language)return res.status(400).json({ok:false,error:'invalid_language'});
     try{
+      if(language.startsWith('site:')&&!await lookupDefaultPack(language))return res.status(400).json({ok:false,error:'invalid_language'});
       if(!defaultLanguageFile)throw new Error('default language storage is not configured');
       await fs.promises.mkdir(require('path').dirname(defaultLanguageFile),{recursive:true});
       const temp=defaultLanguageFile+'.'+process.pid+'.'+require('crypto').randomBytes(6).toString('hex')+'.tmp';

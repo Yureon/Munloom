@@ -50,14 +50,14 @@ case $1 in
  *) exit 90;;
 esac`);
 const version=require(path.join(root,'package.json')).version,build=require(path.join(root,'server/version-contract')).BUILD_ID;
-const envText="LOGINID=fixture\nLOGINPW='private-fixture-value'\nCUSTOM_ONLY=preserve\n";
+const envText="# TXT Reader template language: en\nLOGINID=fixture\nLOGINPW='private-fixture-value'\nCUSTOM_ONLY=preserve\n";
 function run(label,fail,expected,args,rebuildFrontend=false,entry="update.sh",tty=false){
  const dir=path.join(tmp,label,'txt-reader'),back=path.join(tmp,label,'backups'),events=path.join(tmp,label,'events');
  for(const d of ['public','tools','native-image-deps','docs','extensions','site-language-packs','third-party','data'])fs.mkdirSync(path.join(dir,d),{recursive:true});
  const crates=['shelf-bitmap','content-block-ranges','library-fingerprint'];
  const wasmFile=crate=>path.join(dir,'server/native',crate,`${crate}.wasm`);
  for(const crate of crates)make(wasmFile(crate),'original\n');
- for(const f of ['package.json','package-lock.json','.npmrc','.env.example','Dockerfile','docker-compose.yml','docker-entrypoint.sh','server.js','.dockerignore','README.md','AGENTS.md','LICENSE.md','NOTICE.md','THIRD-PARTY-NOTICES.md','third-party/inventory.json','third-party/book-markup-embedded-notice.txt','third-party/review-status.json','frontend-build-receipt.json','update.sh','tools/update.sh','tools/update-console.js','tools/run-image-fixture.sh','tools/qualify-image-docker.sh','tools/migrate_env.js','native-image-deps/package.json'])fs.copyFileSync(path.join(root,f),path.join(dir,f));
+ for(const f of ['package.json','package-lock.json','.npmrc','.env.example','.env.example.en','Dockerfile','docker-compose.yml','docker-compose.example.yml','docker-compose.cloudflare-tunnel.example.yml','docker-entrypoint.sh','server.js','.dockerignore','README.md','AGENTS.md','LICENSE.md','NOTICE.md','THIRD-PARTY-NOTICES.md','third-party/inventory.json','third-party/book-markup-embedded-notice.txt','third-party/review-status.json','frontend-build-receipt.json','update.sh','tools/update.sh','tools/update-console.js','tools/run-image-fixture.sh','tools/qualify-image-docker.sh','tools/migrate_env.js','native-image-deps/package.json'])fs.copyFileSync(path.join(root,f),path.join(dir,f));
  make(path.join(dir,'tools/checks/v1222-shared-local-metadata-browser.js'),'// synthetic fixture input');
  for(const name of ['v1192-comic-native-smoke','v1178-native-image-smoke','v1181-native-image-budget-smoke','v1181-native-image-large-smoke','v846-library-cover-thumbnail-rendition-smoke','v854-cover-thumbnail-resource-limits-smoke','v854-cover-cache-index-prune-smoke','v1061-lossless-transfer-smoke'])make(path.join(dir,'tools/checks',name+'.js'),'// synthetic fixture input');
  make(path.join(dir,'tools/test-fixtures/illustrated-zip.mjs'),'// synthetic fixture input');
@@ -82,7 +82,7 @@ function run(label,fail,expected,args,rebuildFrontend=false,entry="update.sh",tt
  assert.match(calls,/docker buildx build --target rust-artifacts/);
  assert.doesNotMatch(calls,/npm run build:rust/);
  if(rustFailure||expected===0)for(const crate of crates)assert.equal(fs.readFileSync(wasmFile(crate),'utf8'),expected===0?`generated-${crate}\n`:'original\n');
- if(expected===0){assert.match(state,/done\tsuccess/);if(entry==='update.sh'?!args.includes('--build-only'):args.includes('--deploy')){assert.match(log,/DEPLOY_OK/);assert.match(calls,/compose stop txt_reader[\s\S]*compose up/);assert.equal(fs.readFileSync(path.join(backup,'data/fixture'),'utf8'),'must survive');}else{assert.match(log,/BUILD_OK/);assert.doesNotMatch(calls,/compose (?:stop|up)/);assert(!fs.existsSync(path.join(backup,'data')));assert.match(r.stdout,/15\/15 stages complete/);}assert.match(fs.readFileSync(path.join(dir,'.env'),'utf8'),/CUSTOM_ONLY=preserve/);}
+ if(expected===0){assert.match(state,/done\tsuccess/);if(entry==='update.sh'?!args.includes('--build-only'):args.includes('--deploy')){assert.match(log,/DEPLOY_OK/);assert.match(calls,/compose stop txt_reader[\s\S]*compose up/);assert.equal(fs.readFileSync(path.join(backup,'data/fixture'),'utf8'),'must survive');}else{assert.match(log,/BUILD_OK/);assert.doesNotMatch(calls,/compose (?:stop|up)/);assert(!fs.existsSync(path.join(backup,'data')));assert.match(r.stdout,/15\/15 stages complete/);}assert.match(fs.readFileSync(path.join(dir,'.env'),'utf8'),/CUSTOM_ONLY=preserve/);assert.match(fs.readFileSync(path.join(dir,'.env'),'utf8'),/^# TXT Reader template language: en$/m);}
  else if(fail==='stale-image'){
   assert.match(state,/replacing\tfailed:1/);
   assert.match(r.stderr,/Running container does not use the qualified image/);

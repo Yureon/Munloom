@@ -6,7 +6,7 @@
 
 Source version: **v1222 / 12.22.0 / rebuild-v1222**.
 
-> **v1222 — technical deployment qualification passed (Linux AMD64).** This edition shares the private edition’s common source and pinned dependencies. Installation and update checks remain mandatory. Source distribution and prebuilt-image redistribution are reviewed separately. Complete the remaining WASM notice and private-data review before public release. GHCR publication remains blocked. Site-specific metadata presets and the browser extension are excluded; custom providers, server browser login and manual editing remain. Install separately from the private edition.
+> **v1222 — prior commit qualified (Linux AMD64); fresh CI required for this revision.** This edition shares the private edition’s common source and pinned dependencies. Installation and update checks remain mandatory. Source distribution and prebuilt-image redistribution are reviewed separately. Complete the remaining WASM notice and private-data review before public release. GHCR publication remains blocked. Site-specific metadata presets and the browser extension are excluded; custom providers, server browser login and manual editing remain. Install separately from the private edition.
 
 ## Deployment qualification
 
@@ -94,3 +94,19 @@ Keep the secret values private. Use 0/1 for boolean settings. See [configuration
 Node.js/Express, vanilla JavaScript ESM, esbuild, SQLite, Rust/WASM, IndexedDB, Service Worker, Playwright Chromium, Sharp and ImageMagick. The [architecture overview](docs/ARCHITECTURE.md) describes data and deployment boundaries. The [documentation index](docs/README.md), [contribution guide](CONTRIBUTING.md), [security policy](SECURITY.md) and [publication checklist](docs/PUBLICATION.md) provide further context.
 
 Project-authored material is licensed under [0BSD](LICENSE.md), allowing commercial/noncommercial use, modification and distribution without warranty. Third-party licenses and rights to book content remain separate. See [NOTICE](NOTICE.md) and [third-party notices](THIRD-PARTY-NOTICES.md). See the [publication policy](docs/PUBLICATION.md) for the remaining source checks and separate image-specific obligations. No published GHCR image is implied by this archive. Use the [dependency refresh process](docs/DEPENDENCY-REFRESH.md) for future upgrades.
+
+English environment template: [`.env.example.en`](.env.example.en). To migrate comments while preserving existing values, use `node tools/migrate_env.js --template .env.example.en --apply`. See [environment configuration](docs/environment.md) for the proxy trust policy.
+
+### Environment template language and advanced defaults
+
+`install.sh --lang en` writes `.env` from `.env.example.en`; `--lang ko` uses `.env.example`. Updates detect the language marker and preserve configured values. Advanced settings with audited defaults are commented out in both templates; uncomment only for overrides. Existing configurations are not silently pruned. For standard Compose only, preview `node tools/migrate_env.js --prune-defaults --check`, then optionally run `node tools/migrate_env.js --prune-defaults --apply` (private backup). Review custom Compose/environment overrides first.
+
+Follow-up qualification: see [quality validation](docs/QUALITY-VALIDATION.md) for real HTTP authorization, sustained workload and private Git history review. Fresh CI is required for this revision.
+
+### Language coverage
+
+The 23 bundled native dictionaries now cover all 6,298 English catalog keys (3,335 formerly absent translations added). JSON import and runtime dictionaries are synchronized. Automated structural checks do not replace native-speaker review. Fresh integration CI is required.
+
+### Server default and login language
+
+The language selected in a fresh installer (Korean or English) seeds the server default. Changing the server default language in the Owner console persists it and changes subsequent login pages, including on new devices. Login ignores the last account language. Users following the server default inherit it; explicit personal choices and offline overrides remain. The Owner may choose the browser language instead. Existing saved defaults remain; an older installation without a saved default follows browser language until the Owner selects one. The selected enabled shared dictionary can be read before login, so do not put secrets in translation values. Network failures fall back to the cached server locale.

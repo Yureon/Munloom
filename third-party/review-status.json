@@ -36,5 +36,7 @@
     "real_install_update": "passed",
     "scope": "historical tested commit; not redistribution approval"
   },
-  "notice": "Current scoped review; historical inventory and npm evidence snapshots unchanged. No legal clearance or GHCR authorization."
+  "notice": "Current scoped review; historical inventory and npm evidence snapshots unchanged. No legal clearance or GHCR authorization.",
+  "current_revision_qualification": "Fresh CI required after environment and reader changes; previous run is historical.",
+  "evidence_collection": "Browser/runtime image evidence, Rust revision notices and vendor provenance workflow added; execution and manual review pending."
 }

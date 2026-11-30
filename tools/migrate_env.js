@@ -22,8 +22,25 @@ function scan(source,{template=false}={}){
  }
  return {records,duplicates:[...duplicates]};
 }
-function mergeEnv(existing,template){
+function detectLanguage(source){
+ const marker=/^# TXT Reader template language: (ko|en)\s*$/m.exec(source);
+ if(marker)return marker[1];
+ return /^# TXT Reader Multi environment template \(English\)/m.test(source)?'en':'ko';
+}
+function mergeEnv(existing,template,{language='ko',pruneDefaults=false}={}){
  const old=scan(existing),next=scan(template,{template:true}),oldValues=parseEnv(existing),oldByKey=new Map(old.records.filter(r=>r.key).map(r=>[r.key,r])),known=new Set(),seen=new Set();let preserved=0,added=0;
+ const removable=new Map();
+ for(let i=1;i<next.records.length;i++){
+  const r=next.records[i];
+  if(r.optional&&next.records[i-1].raw==='# @optional-default')removable.set(r.key,r.raw.replace(/^# /,''));
+ }
+ // Avoid changing Compose interpolation semantics, including references to external variables.
+ // Only exact, unquoted, audited default assignments are eligible; duplicates and custom values survive.
+ const hasInterpolation=Object.values(oldValues).some(v=>v.includes('$'));
+ const removed=new Set();
+ if(pruneDefaults&&!hasInterpolation)for(const [key,raw] of removable){
+  if(!old.duplicates.includes(key)&&oldByKey.get(key)?.raw===raw){oldByKey.delete(key);removed.add(key);}
+ }
  const activeKeys=new Set(next.records.filter(r=>r.key&&!r.optional).map(r=>r.key));
  if(next.duplicates.length)fail('Template has duplicate variable '+next.duplicates[0]+'.');
  const output=next.records.map(record=>{
@@ -35,9 +52,9 @@ function mergeEnv(existing,template){
  });
  const unknown=[...oldByKey].filter(([key])=>!known.has(key));
  let result=output.join('\n').trimEnd();
- if(unknown.length)result+='\n\n\n\n\n# 기존 .env의 추가 설정 (새 템플릿에 없는 항목도 유지합니다)\n'+unknown.map(([,record])=>record.raw).join('\n\n');
+ if(unknown.length)result+='\n\n\n\n\n# '+(language==='en'?'Additional settings from the existing .env (preserved even if absent from this template)':'기존 .env의 추가 설정 (새 템플릿에 없는 항목도 유지합니다)')+'\n'+unknown.map(([,record])=>record.raw).join('\n\n');
  result+='\n\n';const merged=parseEnv(result);
- for(const [key,value]of Object.entries(oldValues))if(merged[key]!==value)fail('Value preservation check failed for '+key+'.');
+ for(const [key,value]of Object.entries(oldValues))if(!removed.has(key)&&merged[key]!==value)fail('Value preservation check failed for '+key+'.');
  // Compose expands references in assignment order. Refuse a semantic change
  // instead of silently changing paths or credentials when rearranging a file.
  const positions=new Map(scan(result).records.filter(r=>r.key).map(r=>[r.key,r.line]));
@@ -51,7 +68,7 @@ function mergeEnv(existing,template){
    if(before!==after)fail('Interpolation order would change for '+record.key+' and '+dependency+'. Keep their original order in the template before retrying.');
   }
  }
- return {text:result,summary:{preserved,added,extra:unknown.length,duplicateKeys:old.duplicates}};
+ return {text:result,summary:{preserved,added,extra:unknown.length,duplicateKeys:old.duplicates,removedDefaults:[...removed]}};
 }
 function regular(file){const stat=fs.lstatSync(file);if(!stat.isFile()||stat.isSymbolicLink())fail('Use a regular file: '+file);return stat;}
 function syncDir(dir){let fd;try{fd=fs.openSync(dir,'r');fs.fsyncSync(fd);}catch(error){const unsupported=['EINVAL','ENOTSUP','EOPNOTSUPP','ENOSYS'];if(process.platform==='win32')unsupported.push('EISDIR','EPERM');if(!unsupported.includes(error.code))throw error;}finally{if(fd!==undefined)fs.closeSync(fd);}}
@@ -62,13 +79,14 @@ function writePrivate(target,body,{replace=false,owner=null,beforeCommit=()=>{}}
  }finally{if(fd!==undefined)fs.closeSync(fd);fs.rmSync(temporary,{force:true});}
 }
 function run(argv=process.argv.slice(2)){
- if(argv.includes('--help')){console.log('node tools/migrate_env.js [--from .env] [--template .env.example] [--out .env.updated | --apply] [--check]\nDefault: create .env.updated, keeping the original. --apply: back up and atomically replace --from. Existing outputs are never overwritten. No values are printed.');return;}
- const args={from:'.env',template:path.join(__dirname,'../.env.example'),out:'.env.updated',apply:false,check:false};let explicitOut=false;
- for(let i=0;i<argv.length;i++){const flag=argv[i];if(['--apply','--check'].includes(flag)){args[flag.slice(2)]=true;continue;}if(!['--from','--template','--out'].includes(flag)||!argv[i+1]||argv[i+1].startsWith('--'))fail('Unknown or incomplete option. Use --help.');args[flag.slice(2)]=argv[++i];if(flag==='--out')explicitOut=true;}
+ if(argv.includes('--help')){console.log('node tools/migrate_env.js [--from .env] [--template .env.example] [--out .env.updated | --apply] [--check] [--prune-defaults]\nDefault: create .env.updated, keeping the original. --apply: back up and atomically replace --from. Existing outputs are never overwritten. Default template language follows the existing file. --prune-defaults removes exact audited defaults only (standard Compose; review custom overrides). No values are printed.');return;}
+ const args={from:'.env',template:null,out:'.env.updated',apply:false,check:false};let explicitOut=false;
+ for(let i=0;i<argv.length;i++){const flag=argv[i];if(['--apply','--check','--prune-defaults'].includes(flag)){args[flag.slice(2)]=true;continue;}if(!['--from','--template','--out'].includes(flag)||!argv[i+1]||argv[i+1].startsWith('--'))fail('Unknown or incomplete option. Use --help.');args[flag.slice(2)]=argv[++i];if(flag==='--out')explicitOut=true;}
  if(args.apply&&explicitOut)fail('--apply and --out cannot be combined.');
- const from=path.resolve(args.from),template=path.resolve(args.template),target=args.apply?from:path.resolve(args.out);
+ const from=path.resolve(args.from),stat=regular(from),original=fs.readFileSync(from),source=original.toString('utf8');
+ const template=path.resolve(args.template||path.join(__dirname,detectLanguage(source)==='en'?'../.env.example.en':'../.env.example')),target=args.apply?from:path.resolve(args.out);
  if(target===template||from===template||!args.apply&&target===from)fail('Input, template and preview output must be separate files.');
- const stat=regular(from);regular(template);const original=fs.readFileSync(from),source=original.toString('utf8'),result=mergeEnv(source,fs.readFileSync(template,'utf8'));
+ regular(template);const body=fs.readFileSync(template,'utf8');const result=mergeEnv(source,body,{language:detectLanguage(body),pruneDefaults:args['prune-defaults']===true});
  const unchanged=()=>{const current=regular(from);if(current.dev!==stat.dev||current.ino!==stat.ino||!fs.readFileSync(from).equals(original))fail('The source changed while migrating. Retry with the current .env.');};
  unchanged();if(args.check){console.log(JSON.stringify({ok:true,dryRun:true,...result.summary}));return;}
  let backup=null;
@@ -76,4 +94,4 @@ function run(argv=process.argv.slice(2)){
  writePrivate(target,result.text,{replace:args.apply,owner:args.apply?stat:null,beforeCommit:unchanged});console.log(JSON.stringify({ok:true,output:target,backup,...result.summary,restartRequired:args.apply}));
 }
 if(require.main===module){try{run();}catch(error){console.error('Environment migration failed: '+(error.code==='EEXIST'?'Output already exists. Choose another --out path.':error.message));process.exitCode=1;}}
-module.exports={mergeEnv,scan,run};
+module.exports={mergeEnv,scan,run,detectLanguage};
