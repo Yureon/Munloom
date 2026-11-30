@@ -114,7 +114,8 @@
     "public-custom-providers-smoke.js",
     "public-custom-providers-durable-smoke.js",
     "public-custom-providers-collection-smoke.js",
-    "public-custom-providers-http-smoke.js"
+    "public-custom-providers-http-smoke.js",
+    "v1222-webkit-compat-smoke.mjs"
   ],
   "extended": [
     "v1050-complete-spread-cursor-smoke.mjs",

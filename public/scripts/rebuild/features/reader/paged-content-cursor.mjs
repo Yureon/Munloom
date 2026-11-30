@@ -158,7 +158,10 @@ function captureUncached(content,reader,viewportOffset,context) {
           range.setStart(piece.node,lo);range.setEnd(piece.node,lo+1);
           const selected=range.getBoundingClientRect();
           if(upcomingImage && upcomingImage.top<=selected.top+0.5)return upcomingImage.cursor;
-          if(selected.height>0)glyphOffsetY=Math.max(0,Math.min(selected.height,origin-selected.top));
+          // A page edge may be in the gap BEFORE a glyph (not inside it).
+          // Clamping that signed displacement changes the measured boundary
+          // on restore, especially with WebKit line/Range geometry.
+          if(selected.height>0)glyphOffsetY=origin-selected.top;
         }
         const fileChar=piece.map(lo);
         if(!Number.isSafeInteger(fileChar)||fileChar<start||fileChar>end)return null;

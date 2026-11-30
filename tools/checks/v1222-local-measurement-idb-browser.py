@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Chromium, real local IndexedDB, fixture origin mapped to unmodified source files.
-No server API, service worker or authenticated app boot. Compare exact baseline with --observe.
+"""Real browser IndexedDB on an ephemeral loopback HTTP origin.
+No application server, service worker or authenticated app boot.
 """
-import json, os, shutil, sys
+import json, os, shutil, sys, threading, re
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, unquote
 from playwright.sync_api import sync_playwright
@@ -16,21 +17,40 @@ with sync_playwright() as p:
         if os.environ.get('CHROMIUM_PATH'):kwargs['executable_path']=os.environ['CHROMIUM_PATH']
     b=getattr(p,engine).launch(**kwargs)
     page=b.new_page(viewport={'width':820,'height':1100}); api_calls=[]; unexpected=[]
-    def route(r):
-        u=urlsplit(r.request.url)
-        if u.hostname!='local-reader.test': unexpected.append(r.request.url);r.abort();return
-        if u.path.startswith('/api/'):api_calls.append(u.path);r.abort();return
-        if u.path=='/':r.fulfill(status=200,content_type='text/html',body='<html><body></body></html>');return
-        f=(public/unquote(u.path).lstrip('/')).resolve()
-        if public not in f.parents or not f.is_file():unexpected.append(u.path);r.abort();return
-        r.fulfill(status=200,content_type='application/javascript' if f.suffix in ('.js','.mjs') else 'text/html',body=f.read_bytes())
-    page.route('**/*',route);page.goto('https://local-reader.test/');
+    class FixtureHandler(BaseHTTPRequestHandler):
+        def log_message(self,*args): pass
+        def do_GET(self):
+            u=urlsplit(self.path)
+            if u.path=='/': body=b'<html><head><link rel="icon" href="data:,"></head><body></body></html>'; typ='text/html'
+            elif u.path=='/favicon.ico': self.send_response(204); self.end_headers(); return
+            elif u.path.startswith('/api/'): api_calls.append(u.path); self.send_error(403); return
+            else:
+                f=(public/unquote(u.path).lstrip('/')).resolve()
+                if public not in f.parents or not f.is_file(): unexpected.append(u.path); self.send_error(404); return
+                body=f.read_bytes(); typ='application/javascript' if f.suffix in ('.js','.mjs') else 'text/html'
+            self.send_response(200);self.send_header('Content-Type',typ);self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(body)
+    server=ThreadingHTTPServer(('127.0.0.1',0),FixtureHandler)
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    origin=f'http://127.0.0.1:{server.server_port}'
+    def reject_external(r): unexpected.append(r.request.url);r.abort()
+    # No request interception for the actual origin: WebKit must use its
+    # normal network/storage path, not synthetic response fulfilment.
+    page.route(re.compile(r'^https?://(?!'+re.escape(f'127.0.0.1:{server.server_port}/')+r')'),reject_external)
+    page.goto(origin+'/')
     out=page.evaluate('''async ({observe,settings})=>{
+      let phase='import-modules';try{
       const base='/scripts/rebuild/',store=await import(base+'local/library-store.mjs'), {LocalReaderApi}=await import(base+'local/reader-api.mjs'),prefs=await import(base+'local/device-preferences-bridge.mjs'),scope=await import(base+'features/settings/reader-settings-scope.mjs'),cap=await import(base+'features/settings/local-capabilities.mjs'),quality=await import(base+'features/reader/illustration-quality.mjs');
       const canvas=document.createElement('canvas'),png=async(w,h)=>{canvas.width=w;canvas.height=h;canvas.getContext('2d').fillRect(0,0,w,h);return new Promise(r=>canvas.toBlob(r,'image/png'))};
       const txt='1화 : 시작\\n\\n'+('검색어 본문. 가나다라\\n\\n'.repeat(1000))+'2화 : 다음\\n\\n'+('뒤쪽 검색어. 끝\\n\\n'.repeat(2000));
       const file=new File([txt],'fixture.txt',{type:'text/plain'}),blob=await png(800,400),placements=[{offset:10,index:0},{offset:30,index:0},{offset:100,index:1}],assets=[blob,await png(400,600)];
+      // A separate raw IDB transaction distinguishes engine/origin failures from app logic.
+      phase='raw-indexeddb-probe';
+      const rawDb=await new Promise((resolve,reject)=>{const q=indexedDB.open('txt-reader-browser-probe',1);q.onupgradeneeded=()=>q.result.createObjectStore('probe');q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
+      try{await new Promise((resolve,reject)=>{const tx=rawDb.transaction('probe','readwrite'),st=tx.objectStore('probe');let failure;tx.onerror=e=>{failure ||= e.target.error;};tx.onabort=()=>reject(failure||tx.error);tx.oncomplete=resolve;st.put('fixture','text');st.put(new Blob([new Uint8Array([1,2,3])],{type:'application/octet-stream'}),'blob');});
+      const saved=await new Promise((resolve,reject)=>{const q=rawDb.transaction('probe').objectStore('probe').get('blob');q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});if(String(new Uint8Array(await saved.arrayBuffer()))!=='1,2,3')throw Error('Raw IDB blob roundtrip mismatch');}finally{rawDb.close();}
+      phase='initial-import';
       const imported=await store.importLocalFile(file,'utf-8',{illustrations:placements,assets,sourceExtension:'epub'}),book=imported.book,id=book.id;
+      phase='read-measurement';
       const api=new LocalReaderApi({deviceId:'local-test'}),args={novelId:id,chunk:1};let reads=0;const get=api.readIllustration?.bind(api);if(get)api.readIllustration=(...a)=>{reads++;return get(...a)};
       const scan=await api.content(args,{headers:{'X-Search-Scan':'1'}}),scanUrls=api.imageUrls.size,scanIllustrations=scan.illustrations.length;
       const measured=await api.measurementContent(args);const measurementUrls=api.imageUrls.size;
@@ -40,16 +60,20 @@ with sync_playwright() as p:
       const known=original.width===800&&original.height===400,app={state:{current:{novel:book,contentHash:book.contentHash},prefs:{}},els:{}},reserved=quality.estimateSpreadIllustrationHeight(app,original,400,993,36,100);
       const last=await api.content({novelId:id,chunk:-1},{headers:{'X-Search-Scan':'1'}}),manifest=await api.blockManifest({novelId:id});
       const ch=await api.chapters({novelId:id}),again=await api.chapters({novelId:id}),rebuild=await api.chapters({novelId:id,rebuild:true});
+      phase='bookmark-write';
       const marker={id:'bm-test',novelId:id,chunk:1,charIndex:10,blockIndex:1,note:'local'};await api.putShared({bookmarks:[marker]});
       const api2=new LocalReaderApi({deviceId:'local-test'}),shared=await api2.request('/api/user-state');const bookmarkStored=shared.shared?.bookmarks?.some(x=>x.id===marker.id)===true;
       prefs.publishBridgedDeviceSettings({readerPageCount:2,readerReadingMode:'paged',readerIllustrationWidthPercent:50,imageReaderControls:{readerReadingMode:'scroll',readerPageCount:1},lineHeight:1.8},{accountId:'account-fixture'});const bridge=prefs.readBridgedDeviceSettings();
       const panel=document.createElement('div');panel.innerHTML=settings;document.body.append(panel);panel.dataset.settingsContext='reader';const a={isLocalLibrary:true,api,state:{current:{novel:book},prefs:bridge},els:{settingsPanel:panel}};cap.applyLocalSettingsCapabilities(a);scope.syncReaderSettingsScope(a);const controls={device:panel.querySelector('#open-device-management-advanced-btn').closest('.advanced-management-card').hidden,logout:panel.querySelector('#settings-logout-btn').closest('.settings-bottom-action-card').hidden,preprocess:panel.querySelector('#open-preprocess-editor-btn').closest('.sp-section').hidden,illustrations:!panel.querySelector('#reader-illustrations-toggle')?.closest('.sp-section')?.hidden};
+      phase='delete-and-reimport';
       await store.deleteLocalBook(id);const fresh=await store.importLocalFile(file,'utf-8',{illustrations:placements,assets:[await png(320,640),assets[1]],sourceExtension:'epub'});const replaced=await api.content(args);const staleRevisionRejected=typeof store.localIllustrationRevision==='function'?await store.readLocalIllustration(id,0,store.localIllustrationRevision(book)).then(()=>false,e=>e.code==='LOCAL_ILLUSTRATION_CHANGED'):false;
       const sameText=scan.content===data.content&&manifest.totalChars===txt.length&&last.fileCharEnd===txt.length&&last.currentChunk===manifest.totalChunks;
       const result={measurementUrls,scanUrls,scanIllustrations,known,reserved,decoded:[img.naturalWidth,img.naturalHeight],sameText,chunkCount:manifest.totalChunks,chapterCount:ch.chapters.length,chapterCache:ch===again,chapterRebuilt:ch!==rebuild,chapterRebuildEqual:JSON.stringify(ch)===JSON.stringify(rebuild),bookmarkStored,bridge,controls,reimportSameId:fresh.book.id===id,replacementWidth:replaced.illustrations[0].width||0,replacementUrlChanged:replaced.illustrations[0].src!==original.src,staleRevisionRejected,reads};
       api.dispose();api2.dispose();result.disposed=await fetch(original.src).then(()=>false,()=>true);return result;
-    }''',{'observe':observe,'settings':(public/'fragments/deferred/settings.html').read_text()});b.close()
+      }catch(error){const chain=[];for(let e=error;e&&chain.length<6;e=e.cause)chain.push({name:e.name,message:e.message,storageStage:e.storageStage||null});return {failure:{phase,chain}};}
+    }''',{'observe':observe,'settings':(public/'fragments/deferred/settings.html').read_text()});b.close();server.shutdown();server.server_close()
     print(json.dumps({'fixtureOnly':True,'browser':engine,'version':json.loads((root/'package.json').read_text())['version'],'apiNetworkRequests':api_calls,'unexpected':unexpected,'result':out},ensure_ascii=False),flush=True)
+    assert 'failure' not in out, out
     assert not api_calls and not unexpected
     assert out['sameText'] and out['chapterCount']==2 and out['bookmarkStored'] and out['bridge']['readerIllustrationWidthPercent']==50 and out['reimportSameId'] and out['disposed']
     if not observe:

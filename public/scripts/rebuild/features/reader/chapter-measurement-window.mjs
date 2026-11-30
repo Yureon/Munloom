@@ -66,7 +66,7 @@ export function createChapterMeasurementWindow(app,{insetTop=0,insetBottom=0,pag
  const liveReader=app.els.reader,liveContent=app.els.content,doc=liveReader.ownerDocument,win=doc.defaultView;
  if(!win.CSSStyleSheet||!doc.body||doc.hidden||doc.fonts?.status==='loading'||!liveReader.clientHeight||!liveReader.clientWidth)return null;
  const host=doc.createElement('div');host.setAttribute('data-reader-measurement-host','');host.setAttribute('aria-hidden','true');host.setAttribute('inert','');host.setAttribute('data-i18n-skip','');
- set(host,{position:'fixed',left:'0px',top:'0px',width:`${liveReader.clientWidth}px`,height:`${liveReader.clientHeight}px`,visibility:'hidden','pointer-events':'none','z-index':'-2147483647',contain:'strict',overflow:'hidden'});
+ set(host,{position:'fixed',left:'0px',top:'0px',width:`${liveReader.clientWidth}px`,height:`${liveReader.clientHeight}px`,visibility:'visible',opacity:'0','pointer-events':'none','z-index':'-2147483647',contain:'strict',overflow:'hidden'});
  try{
   const shadow=host.attachShadow({mode:'closed'});shadow.adoptedStyleSheets=[measurementStyle(doc,win)];
   // Mirror ancestry for body/profile/fullscreen selectors, but do not copy
@@ -74,11 +74,11 @@ export function createChapterMeasurementWindow(app,{insetTop=0,insetBottom=0,pag
   // the shadow tree and cannot collide with getElementById in the real app.
   let parent=shadow;const ancestry=[];
   for(let p=liveReader.parentElement;p;p=p.parentElement)ancestry.unshift(p);
-  for(const original of ancestry){const copy=original.cloneNode(false);copy.removeAttribute('hidden');set(copy,{display:'contents',visibility:'hidden',position:'static',transform:'none'});parent.append(copy);parent=copy;}
+  for(const original of ancestry){const copy=original.cloneNode(false);copy.removeAttribute('hidden');set(copy,{display:'contents',visibility:'visible',position:'static',transform:'none'});parent.append(copy);parent=copy;}
   const reader=liveReader.cloneNode(false),content=liveContent.cloneNode(false);
   copyProperties(win,liveReader,reader,geometryProps);copyProperties(win,liveContent,content,[...geometryProps,...layoutProps]);
-  set(reader,{display:'block',position:'relative',margin:'0',width:`${liveReader.getBoundingClientRect().width}px`,height:`${liveReader.getBoundingClientRect().height}px`,'box-sizing':'border-box',overflow:'hidden','overflow-anchor':'none',visibility:'hidden',transform:'none',filter:'none'});
-  set(content,{display:'block',height:'auto','min-height':'0','clip-path':'none',visibility:'hidden'});
+  set(reader,{display:'block',position:'relative',margin:'0',width:`${liveReader.getBoundingClientRect().width}px`,height:`${liveReader.getBoundingClientRect().height}px`,'box-sizing':'border-box',overflow:'hidden','overflow-anchor':'none','scroll-behavior':'auto','scroll-snap-type':'none',visibility:'visible',transform:'none',filter:'none'});
+  set(content,{display:'block',height:'auto','min-height':'0','clip-path':'none',visibility:'visible'});
   // Tail cushion is identical to the live page surface, allowing the last
   // actual line to be positioned without native maximum-scroll clamping.
   reader.style.setProperty('--reader-page-height',`${liveReader.clientHeight}px`);reader.style.setProperty('--reader-page-inset-top',`${insetTop}px`);
@@ -115,7 +115,27 @@ export function createChapterMeasurementWindow(app,{insetTop=0,insetBottom=0,pag
   const witnesses=mounted.slice(0,3).map(n=>[n,liveRows?.[byId?.get(n.dataset.virtualId)]]).filter(([,r])=>r?.type==='body');
   if(!witnesses.length||reader.clientWidth!==liveReader.clientWidth||reader.clientHeight!==liveReader.clientHeight||content.clientWidth!==liveContent.clientWidth){dispose();return null;}
   for(const [node,row] of witnesses){const copy=renderVirtualRow(app,row,{measurementOnly:true,sourceApp:app});content.append(copy);if(!witnessGeometry(win,node,copy)){dispose();return null;}copy.remove();}
-  return {loaded,reader,content,render,dispose,get state(){return v;},place(cursor){if(!cursor)reader.scrollTop=0;else{const top=resolvePageContentCursorScrollTop(content,reader,cursor,insetTop);if(!Number.isFinite(top))return null;reader.scrollTop=Math.max(0,top);}return capturePageContentCursor(content,reader,insetTop);},sample(scope){return measureChapterSpread(content,reader,{insetTop,insetBottom,first:scope.first,last:scope.last,loadedChunks:loaded,pages});}};
+  return {loaded,reader,content,render,dispose,get state(){return v;},place(cursor){
+   const top=cursor?resolvePageContentCursorScrollTop(content,reader,cursor,insetTop):0;
+   if(!Number.isFinite(top))return null;
+   reader.scrollTop=Math.max(0,top);
+   let observed=capturePageContentCursor(content,reader,insetTop);
+   if(!cursor||same(observed,cursor))return observed;
+   // Native engines can quantize fractional scroll positions differently.
+   // Try only a bounded pixel neighbourhood, and accept ONLY an exact
+   // source identity (row, UTF-16 coordinate, phase and image order).
+   // Never move the live reader or relax the source-boundary gate.
+   const tried=new Set([reader.scrollTop]);
+   for(const delta of [-0.5,0.5,-1,1]){
+    reader.scrollTop=Math.max(0,top+delta);
+    if(tried.has(reader.scrollTop))continue;
+    tried.add(reader.scrollTop);
+    observed=capturePageContentCursor(content,reader,insetTop);
+    if(same(observed,cursor))return observed;
+   }
+   reader.scrollTop=Math.max(0,top);
+   return capturePageContentCursor(content,reader,insetTop);
+  },sample(scope){return measureChapterSpread(content,reader,{insetTop,insetBottom,first:scope.first,last:scope.last,loadedChunks:loaded,pages});}};
  }catch{host.remove();return null;}
 }
 // Adapter owns the payload acquisition (cache or API). The measurement job
@@ -158,7 +178,10 @@ export async function scanIndependentChapter(app,scope,{read,valid=()=>true,inse
    if(dirty){window.render();dirty=false;}
    const observed=window.place(cursor);
    if(!cursor){const first=window.state.rows.find(r=>r.type==='body');cursor=stampPageBoundary(scope,window.state,observed);if(!cursor||cursor.rowId!==first?.id||cursor.sourceChunk!==scope.first||!index.seed(cursor))return reject('origin unresolved');}
-   else if(!same(observed,cursor))return reject('measurement cursor unresolved');
+   else if(!same(observed,cursor)){
+    stats.cursorFailure={expected:cursor,observed:observed||null,scrollTop:window.reader.scrollTop,scrollHeight:window.reader.scrollHeight,clientHeight:window.reader.clientHeight,insetTop};
+    return reject('measurement cursor unresolved');
+   }
    const {start,plan,terminal}=window.sample(scope);
    if(!same(start,cursor))return reject('measurement start changed');
    if(terminal&&!target){const last=window.state.rows.findLast(r=>r.type==='body');if(last&&Number(last.chunk)===scope.last&&chapterEdgeCoverage(scope,window.state,window.loaded,cursor,{rowId:last.id,fileChar:last.fileCharEnd})==='verified'&&index.finish(cursor)){stats.status='complete';return {index,stats,entries:[...window.loaded.values()].filter(e=>e.chunk>=cursor.sourceChunk)};}return reject('terminal coverage unresolved');}

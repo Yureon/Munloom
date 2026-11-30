@@ -160,7 +160,7 @@ async function writeSegments(prefix,entries,count){
   const tx=database.transaction(['segments','stages'],'readwrite'),seg=tx.objectStore('segments');
   let failure;const write=()=>{for(const row of entries)seg.put(row);tx.objectStore('stages').put({id:prefix,createdAt:Date.now(),count});};
   guardBackupStage(tx,prefix,write,error=>{failure=error;tx.abort();});
-  tx.oncomplete=resolve;tx.onabort=tx.onerror=()=>reject(localSaveError(failure||tx.error||new Error('로컬 TXT 분할 저장에 실패했습니다.')));
+  tx.oncomplete=resolve;tx.onerror=event=>{failure ||= event.target?.error;};tx.onabort=()=>reject(localSaveError(failure||tx.error||new Error('로컬 TXT 분할 저장에 실패했습니다.'),'segment-write'));
  });
 }
 async function cleanupSegments(prefix,{olderThan=null}={}){
@@ -364,6 +364,18 @@ export async function compactLocalMetadataBatch({after='',limit=32,signal}={}){
   };
  });
 }
+// Materialize bytes before starting an IndexedDB transaction. File slices,
+// canvas-generated blobs and other browser-backed blobs can have an external
+// lifetime; a fresh byte-backed Blob is independent of that backing object.
+// The streaming assetSource path still processes only one asset at a time.
+async function prepareStoredBlob(blob,signal){
+ signal?.throwIfAborted();
+ if(!(blob instanceof Blob))throw new TypeError('LOCAL_ILLUSTRATION_SOURCE_INVALID');
+ const bytes=await blob.arrayBuffer();
+ signal?.throwIfAborted();
+ if(bytes.byteLength!==blob.size)throw new TypeError('LOCAL_ILLUSTRATION_SOURCE_INVALID');
+ return new Blob([bytes],{type:blob.type});
+}
 const illustrationKey=(id,index)=>'illustration:'+id+':'+index;
 const importFolderPath=relativePath=>String(relativePath||'').replace(/\\/g,'/').split('/').slice(0,-1).filter(part=>part&&part!=='.'&&part!=='..').slice(0,20).join('/').slice(0,512);
 export async function importLocalFile(file,encoding='auto',{onProgress=()=>{},signal,rawHashPrefix=null,metadata=null,episodeTitle='',coverBlob=null,illustrations=[],assets=[],assetSource=null,relativePath=file?.webkitRelativePath,sourceExtension=''}={}){
@@ -377,29 +389,37 @@ export async function importLocalFile(file,encoding='auto',{onProgress=()=>{},si
  await cleanupOldStages().catch(()=>{});
  let staged;
  try{staged=await stageLocalFile(file,encoding,onProgress,signal,rawHashPrefix);}
- catch(error){if(error instanceof RangeError)throw new Error('TXT 처리에 필요한 기기 메모리가 부족합니다.');throw localSaveError(error);}
+ catch(error){if(error instanceof RangeError)throw new Error('TXT 처리에 필요한 기기 메모리가 부족합니다.');throw localSaveError(error,'text-stage');}
  const {prefix,count,hash,manifest}=staged,id='local-'+hash;
  const assetCount=assetSource?assetSource.sizes.length:assets.length;
  const imageBytes=assetSource?assetSource.sizes.reduce((a,b)=>a+b,0):assets.reduce((total,blob)=>total+blob.size,0);
  const folderPath=importFolderPath(relativePath);
  const book={id,metadataVersion:0,folderPath,title:file.name.replace(/\.te?xt$/i,''),fileName:file.name,size:file.size,storedBytes:staged.chars*2,encoding:staged.encoding,chars:staged.chars,mtime:Date.now(),addedAt:Date.now(),contentHash:hash,isMultiFile:false,isLocal:true,singlePath:id,path:id,storageMode:'segmented',segmentPrefix:prefix,segmentCount:count,...presentation,...(coverBlob?{hasLocalCover:true,localCoverKey:/^\/api\/metadata\/covers\/([a-f0-9]{64})(?:\?|$)/.exec(presentation.metadata?.coverUrl||'')?.[1]||id}:{})};
  if(sourceExtension)book.sourceExtension=sourceExtension;
- let result,imageStage=null;
+ let result,imageStage=null,storagePhase='prepare-assets';
  try{
+  if(coverBlob)coverBlob=await prepareStoredBlob(coverBlob,signal);
+  if(!assetSource&&assetCount){
+   const prepared=[];
+   for(const blob of assets)prepared.push(await prepareStoredBlob(blob,signal));
+   assets=prepared;
+  }
   if(assetSource&&assetCount){
+   storagePhase='image-stage';
    imageStage=createBackupStageLease('backup-stage');await imageStage.ready;
    for(let i=0;i<assetCount;i++){
     signal?.throwIfAborted();const blob=await assetSource.read(i);signal?.throwIfAborted();
     if(!(blob instanceof Blob)||blob.size!==assetSource.sizes[i])throw new TypeError('LOCAL_ILLUSTRATION_SOURCE_INVALID');
-    await writeSegments(imageStage.prefix,[{key:segmentKey(imageStage.prefix,i),blob}],i+1);
+    await writeSegments(imageStage.prefix,[{key:segmentKey(imageStage.prefix,i),blob:await prepareStoredBlob(blob,signal)}],i+1);
    }
   }
+  storagePhase='book-commit';
   const database=await db();result=await new Promise((resolve,reject)=>{
   const tx=database.transaction(['books','texts','manifests','state','stages','segments'],'readwrite'),books=tx.objectStore('books');let result,requestError;
   let unwatchAbort=()=>{};
   tx.oncomplete=()=>{unwatchAbort();resolve(result);};
   tx.onerror=e=>{requestError=requestError||e?.target?.error;};
-  tx.onabort=()=>{unwatchAbort();reject(localSaveError(requestError||tx.error||new Error('로컬 TXT 저장에 실패했습니다.')));};
+  tx.onabort=()=>{unwatchAbort();reject(localSaveError(requestError||tx.error||new Error('로컬 TXT 저장에 실패했습니다.'),'book-commit'));};
   unwatchAbort=watchLocalTransactionAbort(tx,signal,error=>{requestError=error;});
   if(signal?.aborted)return;
   const storedCount=tx.objectStore('segments').count(prefixRange(prefix));storedCount.onsuccess=()=>{if(storedCount.result!==count){requestError=new Error('임시 TXT 데이터가 변경되었습니다. 파일을 다시 추가해 주세요. 기존 작품은 유지됩니다.');tx.abort();}};
@@ -450,7 +470,7 @@ export async function importLocalFile(file,encoding='auto',{onProgress=()=>{},si
    result={book,duplicate:false};
   };
  });}
- catch(error){await cleanupSegments(prefix).catch(()=>{});throw error;}
+ catch(error){await cleanupSegments(prefix).catch(()=>{});throw localSaveError(error,storagePhase);}
  finally{if(imageStage){try{await cleanupSegments(imageStage.prefix).catch(()=>{});}finally{await imageStage.close();}}}
  if(result.duplicate)await cleanupSegments(prefix).catch(()=>{});
  if(!result.duplicate||result.restored||result.illustrationsAdded||(!result.book.metadataEditedLocally&&(presentation.metadata||coverBlob)))publishLocalLibraryChange('catalog',id);

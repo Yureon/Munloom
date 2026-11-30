@@ -1,4 +1,1 @@
-{
-  "schema": 0,
-  "reason": "Server default/login locale and Owner selector changed; real frontend recompilation required"
-}
+{"schema": 0, "reason": "Page cursor and local storage compatibility source changed; real frontend recompilation required"}

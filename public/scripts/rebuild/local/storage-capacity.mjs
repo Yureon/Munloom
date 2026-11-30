@@ -17,15 +17,16 @@ export async function requestLocalPersistence(){
  try{return{supported:true,granted:Boolean(await manager.persist())};}
  catch{return{supported:true,granted:false};}
 }
-export function localSaveError(error){
+export function localSaveError(error,stage){
+ const tagged=value=>{if(stage&&value&&!value.storageStage){try{Object.defineProperty(value,'storageStage',{value:stage,configurable:true});}catch{}}return value;};
  const name=String(error?.name||'');
  if(name==='QuotaExceededError'||name==='NS_ERROR_DOM_QUOTA_REACHED')
-  return new Error('브라우저 저장 공간이 부족합니다. 기기의 여유 공간을 확인하거나 사용하지 않는 파일을 정리한 후 다시 시도해 주세요. 기존 작품은 삭제되지 않았습니다.',{cause:error});
+  return tagged(new Error('브라우저 저장 공간이 부족합니다. 기기의 여유 공간을 확인하거나 사용하지 않는 파일을 정리한 후 다시 시도해 주세요. 기존 작품은 삭제되지 않았습니다.',{cause:error}));
  if(name==='UnknownError')
-  return new Error('브라우저 저장소에서 쓰기 오류가 발생했습니다. 기기의 남은 공간과 시크릿 모드 여부를 확인해 주세요. 기존 작품은 유지됩니다.',{cause:error});
+  return tagged(new Error('브라우저 저장소에서 쓰기 오류가 발생했습니다. 기기의 남은 공간과 시크릿 모드 여부를 확인해 주세요. 기존 작품은 유지됩니다.',{cause:error}));
  if(name==='SecurityError'||name==='InvalidStateError')
-  return new Error('브라우저가 현재 사이트의 로컬 저장소 접근을 허용하지 않습니다. 일반 브라우저 창에서 다시 시도해 주세요.',{cause:error});
- return error instanceof Error?error:new Error('로컬 TXT 저장에 실패했습니다.');
+  return tagged(new Error('브라우저가 현재 사이트의 로컬 저장소 접근을 허용하지 않습니다. 일반 브라우저 창에서 다시 시도해 주세요.',{cause:error}));
+ return tagged(error instanceof Error?error:new Error('로컬 TXT 저장에 실패했습니다.',{cause:error}));
 }
 
 export function formatLocalStorageBytes(bytes){
