@@ -6,6 +6,7 @@ const {
   clampNumber,
   sanitizeStringList
 } = require('./state-normalizer-core');
+const {sanitizeLibraryIds}=require('../utils/library-identifiers');
 const { normalizeDevicePrefs, normalizeViewerPrefs, sanitizeThemeBucket } = require('./state-normalizer-theme');
 const {
   normalizeProgressSnapshotInput,
@@ -31,6 +32,7 @@ const {
   markDeviceSyncUpdatedAt,
   markDeviceSyncVersion
 } = require('./state-normalizer-sync-meta');
+const { normalizeControlLayout } = require('./state-normalizer-control-layout');
 const { mergeSharedStateInput, mergeDeviceStateInput } = require('./state-normalizer-merge');
 const {
   MAX_DEVICE_PROFILES,
@@ -120,7 +122,7 @@ function normalizeUserState(raw, options = {}) {
   if (src.shared && typeof src.shared === 'object' && !Array.isArray(src.shared)) {
     const s = src.shared;
 
-    if (Array.isArray(s.favorites)) base.shared.favorites = sanitizeStringList(s.favorites, 2000, 200);
+    if (Array.isArray(s.favorites)) base.shared.favorites = sanitizeLibraryIds(s.favorites);
     if (Array.isArray(s.bookmarks)) base.shared.bookmarks = sanitizeBookmarkList(s.bookmarks);
     if (Array.isArray(s.recents)) base.shared.recents = sanitizeRecentList(s.recents);
     if (Array.isArray(s.userTags)) base.shared.userTags = sanitizeUserTagList(s.userTags);
@@ -134,6 +136,8 @@ function normalizeUserState(raw, options = {}) {
     if (s.theme && typeof s.theme === 'object' && !Array.isArray(s.theme)) {
       base.shared.theme = sanitizeThemeBucket(s.theme);
     }
+
+    if (ensurePlainObject(s.controlLayout)) base.shared.controlLayout = normalizeControlLayout(s.controlLayout);
 
     if (s.viewerPrefs && typeof s.viewerPrefs === 'object' && !Array.isArray(s.viewerPrefs)) {
       base.shared.viewerPrefs = normalizeViewerPrefs(s.viewerPrefs);
@@ -261,7 +265,7 @@ function applyStateJournalEntry(state, entry) {
       return { applied:false, reason:'invalid-shared-patch' };
     }
     if (!state.shared || typeof state.shared !== 'object') state.shared = createEmptyUserState().shared;
-    state.shared = mergeSharedState(state.shared, entry.sharedPatch);
+    require('./state-book-changes').applySharedBookPatch(state,entry.sharedPatch,mergeSharedState);
     state.version = 1;
     state.updatedAt = Math.max(Number(state.updatedAt) || 0, Number(entry.stateUpdatedAt) || 0);
     markSharedSyncUpdatedAt(state, Math.max(Number(entry.sharedUpdatedAt) || 0, state.updatedAt));

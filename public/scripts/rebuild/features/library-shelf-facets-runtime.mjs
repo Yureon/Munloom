@@ -1,3 +1,4 @@
+import {libraryFacetContext,libraryFacetContextKey} from './library-facet-context.mjs';
 import { normalizeLibraryTagFacetMinCount } from '../state/app-state.mjs';
 
 export const LIBRARY_SHELF_FACETS_RUNTIME_PASS = 'v603-library-shelf-facets-runtime-pass';
@@ -8,20 +9,28 @@ function tagKey(value) {
 
 export async function loadLibraryShelfFacetsRuntime(app, options = {}, deps = {}) {
   const sync = typeof deps.syncLibraryShelfFilterUi === 'function' ? deps.syncLibraryShelfFilterUi : () => {};
-  if (app.state.libraryShelfFacetsLoaded && !options.force) return app.state.libraryShelfFacets;
-  if (app.state.libraryShelfFacetsRequest && !options.force) return app.state.libraryShelfFacetsRequest;
+  const context=libraryFacetContext(app),contextKey=libraryFacetContextKey(app);
+  if (app.state.libraryShelfFacetsLoaded && app.state.libraryShelfFacetsKey===contextKey && !options.force) return app.state.libraryShelfFacets;
+  if (app.state.libraryShelfFacetsRequest && app.state.libraryShelfFacetsRequestKey===contextKey && !options.force) return app.state.libraryShelfFacetsRequest;
 
   const serial = Math.max(0, Number(app.state.libraryShelfFacetsRequestSerial) || 0) + 1;
   app.state.libraryShelfFacetsRequestSerial = serial;
-  if (options.force && app.state.libraryShelfFacetsAbortController) app.state.libraryShelfFacetsAbortController.abort();
+  if (app.state.libraryShelfFacetsAbortController) app.state.libraryShelfFacetsAbortController.abort();
   const controller = new AbortController();
   app.state.libraryShelfFacetsAbortController = controller;
+  app.state.libraryShelfFacetsRequestKey=contextKey;
+  for(const browser of Object.values(app.state.libraryShelfFacetBrowser || {}))browser.requestController?.abort?.();
+  for(const key of ['libraryTagSearchController','libraryTagLoadMoreController'])app.state[key]?.abort?.();
+  clearTimeout(app.state.libraryTagSearchTimer || 0);
   app.state.libraryShelfFacetsLoading = true;
   app.state.libraryShelfFacetsError = '';
+  const current = () => !controller.signal.aborted && serial === app.state.libraryShelfFacetsRequestSerial
+    && contextKey === libraryFacetContextKey(app) && deps.isCurrent?.() !== false;
   sync(app, { details:!!app.els?.libraryFilterPopover?.open });
 
   const request = (async () => {
-    const payload = await app.api.novelShelfFilters({ signal:controller.signal });
+    const payload = await app.api.novelShelfFilters({ signal:controller.signal },context);
+    if (!current()) return app.state.libraryShelfFacets;
     const facets = payload?.facets && typeof payload.facets === 'object' ? payload.facets : {};
     const userTags = Array.isArray(payload?.userTags) ? payload.userTags.map(value => String(value || '').trim()).filter(Boolean) : [];
     let tagItems = Array.isArray(facets.tags) ? facets.tags.slice() : [];
@@ -39,7 +48,7 @@ export async function loadLibraryShelfFacetsRuntime(app, options = {}, deps = {}
       tagItems = expanded.items;
       tagPageState = { nextCursor:expanded.nextCursor, hasMore:expanded.hasMore, total:expanded.total, minCount:expanded.minCount, loading:false };
     }
-    if (serial !== app.state.libraryShelfFacetsRequestSerial) return app.state.libraryShelfFacets;
+    if (!current()) return app.state.libraryShelfFacets;
 
     const knownTagKeys = new Set(tagItems.map(item => tagKey(item?.value)).filter(Boolean));
     userTags.forEach(value => {
@@ -66,11 +75,18 @@ export async function loadLibraryShelfFacetsRuntime(app, options = {}, deps = {}
     app.state.libraryShelfFacetNovelTotal = Math.max(0, Number(payload?.total) || 0);
     app.state.libraryShelfFacetUserTags = userTags;
     app.state.libraryShelfTagDistribution = payload?.tagDistribution && typeof payload.tagDistribution === 'object' ? payload.tagDistribution : null;
+    app.state.libraryShelfFacetsKey=contextKey;
     app.state.libraryShelfFacetsLoaded = true;
     app.state.libraryShelfFacetsError = '';
+    const query=String(app.state.libraryTagFilterQuery || '').trim();
+    if(query){
+      const {searchTagFacets}=await import('./library-tag-browser.mjs');
+      const search=await searchTagFacets(app,query,Math.max(1,Number(tagPageState.minCount)||1),controller.signal);
+      if(current() && query===String(app.state.libraryTagFilterQuery || '').trim())app.state.libraryShelfTagSearch={...search,loading:false,error:''};
+    }
     return app.state.libraryShelfFacets;
   })().catch(error => {
-    if (serial !== app.state.libraryShelfFacetsRequestSerial || error?.name === 'AbortError') return app.state.libraryShelfFacets;
+    if (!current() || error?.name === 'AbortError') return app.state.libraryShelfFacets;
     app.state.libraryShelfFacetsError = error?.message || String(error);
     throw error;
   }).finally(() => {

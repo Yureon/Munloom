@@ -219,9 +219,16 @@ export function episodeRatioToFolderDocumentRatio(app, episodeId, localRatio = 0
   const coords = ensureCoordinateState(app);
   if (coords.folderManifest?.partial === true) return null;
   const meta = coords.folderManifestByEpisode.get(String(episodeId || ''));
-  const totalBlocks = Math.max(1, Number(coords.folderManifest?.totalBlocks) || 0);
-  if (!meta || !totalBlocks) return null;
+  if (!meta) return null;
   const local = clamp(Number(localRatio) || 0, 0, 1);
+  const totalChars = Math.max(0, Number(coords.folderManifest?.totalChars) || 0);
+  const episodeChars = Math.max(0, Number(meta.totalChars) || 0);
+  const charStart = Math.max(0, Number(meta.charStart) || 0);
+  if (totalChars > 0 && episodeChars > 0) {
+    return clamp((charStart + episodeChars * local) / totalChars, 0, 1);
+  }
+  const totalBlocks = Math.max(1, Number(coords.folderManifest?.totalBlocks) || 0);
+  if (!totalBlocks) return null;
   return clamp((meta.blockStart + meta.totalBlocks * local) / totalBlocks, 0, 1);
 }
 
@@ -352,8 +359,8 @@ export function decorateRowsWithGlobalBlocks(app, rows) {
     const blockRange = findManifestBlockRange(meta, local);
     const fallbackFileCharStart = meta ? Math.max(0, Number(meta.charStart) || 0) + Math.max(0, Number(row.start) || 0) : null;
     const fallbackFileCharEnd = meta ? Math.max(fallbackFileCharStart || 0, Math.max(0, Number(meta.charStart) || 0) + Math.max(0, Number(row.end) || 0)) : null;
-    const fileCharStart = Number.isFinite(Number(blockRange?.charStart)) ? Number(blockRange.charStart) : fallbackFileCharStart;
-    const fileCharEnd = Number.isFinite(Number(blockRange?.charEnd)) ? Number(blockRange.charEnd) : fallbackFileCharEnd;
+    const fileCharStart = row.chapterFileCharStart!=null ? Number(row.chapterFileCharStart) : Number.isFinite(Number(blockRange?.charStart)) ? Number(blockRange.charStart) : fallbackFileCharStart;
+    const fileCharEnd = row.chapterFileCharEnd!=null ? Number(row.chapterFileCharEnd) : Number.isFinite(Number(blockRange?.charEnd)) ? Number(blockRange.charEnd) : fallbackFileCharEnd;
     return {
       ...row,
       globalBlockIndex: blockStart + local,

@@ -1,7 +1,9 @@
-import { readChunkPayloadFromCache, writeChunkPayloadToCache } from './cache-store.mjs';
+import { captureReaderCacheWrite, getReaderCacheContextSignature, hasChunkPayloadInCache, writeChunkPayloadToCache } from './cache-store.mjs';
 import { splitContentBlocks } from './text-blocks.mjs';
 import { buildReaderPrefetchSnapshot } from './prefetch-snapshot.mjs';
 import { buildReaderPrefetchCandidates, buildReaderPrefetchScheduleSignature, getReaderPrefetchRadiusFromNetwork } from './prefetch-schedule.mjs';
+import {chapterViewChunks} from './chapter-view.mjs';
+import { recordRuntimeError } from '../../core/runtime-errors.mjs';
 
 const MAX_QUEUE = 12;
 const IDLE_DELAY_MS = 140;
@@ -20,6 +22,7 @@ export function installPrefetchQueue(app) {
   const state = {
     queue: [],
     queuedKeys: new Set(),
+    activeJob: null,
     running: false,
     timer: 0,
     idleId: 0,
@@ -44,6 +47,7 @@ export function installPrefetchQueue(app) {
       watchdogPass: V675_READER_PREFETCH_WATCHDOG_PASS,
       orphanCircuitPass: V676_READER_PREFETCH_WATCHDOG_PASS,
       skippedLoaded: 0,
+      deferredByServer: 0,
       skippedDuplicate: 0,
       skippedCoalesced: 0,
       dropped: 0,
@@ -79,6 +83,10 @@ export function abortReaderPrefetch(app) {
   if (p.idleId && typeof cancelIdleCallback === 'function') cancelIdleCallback(p.idleId);
   p.idleId = 0;
   p.sessionId += 1;
+  p.lastScheduleSignature = '';
+  p.lastScheduleContext = '';
+  p.lastScheduleCurrent = null;
+  p.lastScheduleChapterView = null;
   if (!p.running) p.controller = null;
   if (p.stats) {
     p.stats.aborted += 1;
@@ -88,6 +96,7 @@ export function abortReaderPrefetch(app) {
 }
 
 export function scheduleReaderPrefetch(app, centerChunk, options = {}) {
+  if (app.state.readerPassiveWorkPaused || globalThis.document?.hidden || globalThis.navigator?.onLine === false) return;
   const p = app.readerPrefetch?.state || installPrefetchQueue(app).state;
   const now = Date.now();
   if (p.activeOrphans >= p.maxActiveOrphans || now < p.orphanCircuitOpenUntil) {
@@ -97,12 +106,23 @@ export function scheduleReaderPrefetch(app, centerChunk, options = {}) {
   }
   const current = app.state.current;
   if (!current || app.state.prefs.readerCache === false) return;
+  const contextSignature=getReaderCacheContextSignature(app,current);
+  // Retire queued work from an old book/cache context before duplicate checks.
+  const queued=p.queue[0];
+  if(queued && (queued.current!==current || queued.sessionId!==app.state.readerSessionId || queued.chapterView!==current.chapterView || queued.contextSignature!==contextSignature)) {
+    p.queue=[];
+    p.queuedKeys.clear();
+  }
   const base = Math.max(1, Number(centerChunk) || Number(current.chunk) || 1);
   const total = Math.max(1, Number(current.totalChunks) || 1);
   const radius = getAdaptivePrefetchRadius(app, options);
   const direction = options.direction || 'forward';
   const velocity = Math.max(0, Number(app.state.readerVirtual?.lastScrollBufferVelocityPxMs) || 0);
-  const candidates = buildReaderPrefetchCandidates(base, total, radius, direction);
+  const range=chapterViewChunks(current);
+  const candidates = buildReaderPrefetchCandidates(base, total, radius, direction)
+    .filter(chunk=>chunk>=range.first&&chunk<=range.last)
+    .filter(chunk=>current.novel?.isComic!==true||(direction==='backward'?chunk<base:chunk>base))
+    .slice(0,MAX_QUEUE);
   const scheduleSignature = buildReaderPrefetchScheduleSignature({
     warmupPass: READER_PREFETCH_WARMUP_PASS,
     readerSessionId: app?.state?.readerSessionId || 0,
@@ -121,7 +141,7 @@ export function scheduleReaderPrefetch(app, centerChunk, options = {}) {
     p.stats.velocityPrefetchPass = READER_VELOCITY_PREFETCH_PASS;
     p.stats.lastScheduleSignature = scheduleSignature;
   }
-  if (scheduleSignature && p.lastScheduleSignature === scheduleSignature && now - (p.lastScheduleAt || 0) < PREFETCH_SCHEDULE_COALESCE_MS) {
+  if (scheduleSignature && p.lastScheduleSignature === scheduleSignature && p.lastScheduleContext===contextSignature && p.lastScheduleCurrent===current && p.lastScheduleChapterView===current.chapterView && now - (p.lastScheduleAt || 0) < PREFETCH_SCHEDULE_COALESCE_MS) {
     if (p.stats) {
       p.stats.skippedCoalesced += 1;
       p.stats.lastScheduleAt = now;
@@ -130,24 +150,35 @@ export function scheduleReaderPrefetch(app, centerChunk, options = {}) {
     return;
   }
   p.lastScheduleSignature = scheduleSignature;
+  p.lastScheduleContext = contextSignature;
+  p.lastScheduleCurrent = current;
+  p.lastScheduleChapterView = current.chapterView;
   p.lastScheduleAt = now;
   if (p.stats) p.stats.lastScheduleAt = now;
+  const order=new Map(candidates.map((chunk,index)=>[chunk,index]));
+  p.queue=p.queue.filter(job=>{
+    if(order.has(job.chunk))return true;
+    p.queuedKeys.delete(job.key);
+    return false;
+  });
+  if(p.activeJob&&(!order.has(p.activeJob.chunk)||p.activeJob.current!==current||p.activeJob.sessionId!==app.state.readerSessionId||p.activeJob.chapterView!==current.chapterView||p.activeJob.contextSignature!==contextSignature))p.controller?.abort();
   let added = 0;
   candidates.forEach(chunk => {
-    if (enqueuePrefetch(app, p, current, chunk)) added += 1;
+    if (enqueuePrefetch(app, p, current, chunk, contextSignature)) added += 1;
   });
+  p.queue.sort((a,b)=>order.get(a.chunk)-order.get(b.chunk));
   notifyPrefetchState(app);
   if (added || p.queue.length) schedulePump(app, p);
 }
 
-function enqueuePrefetch(app, p, current, chunk) {
+function enqueuePrefetch(app, p, current, chunk, contextSignature) {
   if (!current || chunk < 1 || chunk > Math.max(1, Number(current.totalChunks) || 1)) return false;
   if (app.state.loadedChunks?.has(chunk)) {
     if (p.stats) p.stats.skippedLoaded += 1;
     return false;
   }
-  const key = `${current.novel?.id || ''}:${current.episode?.id || 'single'}:${chunk}`;
-  if (p.queuedKeys.has(key)) {
+  const key = JSON.stringify([app.state.readerSessionId,contextSignature,chunk]);
+  if (p.queuedKeys.has(key) || (p.activeJob?.key===key && p.activeJob.current===current && !p.controller?.signal.aborted)) {
     if (p.stats) p.stats.skippedDuplicate += 1;
     return false;
   }
@@ -161,14 +192,23 @@ function enqueuePrefetch(app, p, current, chunk) {
     novelId: current.novel?.id || '',
     episodeId: current.episode?.id || null,
     current,
+    chapterView:current.chapterView,
     chunk,
     preprocess: { ...(app.state.prefs.preprocess || {}) },
-    sessionId: app.state.readerSessionId
+    sessionId: app.state.readerSessionId,
+    contextSignature
   };
   p.queue.push(snapshot);
   p.queuedKeys.add(key);
   if (p.stats) p.stats.enqueued += 1;
   return true;
+}
+
+function isPrefetchJobCurrent(app,job) {
+  return !!job && !app.state.readerPassiveWorkPaused && !globalThis.document?.hidden && globalThis.navigator?.onLine!==false && !globalThis.navigator?.connection?.saveData && app.state.prefs.readerCache!==false
+    && app.state.current===job.current && app.state.readerSessionId===job.sessionId && job.chapterView===job.current.chapterView
+    && getAdaptivePrefetchRadius(app,{radius:1})>0
+    && getReaderCacheContextSignature(app,job.current)===job.contextSignature;
 }
 
 function schedulePump(app, p) {
@@ -186,6 +226,7 @@ function schedulePump(app, p) {
 }
 
 async function pumpPrefetch(app, p) {
+  if (app.state.readerPassiveWorkPaused || globalThis.document?.hidden || globalThis.navigator?.onLine === false || app.state.prefs.readerCache===false) { abortReaderPrefetch(app); return; }
   if (p.running || !p.queue.length) return;
   if (p.activeOrphans >= p.maxActiveOrphans || Date.now() < p.orphanCircuitOpenUntil) {
     p.queue = [];
@@ -204,41 +245,58 @@ async function pumpPrefetch(app, p) {
   notifyPrefetchState(app);
   const runSession = p.sessionId;
   try {
-    while (p.queue.length && runSession === p.sessionId) {
+    while (p.queue.length && runSession === p.sessionId && !controller.signal.aborted) {
       const job = p.queue.shift();
       p.queuedKeys.delete(job.key);
       const current = app.state.current;
-      if (!current || current !== job.current || job.sessionId !== app.state.readerSessionId) continue;
+      if (!isPrefetchJobCurrent(app,job)) continue;
       if (app.state.loadedChunks?.has(job.chunk)) {
         if (p.stats) p.stats.skippedLoaded += 1;
         notifyPrefetchState(app);
         continue;
       }
       if (controller.signal.aborted) break;
-      const cached = await withPrefetchWatchdog(readChunkPayloadFromCache(app, current, job.chunk), controller, 'cache-read', p);
+      p.activeJob=job;
+      const cached = await withPrefetchWatchdog(hasChunkPayloadInCache(app, current, job.chunk), controller, 'cache-read', p);
+      if (controller.signal.aborted) break;
+      if (!isPrefetchJobCurrent(app,job)) continue;
+      if (app.state.loadedChunks?.has(job.chunk)) {
+        if(p.stats)p.stats.skippedLoaded+=1;
+        continue;
+      }
       if (cached) {
         if (p.stats) p.stats.cached += 1;
         notifyPrefetchState(app);
         continue;
       }
+      const writeToken = await withPrefetchWatchdog(captureReaderCacheWrite(app),controller,'cache-read',p);
+      if (controller.signal.aborted) break;
+      if (!isPrefetchJobCurrent(app,job) || app.state.loadedChunks?.has(job.chunk)) continue;
       const data = await withPrefetchWatchdog(app.api.content({
         novelId: current.novel.id,
         episodeId: current.episode?.id || null,
         chunk: job.chunk,
         preprocess: job.preprocess
-      }, { signal: controller.signal }), controller, 'network', p);
-      if (controller.signal.aborted || app.state.current !== current || job.sessionId !== app.state.readerSessionId) break;
+      }, { signal: controller.signal, deferLocalIllustrations:true, prefetch:true }), controller, 'network', p);
+      if (controller.signal.aborted) break;
+      if (!isPrefetchJobCurrent(app,job) || app.state.loadedChunks?.has(job.chunk)) continue;
       const actualChunk = Number(data.currentChunk) || job.chunk;
       const content = String(data.content || '');
       const blocks = splitContentBlocks(content);
-      await withPrefetchWatchdog(writeChunkPayloadToCache(app, current, actualChunk, data, blocks), controller, 'cache-write', p);
+      await withPrefetchWatchdog(writeChunkPayloadToCache(app, current, actualChunk, data, blocks, writeToken), controller, 'cache-write', p);
+      if (!isPrefetchJobCurrent(app,job) || controller.signal.aborted) continue;
       if (p.stats) p.stats.fetched += 1;
       notifyPrefetchState(app);
-      await idleTick();
+      if (p.queue.length) await idleTick(controller.signal);
     }
   } catch (error) {
-    if (error?.name !== 'AbortError') {
-      app.state.errors?.push?.({ area: 'reader-prefetch', message: error.message || String(error), at: Date.now() });
+    if(error?.code==='reader_prefetch_deferred' && error?.status===503 && runSession===p.sessionId){
+      // Backpressure is an expected admission decision. Discard this speculative
+      // batch; a later reader intent may schedule a fresh one without a retry timer.
+      p.queue=[];p.queuedKeys.clear();
+      if(p.stats)p.stats.deferredByServer=(p.stats.deferredByServer||0)+1;
+    } else if (error?.name !== 'AbortError' && runSession===p.sessionId && isPrefetchJobCurrent(app,p.activeJob) && (!controller.signal.aborted || error?.code==='READER_PREFETCH_TIMEOUT')) {
+      recordRuntimeError(app, { area:'reader-prefetch', message:error.message || String(error), at:Date.now() });
       if (p.stats) {
         p.stats.failed += 1;
         p.stats.lastError = error.message || String(error);
@@ -246,6 +304,7 @@ async function pumpPrefetch(app, p) {
     }
   } finally {
     p.running = false;
+    p.activeJob = null;
     if (p.controller === controller) p.controller = null;
     if (p.stats) p.stats.lastCompletedAt = Date.now();
     notifyPrefetchState(app);
@@ -297,13 +356,22 @@ function withPrefetchWatchdog(task, controller, stage, state) {
 }
 
 export function getAdaptivePrefetchRadius(app, options = {}) {
-  const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
-  return getReaderPrefetchRadiusFromNetwork({
+  const connection = globalThis.navigator?.connection || globalThis.navigator?.mozConnection || globalThis.navigator?.webkitConnection;
+  const radius=getReaderPrefetchRadiusFromNetwork({
     explicitRadius: options.radius,
     connection,
     isMobileProfile: !!app.isMobileProfile,
     velocityPxMs: app.state.readerVirtual?.lastScrollBufferVelocityPxMs
   });
+  // Only speculative chunk descriptors, not foreground loading or explicit
+  // offline downloads. A comic chunk can describe many large images.
+  if(connection?.saveData||/^(?:slow-)?2g$/i.test(connection?.effectiveType||''))return 0;
+  if(app.state.current?.novel?.isComic!==true)return radius;
+  if(app.api?.isLocal||connection?.effectiveType==='3g')return 0;
+  const lowMemory=app.isMobileProfile===true||Number(globalThis.navigator?.deviceMemory||8)<=4;
+  // Do not compete with foreground loading or increase speculative work on fast scroll.
+  if(app.state.loadingChunks?.size)return 0;
+  return Math.min(radius,lowMemory?1:2);
 }
 
 export function getReaderPrefetchSnapshot(app) {
@@ -313,17 +381,40 @@ export function getReaderPrefetchSnapshot(app) {
     velocityPass: READER_VELOCITY_PREFETCH_PASS
   });
 }
+const lastPrefetchNotification = new WeakMap();
 function notifyPrefetchState(app) {
+  const state = app?.readerPrefetch?.state;
+  if (!state) return;
+  const stats = state.stats || {};
+  // Diagnostic skip counters can change hundreds of times while the set of
+  // cached chunks and visible activity state have not changed. The snapshot
+  // remains available through getReaderPrefetchSnapshot() for diagnostics.
+  const signature = JSON.stringify([
+    state.sessionId, state.running, state.queue.length, state.queuedKeys.size,
+    stats.fetched, stats.cached, stats.failed, stats.aborted,
+    stats.dropped, stats.lastError, stats.lastRadius, stats.lastDirection
+  ]);
+  if (lastPrefetchNotification.get(app) === signature) return;
+  lastPrefetchNotification.set(app, signature);
   try {
-    window.dispatchEvent(new CustomEvent('txt-reader-prefetch-state', {
-      detail: getReaderPrefetchSnapshot(app)
-    }));
+    window.dispatchEvent(new CustomEvent('txt-reader-prefetch-state', { detail:getReaderPrefetchSnapshot(app) }));
   } catch {}
 }
 
-function idleTick() {
+function idleTick(signal) {
+  if (signal.aborted) return Promise.resolve();
   return new Promise(resolve => {
-    if (typeof requestIdleCallback === 'function') requestIdleCallback(() => resolve(), { timeout: 800 });
-    else window.setTimeout(resolve, 0);
+    const useIdleCallback = typeof requestIdleCallback === 'function' && typeof cancelIdleCallback === 'function';
+    function finish() {
+      signal.removeEventListener('abort', cancel);
+      resolve();
+    }
+    const id = useIdleCallback ? requestIdleCallback(finish, { timeout: 800 }) : window.setTimeout(finish, 0);
+    function cancel() {
+      if (useIdleCallback) cancelIdleCallback(id);
+      else window.clearTimeout(id);
+      finish();
+    }
+    signal.addEventListener('abort', cancel, { once:true });
   });
 }

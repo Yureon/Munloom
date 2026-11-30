@@ -1,13 +1,13 @@
+import {getUiLocale} from '../../core/ui-locale.mjs';
 import { persistPrefs } from '../../state/app-state.mjs';
-import { status, toast } from '../ui.mjs';
-import { PREPROCESS_OPTION_LABELS, formatPreprocessPreviewStats, summarizePreprocessOptions } from './preprocess-summary.mjs';
+import { status, toast, setUiAttribute } from '../ui.mjs';
+import { setChecked, setText, setValue } from './control-dom-utils.mjs';
+import { formatPreprocessPreviewStats, summarizePreprocessOptions } from './preprocess-summary.mjs';
 
 import { putSharedPatch } from '../sync/shared-state-write.mjs';
 import { requireSuccessfulSync } from '../sync/sync-result.mjs';
 import { showConfirmDialog, showPromptDialog } from '../ui/dialog-prompts.mjs';
 export const PREPROCESS_KEYS = ['removeNoise','chapterSpacing','collapseBreaks','splitDense','dialogueBreak','paragraphOptimize','aggressive'];
-
-const PREPROCESS_LABELS = PREPROCESS_OPTION_LABELS;
 
 
 const DEFAULT_PREPROCESS_PRESETS = [
@@ -248,45 +248,53 @@ export function updatePreprocessSummary(app) {
   const prefix = selected ? `${selected.name} · ` : '';
   if (app.els.preprocessLaunchSummary) {
     const detail = active.length ? `${active.length}개 옵션 활성` : '전처리 없음';
-    app.els.preprocessLaunchSummary.textContent = `${prefix}${detail} · 상세 설정에서 미리보기 가능`;
+    setText(app.els.preprocessLaunchSummary, `${prefix}${detail} · 상세 설정에서 미리보기 가능`);
   }
-  renderPreprocessPresets(app);
+  renderPreprocessPresets(app, prefs);
 }
 
-function renderPreprocessPresets(app) {
-  const prefs = ensurePreprocessPrefs(app);
+function renderPreprocessPresets(app, prefs = ensurePreprocessPrefs(app)) {
   const select = app.els.preprocessPresetSelect;
   if (select) {
     const previous = select.value;
-    select.innerHTML = '';
-    prefs.preprocessPresets.forEach(preset => {
-      const option = document.createElement('option');
-      option.value = preset.id;
-      option.textContent = preset.builtIn ? `${preset.name} · 기본` : preset.name;
-      select.append(option);
+    const options = Array.from(select.children);
+    const reusable = select.childNodes.length === prefs.preprocessPresets.length
+      && options.length === prefs.preprocessPresets.length
+      && options.every((option, index) => option.tagName === 'OPTION' && option.value === prefs.preprocessPresets[index].id);
+    if (!reusable) {
+      select.replaceChildren(...prefs.preprocessPresets.map(preset => {
+        const option = document.createElement('option');
+        option.value = preset.id;
+        return option;
+      }));
+    }
+    prefs.preprocessPresets.forEach((preset, index) => {
+      setText(select.children[index], preset.builtIn ? `${preset.name} · 기본` : preset.name);
     });
-    select.value = prefs.preprocessPresets.some(preset => preset.id === prefs.preprocessPresetId) ? prefs.preprocessPresetId : previous;
+    setValue(select, prefs.preprocessPresets.some(preset => preset.id === prefs.preprocessPresetId) ? prefs.preprocessPresetId : previous);
   }
   const selected = prefs.preprocessPresets.find(preset => preset.id === prefs.preprocessPresetId) || prefs.preprocessPresets[0];
   if (app.els.preprocessPresetMeta) {
     const count = selected ? PREPROCESS_KEYS.filter(key => selected.options?.[key]).length : 0;
     const applyCount = PREPROCESS_KEYS.filter(key => prefs.preprocessPresetApplyKeys[key] !== false).length;
     const updated = selected?.updatedAt ? ` · 수정 ${formatPresetTime(selected.updatedAt)}` : '';
-    app.els.preprocessPresetMeta.textContent = selected
+    setText(app.els.preprocessPresetMeta, selected
       ? `선택 중: ${selected.name} · ${selected.builtIn ? '기본 프리셋' : '사용자 프리셋'} · 프리셋 내 ${count}개 켜짐 · 부분 적용 ${applyCount}/${PREPROCESS_KEYS.length}개${updated}`
-      : '프리셋을 선택하세요. 선택 항목 적용은 체크된 항목만 현재 옵션에 반영합니다.';
+      : '프리셋을 선택하세요. 선택 항목 적용은 체크된 항목만 현재 옵션에 반영합니다.');
   }
   PREPROCESS_KEYS.forEach(key => {
     const checkbox = app.els[toElementKey(`preprocess-preset-key-${key}`)];
-    if (checkbox) checkbox.checked = prefs.preprocessPresetApplyKeys[key] !== false;
+    setChecked(checkbox, prefs.preprocessPresetApplyKeys[key] !== false);
   });
   if (app.els.preprocessPresetDelete) {
-    app.els.preprocessPresetDelete.disabled = !selected || !!selected.builtIn;
-    app.els.preprocessPresetDelete.title = selected?.builtIn ? '기본 프리셋은 삭제할 수 없습니다.' : '';
+    const disabled = !selected || !!selected.builtIn;
+    if (app.els.preprocessPresetDelete.disabled !== disabled) app.els.preprocessPresetDelete.disabled = disabled;
+    setUiAttribute(app.els.preprocessPresetDelete, 'title', selected?.builtIn ? '기본 프리셋은 삭제할 수 없습니다.' : '');
   }
   if (app.els.preprocessPresetRename) {
-    app.els.preprocessPresetRename.disabled = !selected || !!selected.builtIn;
-    app.els.preprocessPresetRename.title = selected?.builtIn ? '기본 프리셋 이름은 변경하지 않습니다.' : '';
+    const disabled = !selected || !!selected.builtIn;
+    if (app.els.preprocessPresetRename.disabled !== disabled) app.els.preprocessPresetRename.disabled = disabled;
+    setUiAttribute(app.els.preprocessPresetRename, 'title', selected?.builtIn ? '기본 프리셋 이름은 변경하지 않습니다.' : '');
   }
 }
 
@@ -384,7 +392,7 @@ function toElementKey(id) {
 function formatPresetTime(value) {
   const time = Number(value) || 0;
   if (!time) return '';
-  try { return new Date(time).toLocaleString(); } catch { return String(time); }
+  try { return new Date(time).toLocaleString(getUiLocale()); } catch { return String(time); }
 }
 
 function setPreviewText(app, { meta, body, stats } = {}) {
@@ -414,7 +422,7 @@ async function refreshPreprocessPreview(app) {
     stats: summarizePreprocessOptions(readPreprocessInputs(app))
   });
   try {
-    const data = await app.api.content({ novelId: current.novel.id, episodeId: current.episode?.id || null, chunk: current.chunk, preprocess: readPreprocessInputs(app) }, { signal: controller.signal });
+    const data = await app.api.content({ novelId: current.novel.id, episodeId: current.episode?.id || null, chunk: current.chunk, preprocess: readPreprocessInputs(app) }, { signal: controller.signal, deferLocalIllustrations:true });
     if (controller.signal.aborted || app.state.preprocessPreviewToken !== token) return;
     const sample = String(data.content || '').slice(0, 2400);
     setPreviewText(app, {

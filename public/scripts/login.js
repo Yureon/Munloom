@@ -7,6 +7,14 @@
   var loginBtn=document.getElementById('login-btn'),registerBtn=document.getElementById('register-btn');
   var idInput=document.getElementById('login-id'),pwInput=document.getElementById('login-pw'),capsMsg=document.getElementById('caps-msg');
   var offlineBannerText=document.getElementById('offline-banner-text');
+  var siteNotice=document.getElementById('login-site-notice');
+  if(siteNotice)fetch('/api/site-notice',{credentials:'same-origin',cache:'no-store'})
+    .then(function(response){if(!response.ok)throw Error('notice unavailable');return response.json()})
+    .then(function(data){var notice=data&&data.notice;if(!notice||!notice.enabled)return;
+      document.getElementById('login-site-notice-title').textContent=notice.title;
+      document.getElementById('login-site-notice-body').textContent=notice.body;
+      siteNotice.hidden=false;
+    }).catch(function(){});
   var LOGIN_SESSION_VERIFY_CLIENT_PASS='v391-login-session-verify-client-pass';
   var REGISTER_CLIENT_PASS='v397-signup-code-register-client-pass';
   var USER_THEME_LOGIN_PRIME_PASS='v680-login-user-theme-prime-pass';

@@ -1,8 +1,12 @@
+const isUserLabel=resolved=>!!(resolved?.novelTitle||resolved?.episodeTitle||(resolved?.label&&resolved.label!=='목록에서 찾을 수 없는 작품'));
+import { removeLocal } from '../../core/storage.mjs';
 import { createEl, downloadTextFile } from '../../core/utils.mjs';
 import { persistBookData } from '../../state/app-state.mjs';
 import { toast } from '../ui.mjs';
+import {syncRecentEdit} from '../library-recent-sync.mjs';
 import { showConfirmDialog, showPromptDialog } from '../ui/dialog-prompts.mjs';
 import { openOptionsFromSnapshot } from '../library-paths.mjs';
+import { cleanupOrphanReadData } from './read-data-cleanup.mjs';
 import {
   TABS,
   createReadDataTitleResolver,
@@ -46,9 +50,10 @@ export function installReadDataModal(app) {
     disposers.push(() => target.removeEventListener(type, handler, options));
   };
 
-  const openReadData = () => {
+  const openReadData = async () => {
     app.state.readDataTab = app.state.readDataTab || 'progress';
     resetReadDataPagination(app);
+    await import('../../core/progress-novel-hydration.mjs').then(module => module.ensureFullProgressHydrated(app)).catch(() => null);
     renderReadData(app);
     app.openLayer('readDataOverlay');
   };
@@ -56,6 +61,7 @@ export function installReadDataModal(app) {
   on(app.els.openReadDataAdvancedBtn, 'click', openReadData);
   on(app.els.rdmCloseBtn, 'click', () => app.closeLayer('readDataOverlay'));
   on(app.els.rdmDelAllBtn, 'click', () => clearCurrentTab(app));
+  on(app.els.rdmCleanupBtn, 'click', () => cleanupOrphanReadData(app, renderReadData));
   on(app.els.rdmExportBtn, 'click', () => exportReadData(app));
   on(app.els.rdmImportBtn, 'click', () => app.els.rdmImportFile?.click());
   on(app.els.rdmImportFile, 'change', ev => importReadDataFile(app, ev));
@@ -171,9 +177,8 @@ function renderReadDataTabs(app, active) {
       'aria-controls':'rdm-body',
       'aria-selected':tab.id === active ? 'true' : 'false',
       tabindex:tab.id === active ? '0' : '-1',
-      text: `${tab.label} ${counts[tab.id] || 0}`,
       dataset: { rdmTab: tab.id }
-    }));
+    }, [createEl('span', {text:tab.label}), document.createTextNode(` ${counts[tab.id] || 0}`)]));
   });
 }
 
@@ -216,7 +221,7 @@ function renderProgressData(app, box, titleResolver) {
     }, [
       createEl('summary', { class:'rdm-folder-summary' }, [
         createEl('div', { class:'rdm-info' }, [
-          createEl('div', { class:'rdm-name', text: group.title }),
+          createEl('div', { class:'rdm-name', 'data-user-content':isUserLabel(group.resolved)?'':null,text: group.title }),
           createEl('div', { class:'rdm-meta', text:`${group.items.length}개 화수 위치 · 최근 ${formatSnapshotPosition(latest)} · ${formatDate(latest.ts)}${staleReadDataMeta(group.resolved)}` })
         ]),
         createEl('div', { class:'rdm-actions' }, [
@@ -251,7 +256,7 @@ function renderProgressSnapshotRow(app, snap, stale = false, nested = false, tit
   const resolved = titleResolver.resolve(snap);
   return createEl('div', { class: `rdm-item${nested ? ' rdm-child-item' : ''}${stale ? ' is-stale' : ''}` }, [
     createEl('div', { class:'rdm-info' }, [
-      createEl('div', { class:'rdm-name', text: labelForSnapshot(app, snap, titleResolver) }),
+      createEl('div', { class:'rdm-name', 'data-user-content':isUserLabel(resolved)?'':null,text: labelForSnapshot(app, snap, titleResolver) }),
       createEl('div', { class:'rdm-meta', text:`${formatSnapshotPosition(snap)} · ${formatDate(snap.ts)}${staleReadDataMeta(resolved)}` })
     ]),
     createEl('div', { class:'rdm-actions' }, [
@@ -273,7 +278,7 @@ function renderBookmarkData(app, box, titleResolver) {
     const resolved = titleResolver.resolve(bm);
     box.append(createEl('div', { class: `rdm-item${stale ? ' is-stale' : ''}` }, [
       createEl('div', { class:'rdm-info' }, [
-        createEl('div', { class:'rdm-name', text: resolved.label }),
+        createEl('div', { class:'rdm-name', 'data-user-content':isUserLabel(resolved)?'':null,text: resolved.label }),
         createEl('div', { class:'rdm-meta', text:`${formatSnapshotPosition(bm)} · ${formatDate(bm.ts)}${staleReadDataMeta(resolved)}` }),
         note ? createEl('div', { class:'rdm-note-text', text: note }) : null
       ]),
@@ -305,7 +310,7 @@ function renderRecentData(app, box, titleResolver) {
     const displayMeta = `${meta}${staleReadDataMeta(resolved)}`;
     box.append(createEl('div', { class: `rdm-item${multi ? ' rdm-folder-item' : ''}${stale ? ' is-stale' : ''}` }, [
       createEl('div', { class:'rdm-info' }, [
-        createEl('div', { class:'rdm-name', text: multi ? (resolved.novelTitle || resolved.label) : resolved.label }),
+        createEl('div', { class:'rdm-name', 'data-user-content':isUserLabel(resolved)?'':null,text: multi ? (resolved.novelTitle || resolved.label) : resolved.label }),
         createEl('div', { class:'rdm-meta', text: displayMeta })
       ]),
       createEl('div', { class:'rdm-actions' }, [
@@ -350,7 +355,7 @@ function renderFavoriteData(app, box, titleResolver) {
     const resolved = titleResolver.resolve({ novelId:id });
     box.append(createEl('div', { class: `rdm-item${stale ? ' is-stale' : ''}` }, [
       createEl('div', { class:'rdm-info' }, [
-        createEl('div', { class:'rdm-name', text: resolved.label }),
+        createEl('div', { class:'rdm-name', 'data-user-content':isUserLabel(resolved)?'':null,text: resolved.label }),
         createEl('div', { class:'rdm-meta', text: stale ? `목록에서 찾을 수 없음${resolved.identifierHint ? ` · 식별자 ${resolved.identifierHint}` : ''}` : '즐겨찾기' })
       ]),
       createEl('div', { class:'rdm-actions' }, [
@@ -407,6 +412,7 @@ function removeProgressSnapshot(app, snap) {
       if (posKey.startsWith(`pos-${snap.novelId}-${snap.episodeId || 'single'}-`)) delete progress.positions[posKey];
     });
   }
+  if(snap.workKey && progress.workAnchors?.[snap.workKey]?.novelId===snap.novelId)delete progress.workAnchors[snap.workKey];
   if (progress.lastRead && progressKey(progress.lastRead) === key) progress.lastRead = null;
   app.reader.persistProgress();
   renderReadData(app);
@@ -441,20 +447,22 @@ async function editBookmarkNote(app, bm) {
 }
 
 function removeRecent(app, item) {
+  const beforeRecents=app.state.recents;
   const novel = app.state.novelById.get(item.novelId);
   app.state.recents = (app.state.recents || []).filter(x => {
     if (x.novelId !== item.novelId) return true;
     if (novel?.isMultiFile) return false;
     return (x.episodeId || null) !== (item.episodeId || null);
   });
-  app.bookmarks?.persist?.();
+  const recentChanges = novel?.isMultiFile ? {removeNovelIds:[item.novelId]} : {removeItems:[{novelId:item.novelId,episodeId:item.episodeId || ''}]};
+  void syncRecentEdit(app,recentChanges,{beforeRecents}).then(result=>{if(result?.reason!=='aborted')renderReadData(app);});
   renderReadData(app);
 }
 
 function removeFavorite(app, id) {
   app.state.favorites?.delete?.(id);
   persistBookData(app.state);
-  app.bookmarks?.persist?.();
+  app.bookmarks?.persist?.({fields:['favorites']});
   app.library?.render?.();
   renderReadData(app);
 }
@@ -469,12 +477,13 @@ async function clearCurrentTab(app) {
     app.bookmarks?.render?.();
   } else if (tab === 'recents') {
     app.state.recents = [];
-    app.bookmarks?.persist?.();
+    app.bookmarks?.persist?.({fields:['recents']});
   } else if (tab === 'favorites') {
     app.state.favorites = new Set();
-    app.bookmarks?.persist?.();
+    app.bookmarks?.persist?.({fields:['favorites']});
     app.library?.render?.();
   } else {
+    removeLocal('progressRecentSnapshot');
     app.state.progress = { lastRead:null, byNovel:{}, positions:{}, readMeta:{} };
     app.reader.persistProgress();
   }

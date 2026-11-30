@@ -3,7 +3,7 @@ export const LIBRARY_APP_API_RUNTIME_PASS = 'v298-library-app-api-runtime-pass';
 export function createLibraryAppApiRuntime(app, deps = {}) {
   return {
     preloadDiagnostics: () => deps.preloadLibraryDiagnostics?.(app),
-    load: () => deps.loadLibrary?.(app),
+    load: (options = {}) => deps.loadLibrary?.(app, options),
     loadShelf: (options = {}) => deps.loadShelfPage?.(app, options),
     loadFullCatalog: (options = {}) => deps.loadFullCatalog?.(app, options),
     captureScrollAnchor: () => deps.getLibraryScrollAnchor?.(app) || null,

@@ -1,13 +1,12 @@
 const fs = require('fs');
 const crypto = require('crypto');
-const path = require('path');
 const { buildLibraryVariantPresentation } = require('./library-variant-service');
+const { readLibraryForRequest } = require('./library-request-access');
+const {grouped,cleanupRelations}=require('./library-cleanup-selection');
 
 const LIBRARY_CLEANUP_PLAN_PASS = 'v628-library-cleanup-plan-pass';
 const LIBRARY_CLEANUP_SCRIPT_PASS = 'v630-library-cleanup-powershell-script-pass';
 const LIBRARY_CLEANUP_PLAN_CACHE_PASS = 'v661-library-cleanup-plan-cache-pass';
-const CLEANUP_RELATIONS = new Set(['duplicate-copy', 'superseded']);
-
 function portablePath(value) {
   return String(value || '').replaceAll('\\', '/');
 }
@@ -53,11 +52,7 @@ function createLibraryCleanupService(options = {}) {
 
 
   async function getLibrary() {
-    return typeof libraryService.getLibraryCachedForRequestAsync === 'function'
-      ? libraryService.getLibraryCachedForRequestAsync()
-      : typeof libraryService.getLibraryCachedAsync === 'function'
-        ? libraryService.getLibraryCachedAsync()
-        : libraryService.getLibraryCached();
+    return readLibraryForRequest(libraryService);
   }
 
   async function statRegularFile(relativePath) {
@@ -79,13 +74,23 @@ function createLibraryCleanupService(options = {}) {
     const raw = Array.isArray(library) ? library : [];
     const enriched = metadataService && typeof metadataService.enrichNovel === 'function' ? raw.map(item => metadataService.enrichNovel(item)) : raw;
     const rawById = new Map(raw.map(novel => [String(novel?.id || ''), novel]));
+    const preferenceRevision = preferenceService ? (preferenceService.getRevision?.() || 0) : null;
     const presentation = buildLibraryVariantPresentation(enriched, { fingerprintService, preferenceService });
     const preferenceState = preferenceService && typeof preferenceService.list === 'function' ? preferenceService.list() : null;
     const groups = [];
+    const verificationGroups = [];
     const skipped = [];
+    const displayOnlyGroups = [];
 
     const presentedGroups = presentation.items.filter(presented => presented?.isVariantGroup && Array.isArray(presented.variants));
-    const groupResults = await mapLimit(presentedGroups, 8, async presented => {
+    const groupResults = await mapLimit(presentedGroups, 8, async (presented, presentedIndex) => {
+      if (presented.variantTitleOnly) {
+        displayOnlyGroups.push({ groupId:String(presented.variantGroupId || ''), title:String(presented.title || ''), memberCount:presented.variants.length, reason:'title-match-display-only' });
+      }
+      if (presented.variants.some(variant => rawById.get(String(variant.id || ''))?.isMultiFile)) {
+        displayOnlyGroups.push({ groupId:String(presented.variantGroupId || ''), title:String(presented.title || ''), memberCount:presented.variants.length, reason:'multi-file-display-only' });
+        return null;
+      }
       const canonicalRaw = rawById.get(String(presented.id || ''));
       if (!canonicalRaw?.singlePath) {
         skipped.push({ groupId:String(presented.variantGroupId || ''), reason:'canonical-path-missing' });
@@ -110,20 +115,23 @@ function createLibraryCleanupService(options = {}) {
             title:String(rawNovel.title || variant.title || ''),
             categoryPath:String(rawNovel.categoryPath || ''),
             relation,
-            rangeStart:Number(variant.rangeStart) || null,
+            rangeStart:variant.rangeStart ?? null,
             rangeEnd:Number(variant.rangeEnd) || null,
             bytes:fileStat.bytes,
             mtimeMs:fileStat.mtimeMs,
             similarity:variant.similarity || null,
             representativeQuality:variant.representativeQuality || null,
-            cleanupEligible:CLEANUP_RELATIONS.has(relation)
+            cleanupEligible:relation === 'duplicate-copy' && fileStat.bytes === canonicalStat.bytes && variant.similarity?.exactContent === true,
+            cleanupReason:relation === 'duplicate-copy'
+              ? (fileStat.bytes === canonicalStat.bytes && variant.similarity?.exactContent === true ? 'full-hash-verification-required' : 'sample-or-size-unverified')
+              : 'coverage-unverified-review-only'
           });
         } catch (error) {
           skipped.push({ groupId:String(presented.variantGroupId || ''), id:String(rawNovel.id || ''), reason:String(error?.code || 'candidate-stat-failed') });
         }
       }
       if (!candidates.length) return null;
-      return {
+      const verifiedGroup = {
         groupId:String(presented.variantGroupId || ''),
         preferenceKey:String(presented.variantPreferenceKey || ''),
         title:String(presented.title || canonicalRaw.title || ''),
@@ -139,6 +147,8 @@ function createLibraryCleanupService(options = {}) {
         },
         candidates
       };
+      verificationGroups[presentedIndex] = verifiedGroup;
+      return presented.variantTitleOnly ? null : verifiedGroup;
     });
     groups.push(...groupResults.filter(Boolean));
     const reviewGroups = (presentation.reviewGroups || []).map(group => ({
@@ -160,8 +170,14 @@ function createLibraryCleanupService(options = {}) {
     }).filter(pair => pair.leftId && pair.rightId);
     const allCandidates = groups.flatMap(group => group.candidates || []);
     const summary = {
+      displayOnlyGroupCount:displayOnlyGroups.length,
+      titleOnlyGroupCount:displayOnlyGroups.filter(group => group.reason === 'title-match-display-only').length,
+      multiFileDisplayOnlyGroupCount:displayOnlyGroups.filter(group => group.reason === 'multi-file-display-only').length,
       groupCount:groups.length,
+      groupedGroupCount:verificationGroups.filter(Boolean).length,
+      groupedCandidateCount:verificationGroups.filter(Boolean).reduce((sum,group)=>sum+group.candidates.length,0),
       candidateCount:allCandidates.filter(item => item.cleanupEligible).length,
+      candidateBytes:allCandidates.reduce((sum, item) => sum + (item.cleanupEligible ? Math.max(0, Number(item.bytes) || 0) : 0), 0),
       duplicateCopyCount:allCandidates.filter(item => item.relation === 'duplicate-copy').length,
       supersededCount:allCandidates.filter(item => item.relation === 'superseded').length,
       alternateEditionCount:allCandidates.filter(item => item.relation === 'alternate-edition').length,
@@ -171,8 +187,20 @@ function createLibraryCleanupService(options = {}) {
       excludedPairCount:excludedPairs.length,
       fingerprintStatus:fingerprintService && typeof fingerprintService.getStatus === 'function' ? fingerprintService.getStatus() : null
     };
-    const planCore = { pass:LIBRARY_CLEANUP_PLAN_PASS, similarityPass:presentation.similarityPass || '', representativePass:presentation.representativePass || '', summary, groups, reviewGroups, excludedPairs, skipped };
-    return { ...planCore, planHash:hashPlan(planCore) };
+    const planCore = { pass:LIBRARY_CLEANUP_PLAN_PASS, similarityPass:presentation.similarityPass || '', representativePass:presentation.representativePass || '', summary, groups, verificationGroups:verificationGroups.filter(Boolean), reviewGroups, excludedPairs, skipped:skipped.sort((a,b)=>stableJson(a).localeCompare(stableJson(b))), displayOnlyGroups:displayOnlyGroups.sort((a,b)=>a.groupId.localeCompare(b.groupId)) };
+    const { fingerprintStatus:ignoredProgress, ...stableSummary } = summary;
+    // Analysis scores and fingerprint progress may change without changing any
+    // file selected by the owner. Bind verification to the physical targets and
+    // saved grouping decisions, rather than those transient display details.
+    const target = file => [file.id, file.relativePath, file.bytes, file.mtimeMs];
+    const verificationHash = hashPlan({ preferenceRevision, groups:planCore.verificationGroups.map(group => ({
+      canonical:target(group.canonical),
+      candidates:group.candidates.map(file => [...target(file),file.relation]).sort((a,b)=>stableJson(a).localeCompare(stableJson(b)))
+    })).sort((a,b)=>stableJson(a).localeCompare(stableJson(b))) });
+    const groupedHash = hashPlan({ preferenceRevision, groups:planCore.verificationGroups.map(group=>({
+      canonical:target(group.canonical),candidates:group.candidates.map(target).sort((a,b)=>stableJson(a).localeCompare(stableJson(b)))
+    })).sort((a,b)=>stableJson(a).localeCompare(stableJson(b))) });
+    return { ...planCore, preferenceRevision, verificationHash, groupedHash, planHash:hashPlan({ ...planCore, summary:stableSummary }) };
   }
 
   function currentFingerprintStatus() {
@@ -227,17 +255,16 @@ function createLibraryCleanupService(options = {}) {
   }
 
   function selectPlan(plan, input = {}) {
-    const requestedRelations = Array.isArray(input.relations)
-      ? new Set(input.relations.map(String).filter(value => CLEANUP_RELATIONS.has(value)))
-      : new Set(CLEANUP_RELATIONS);
+    const requestedRelations = new Set(cleanupRelations(input));
+    const manual = grouped(input);
     const requestedGroupIds = Array.isArray(input.groupIds)
       ? new Set(input.groupIds.map(String).filter(Boolean))
       : null;
-    const groups = plan.groups
+    const groups = (manual ? plan.verificationGroups || plan.groups : plan.groups)
       .filter(group => !requestedGroupIds || requestedGroupIds.has(group.groupId))
       .map(group => ({
         ...group,
-        candidates:group.candidates.filter(candidate => requestedRelations.has(candidate.relation))
+        candidates:group.candidates.filter(candidate => (manual || candidate.cleanupEligible) && requestedRelations.has(candidate.relation))
       }))
       .filter(group => group.candidates.length);
     const summary = {
@@ -246,7 +273,7 @@ function createLibraryCleanupService(options = {}) {
       duplicateCopyCount:groups.reduce((sum, group) => sum + group.candidates.filter(item => item.relation === 'duplicate-copy').length, 0),
       supersededCount:groups.reduce((sum, group) => sum + group.candidates.filter(item => item.relation === 'superseded').length, 0)
     };
-    const core = { pass:LIBRARY_CLEANUP_SCRIPT_PASS, sourcePlanHash:plan.planHash, summary, groups };
+    const core = { pass:LIBRARY_CLEANUP_SCRIPT_PASS, sourcePlanHash:plan.planHash, policy:manual?'grouped':'verified', summary, groups };
     return { ...core, scriptPlanHash:hashPlan(core) };
   }
 
@@ -257,6 +284,7 @@ function createLibraryCleanupService(options = {}) {
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const PLAN = ${serializedPlan};
 const args = process.argv.slice(2);
@@ -290,8 +318,20 @@ function resolveUnder(base, portableRelative) {
   return target;
 }
 
+function assertNoSymlinkPath(base, target, allowMissing = false) {
+  const relative = path.relative(base, target);
+  let cursor = base;
+  for (const segment of [''].concat(relative.split(path.sep))) {
+    if (segment) cursor = path.join(cursor, segment);
+    let stat;
+    try { stat = fs.lstatSync(cursor); } catch (error) { if (allowMissing && error.code === 'ENOENT') return; throw error; }
+    if (stat.isSymbolicLink()) throw new Error('symlink path component rejected: ' + cursor);
+  }
+}
+
 function inspectRegular(relativePath, expected) {
   const absolutePath = resolveUnder(libraryRoot, relativePath);
+  assertNoSymlinkPath(libraryRoot, absolutePath);
   const stat = fs.lstatSync(absolutePath);
   if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('not a regular file: ' + relativePath);
   const real = fs.realpathSync(absolutePath);
@@ -304,6 +344,20 @@ function inspectRegular(relativePath, expected) {
     throw new Error('mtime changed: ' + relativePath);
   }
   return absolutePath;
+}
+
+function fileHash(file) {
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(file, 'r');
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  try {
+    for (;;) {
+      const length = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (!length) break;
+      hash.update(buffer.subarray(0, length));
+    }
+  } finally { fs.closeSync(fd); }
+  return hash.digest('hex');
 }
 
 function prepareQuarantineRoot() {
@@ -329,6 +383,7 @@ function prepareQuarantineRoot() {
 
 const selected = PLAN.groups.flatMap(group => group.candidates.map(candidate => ({ group, candidate })));
 const quarantineRoot = prepareQuarantineRoot();
+if (fs.existsSync(path.join(quarantineRoot, 'cleanup-manifest.json'))) throw new Error('cleanup manifest already exists');
 const report = {
   pass:PLAN.pass,
   scriptPlanHash:PLAN.scriptPlanHash,
@@ -344,13 +399,17 @@ const report = {
 for (const entry of selected) {
   const candidate = entry.candidate;
   try {
-    inspectRegular(entry.group.canonical.relativePath, entry.group.canonical);
+    const canonical = inspectRegular(entry.group.canonical.relativePath, entry.group.canonical);
     const source = inspectRegular(candidate.relativePath, candidate);
+    if (fs.realpathSync(source) === fs.realpathSync(canonical)) throw new Error('representative file is protected');
+    if (PLAN.policy !== 'grouped' && (candidate.relation !== 'duplicate-copy' || fileHash(canonical) !== fileHash(source))) throw new Error('full-file SHA-256 comparison failed');
     const target = resolveUnder(quarantineRoot, candidate.relativePath);
     if (fs.existsSync(target)) throw new Error('quarantine target exists: ' + candidate.relativePath);
     report.ready.push({ groupId:entry.group.groupId, title:entry.group.title, relation:candidate.relation, relativePath:candidate.relativePath });
     if (!apply) continue;
+    assertNoSymlinkPath(quarantineRoot, path.dirname(target), true);
     fs.mkdirSync(path.dirname(target), { recursive:true });
+    assertNoSymlinkPath(quarantineRoot, path.dirname(target));
     fs.renameSync(source, target);
     report.moved.push({ groupId:entry.group.groupId, title:entry.group.title, relation:candidate.relation, from:candidate.relativePath, to:path.relative(libraryRoot, target).split(path.sep).join('/') });
   } catch (error) {
@@ -410,9 +469,33 @@ function Resolve-SafeRelativePath {
   return $Target
 }
 
+function Assert-NoReparsePath([string]$Root, [string]$Candidate, [switch]$AllowMissingLeaf) {
+  if (Test-Path -LiteralPath $Root) {
+    $rootItem = Get-Item -LiteralPath $Root -Force
+    if (($rootItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw "symlink/reparse root rejected: $Root" }
+  }
+  $basePrefix = $Root.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+  $full = [System.IO.Path]::GetFullPath($Candidate)
+  if (-not $full.StartsWith($basePrefix, [System.StringComparison]::OrdinalIgnoreCase) -and -not $full.Equals($Root, [System.StringComparison]::OrdinalIgnoreCase)) { throw 'Path escaped root' }
+  $relative = $(if ($full.Length -gt $basePrefix.Length) { $full.Substring($basePrefix.Length) } else { '' })
+  if ([string]::IsNullOrEmpty($relative)) { return }
+  $cursor = $Root.TrimEnd([System.IO.Path]::DirectorySeparatorChar)
+  $segments = $relative -split '[\\/]'
+  for ($index = 0; $index -lt $segments.Length; $index += 1) {
+    $cursor = Join-Path $cursor $segments[$index]
+    if (-not (Test-Path -LiteralPath $cursor)) {
+      if ($AllowMissingLeaf) { break }
+      throw "path component missing: $cursor"
+    }
+    $entry = Get-Item -LiteralPath $cursor -Force
+    if (($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw "symlink/reparse point rejected: $cursor" }
+  }
+}
+
 function Get-RegularFile {
   param([string]$Relative, [object]$Expected)
   $Target = Resolve-SafeRelativePath -Base $LibraryRoot -Relative $Relative
+  Assert-NoReparsePath -Root $LibraryRoot -Candidate $Target
   $Item = Get-Item -LiteralPath $Target -Force
   if ($Item.PSIsContainer -or (($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
     throw "Not a regular file: $Relative"
@@ -429,6 +512,8 @@ function Get-RegularFile {
 }
 
 $QuarantinePath = Resolve-SafeRelativePath -Base $LibraryRoot -Relative $Quarantine
+Assert-NoReparsePath -Root $LibraryRoot -Candidate $QuarantinePath -AllowMissingLeaf
+if (Test-Path -LiteralPath (Join-Path $QuarantinePath 'cleanup-manifest.json')) { throw 'Cleanup manifest already exists' }
 if (Test-Path -LiteralPath $QuarantinePath) {
   $QuarantineItem = Get-Item -LiteralPath $QuarantinePath -Force
   if (-not $QuarantineItem.PSIsContainer -or (($QuarantineItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
@@ -444,8 +529,12 @@ $Skipped = [Collections.ArrayList]::new()
 foreach ($Group in $Plan.groups) {
   foreach ($Candidate in $Group.candidates) {
     try {
-      $null = Get-RegularFile -Relative $Group.canonical.relativePath -Expected $Group.canonical
+      $Canonical = Get-RegularFile -Relative $Group.canonical.relativePath -Expected $Group.canonical
       $Source = Get-RegularFile -Relative $Candidate.relativePath -Expected $Candidate
+      if ($Source.Equals($Canonical, [StringComparison]::OrdinalIgnoreCase)) { throw 'Representative file is protected.' }
+      if ($Plan.policy -ne 'grouped' -and ($Candidate.relation -ne 'duplicate-copy' -or (Get-FileHash -LiteralPath $Canonical -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash)) {
+        throw 'Full-file SHA-256 comparison failed; leave the candidate for manual review.'
+      }
       $Target = Resolve-SafeRelativePath -Base $QuarantinePath -Relative $Candidate.relativePath
       if (Test-Path -LiteralPath $Target) { throw "Quarantine target exists: $($Candidate.relativePath)" }
       $null = $Ready.Add([ordered]@{
@@ -453,7 +542,9 @@ foreach ($Group in $Plan.groups) {
       })
       if (-not $Apply) { continue }
       $TargetParent = Split-Path -Parent $Target
+      Assert-NoReparsePath -Root $LibraryRoot -Candidate $TargetParent -AllowMissingLeaf
       if (-not (Test-Path -LiteralPath $TargetParent)) { New-Item -ItemType Directory -Path $TargetParent -Force | Out-Null }
+      Assert-NoReparsePath -Root $LibraryRoot -Candidate $TargetParent
       Move-Item -LiteralPath $Source -Destination $Target
       $DestinationRelative = $Target.Substring($RootPrefix.Length).Replace([IO.Path]::DirectorySeparatorChar, '/')
       $null = $Moved.Add([ordered]@{
@@ -491,13 +582,16 @@ if ($Skipped.Count -gt 0) { exit 1 }
 
   async function generateScript(input = {}) {
     const plan = await buildPlan({ force:true });
+    if (grouped(input)&&input.groupedHash ? input.groupedHash !== plan.groupedHash : input.verificationHash ? input.verificationHash !== plan.verificationHash : input.planHash && input.planHash !== plan.planHash) throw Object.assign(new Error('정리 계획이 변경되었습니다. 미리보기를 다시 실행하세요.'), {code:'LIBRARY_CLEANUP_PLAN_STALE',statusCode:409});
     const selected = selectPlan(plan, input);
-    const script = renderPowerShellScript(selected);
+    const node = input.scriptFormat === 'node';
+    const script = node ? renderNodeScript(selected) : renderPowerShellScript(selected);
     return {
       pass:LIBRARY_CLEANUP_SCRIPT_PASS,
-      fileName:`txt-reader-library-cleanup-${selected.scriptPlanHash.slice(0, 12)}.ps1`,
+      fileName:`txt-reader-library-cleanup-${selected.scriptPlanHash.slice(0, 12)}.${node?'cjs':'ps1'}`,
       contentType:'text/plain; charset=utf-8',
-      scriptFormat:'ps1',
+      scriptFormat:node?'node':'ps1',
+      policy:selected.policy,
       planHash:selected.scriptPlanHash,
       sourcePlanHash:plan.planHash,
       summary:selected.summary,
@@ -513,7 +607,7 @@ if ($Skipped.Count -gt 0) { exit 1 }
     if (!cachedPlan || !expectedHash || cachedPlan.planHash !== expectedHash) {
       throw Object.assign(new Error('cleanup plan is stale; refresh the preview and retry'), { code:'LIBRARY_CLEANUP_PLAN_STALE', statusCode:409, pass:LIBRARY_CLEANUP_PLAN_CACHE_PASS });
     }
-    const group = cachedPlan.groups.find(item => item.preferenceKey === key);
+    const group = (cachedPlan.verificationGroups || cachedPlan.groups).find(item => item.preferenceKey === key);
     const allowed = group && [group.canonical?.id, ...(group.candidates || []).map(item => item.id)].filter(Boolean);
     if (!group || !allowed.includes(id)) throw Object.assign(new Error('representative must belong to the current group'), { code:'LIBRARY_VARIANT_REPRESENTATIVE_INVALID', statusCode:400 });
     const result = await Promise.resolve(preferenceService.setRepresentative(key, id));

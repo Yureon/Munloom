@@ -3,8 +3,10 @@ const net = require('net');
 const iconv = require('iconv-lite');
 const jschardet = require('jschardet');
 const { isHostAllowed, isPathAllowed } = require('./metadata-provider-registry');
+const { retryAfterSecondsFromHeaders } = require('./metadata-retry-policy');
 
 const { resolvePinnedAddress, isPublicAddress } = require('./network-address-policy');
+const { runMetadataRequestWithDeadline } = require('./metadata-request-deadline');
 
 const METADATA_TRANSPORT_SECURITY_PASS = 'v622-metadata-transport-security-pass';
 
@@ -50,6 +52,7 @@ function readResponseBuffer(res, maxBytes) {
       chunks.push(chunk);
     });
     res.on('error', reject);
+    res.on('aborted', () => reject(Object.assign(new Error('metadata response was interrupted'), { code:'ECONNRESET' })));
     res.on('end', () => resolve(Buffer.concat(chunks)));
   });
 }
@@ -87,7 +90,7 @@ function createPinnedLookup(pinned = {}) {
       lookupOptions = {};
     }
     if (typeof callback !== 'function') throw new TypeError('metadata pinned lookup callback is required');
-    // Node 20+ enables autoSelectFamily for outbound sockets and invokes custom
+    // Node 24 LTS enables autoSelectFamily for outbound sockets and invokes custom
     // lookup functions with { all:true }. In that mode the callback must receive
     // an array of address records; returning the legacy scalar signature causes
     // ERR_INVALID_IP_ADDRESS with `undefined` before any HTTP request is sent.
@@ -105,10 +108,11 @@ function requestPinnedHttps(url, options, pinned) {
       ? { ...(options.headers || {}) }
       : { ...profileHeaders(options.profile, options.referer, options.deviceProfile), ...(options.headers || {}) };
     let settled = false;
-    let abortListener = null;
+    let abortListener = null, deadlineTimer;
     const finish = (callback, value) => {
       if (settled) return;
       settled = true;
+      clearTimeout(deadlineTimer);
       if (abortListener && options.signal) options.signal.removeEventListener('abort', abortListener);
       callback(value);
     };
@@ -123,6 +127,7 @@ function requestPinnedHttps(url, options, pinned) {
       timeout:options.timeoutMs,
       lookup:createPinnedLookup(pinned)
     }, async res => {
+      if (settled) { res.destroy(); return; }
       try {
         const buffer = await readResponseBuffer(res, options.maxBytes);
         finish(resolve, { statusCode:Number(res.statusCode) || 0, headers:res.headers, buffer });
@@ -130,8 +135,15 @@ function requestPinnedHttps(url, options, pinned) {
     });
     req.on('timeout', () => req.destroy(Object.assign(new Error('metadata request timed out'), { code:'METADATA_TIMEOUT' })));
     req.on('error', error => finish(reject, error));
+    deadlineTimer = setTimeout(() => {
+      const error = Object.assign(new Error('metadata request deadline exceeded'), { code:'METADATA_TIMEOUT' });
+      finish(reject, error); req.destroy(error);
+    }, Math.max(1, Number(options.timeoutMs) || 10000));
     if (options.signal) {
-      abortListener = () => req.destroy(options.signal.reason instanceof Error ? options.signal.reason : Object.assign(new Error('metadata request cancelled'), { code:'METADATA_JOB_CANCELLED' }));
+      abortListener = () => {
+        const error = options.signal.reason instanceof Error ? options.signal.reason : Object.assign(new Error('metadata request cancelled'), { code:'METADATA_JOB_CANCELLED' });
+        finish(reject, error); req.destroy(error);
+      };
       if (options.signal.aborted) abortListener();
       else options.signal.addEventListener('abort', abortListener, { once:true });
     }
@@ -158,12 +170,17 @@ function createMetadataTransportService(options = {}) {
   const maxRedirects = Math.max(0, Math.min(5, Number(options.maxRedirects) || 3));
 
   async function fetchProvider(provider, rawUrl, requestOptions = {}) {
+    return runMetadataRequestWithDeadline(signal => fetchProviderWithinDeadline(provider, rawUrl, { ...requestOptions, signal }), { timeoutMs, signal:requestOptions.signal });
+  }
+
+  async function fetchProviderWithinDeadline(provider, rawUrl, requestOptions) {
     const kind = requestOptions.kind || 'request';
     let url = validateUrlForProvider(provider, rawUrl, kind);
     let redirects = 0;
     while (true) {
       if (requestOptions.signal && requestOptions.signal.aborted) throw requestOptions.signal.reason || Object.assign(new Error('metadata request cancelled'), { code:'METADATA_JOB_CANCELLED' });
       const pinned = await resolvePinnedAddress(url.hostname);
+      if (requestOptions.signal.aborted) throw requestOptions.signal.reason;
       const result = await requestPinnedHttps(url, {
         timeoutMs,
         maxBytes:requestOptions.binary ? maxImageBytes : maxBytes,
@@ -185,6 +202,7 @@ function createMetadataTransportService(options = {}) {
         const error = new Error(`metadata request failed with HTTP ${result.statusCode}`);
         error.code = 'METADATA_HTTP_ERROR';
         error.statusCode = result.statusCode;
+        error.retryAfterSeconds = retryAfterSecondsFromHeaders(result.headers);
         throw error;
       }
       const contentType = String(result.headers['content-type'] || '').toLowerCase();

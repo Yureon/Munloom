@@ -1,3 +1,4 @@
+import {currentSiteLanguage} from '../settings/site-language-runtime.mjs';
 import { removeLocal } from '../../core/storage.mjs';
 import { clearReaderCache } from '../reader/cache-store.mjs';
 import { abortReaderPrefetch } from '../reader/prefetch-queue.mjs';
@@ -57,15 +58,16 @@ export async function clearRecoveryPrefetch(app, options = {}) {
 
 export async function clearRecoveryReaderCache(app, options = {}) {
   if (!await showConfirmDialog({ title:'리더 cache 전체 정리', message:'IndexedDB 리더 캐시를 모두 정리합니다. 서버 데이터와 읽기 위치는 삭제하지 않습니다.', confirmLabel:'정리', danger:true })) return;
-  const ok = await clearReaderCache();
+  const ok = await clearReaderCache(app);
   await refreshRecoverySafely(app, options);
   toast(app, ok ? 'success' : 'error', ok ? '캐시 정리 완료' : '캐시 정리 실패', ok ? '리더 본문 캐시를 비웠습니다.' : 'IndexedDB 캐시를 정리하지 못했습니다.');
 }
 
 export async function clearRecoveryLocalUserData(app) {
-  const answer = await showPromptDialog({ title:'로컬 사용자 데이터 초기화', message:'로컬 사용자 데이터만 초기화합니다. 서버 데이터는 삭제하지 않습니다. 계속하려면 초기화 를 입력하세요.', placeholder:'초기화', confirmLabel:'확인', danger:true });
-  if (String(answer || '').trim() !== '초기화') return;
-  ['prefs','progress','bookmarks','favorites','recents','expandedEpisodeNovels','collapsedFolders'].forEach(removeLocal);
+  const english=currentSiteLanguage()==='en';
+  const answer = await showPromptDialog({ title:'로컬 사용자 데이터 초기화', message:english?'Reset only local user data. Server data stays unchanged. Enter RESET to continue.':'로컬 사용자 데이터만 초기화합니다. 서버 데이터는 삭제하지 않습니다. 계속하려면 초기화 를 입력하세요.', placeholder:english?'RESET':'초기화', confirmLabel:'확인', danger:true });
+  if (String(answer || '').trim() !== (english?'RESET':'초기화')) return;
+  ['prefs','progress','progressRecentSnapshot','bookmarks','favorites','recents','expandedEpisodeNovels','collapsedFolders'].forEach(removeLocal);
   toast(app, 'success', '로컬 데이터 초기화 완료', '새로고침하면 기본 로컬 상태로 다시 시작합니다.');
 }
 

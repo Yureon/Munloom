@@ -126,11 +126,9 @@
     form.dataset.v596Workflow = 'true';
     var configs = prefix === 'create' ? [
       { id:'account', prefix:prefix, index:1, title:'계정 정보', description:'아이디와 초기 비밀번호를 입력합니다.', selectors:['.user-form-row-compact'], open:true },
-      { id:'access', prefix:prefix, index:2, title:'서재 접근과 기능 권한', description:'접근 범위와 검색·메타데이터 권한을 설정합니다.', selectors:['.user-form-row-access','.app-permission-panel','.access-picker-panel'], open:true },
-      { id:'advanced', prefix:prefix, index:3, title:'고급 파일 작업 권한', description:'이동·삭제가 필요한 사용자에게만 별도로 부여합니다.', selectors:['.user-mutation-row'], advanced:true, open:false }
+      { id:'access', prefix:prefix, index:2, title:'서재 접근과 기능 권한', description:'접근 범위와 검색·메타데이터 권한을 설정합니다.', selectors:['.feature-permission-groups'], open:true },
     ] : [
-      { id:'access', prefix:prefix, index:1, title:'계정 상태와 서재 접근', description:'활성 상태, 접근 범위와 기능 권한을 조정합니다.', selectors:['.edit-toolbar','.user-form-row-access','.app-permission-panel','.access-picker-panel'], open:true },
-      { id:'advanced', prefix:prefix, index:2, title:'고급 파일 작업 권한', description:'이동·삭제 범위를 필요한 경우에만 확장합니다.', selectors:['.user-mutation-row'], advanced:true, open:false },
+      { id:'access', prefix:prefix, index:1, title:'계정 상태와 서재 접근', description:'활성 상태, 접근 범위와 기능 권한을 조정합니다.', selectors:['.edit-toolbar','.feature-permission-groups'], open:true },
       { id:'maintenance', prefix:prefix, index:3, title:'계정 유지보수와 위험 작업', description:'비밀번호·독서 데이터·계정 삭제 작업을 관리합니다.', selectors:['.edit-subsections'], advanced:true, open:false }
     ];
     configs.forEach(function(config){ wrapStep(form, config); });

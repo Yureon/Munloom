@@ -4,8 +4,11 @@ import { persistBookData, persistLibraryUi } from '../state/app-state.mjs';
 // buildLibraryVirtualPrototypeWindowDiagnostics
 // getLibraryVirtualDiagnosticsRowHeightMeasurement
 // lastRender?.rowHeightEstimate || lastRender?.rowHeight
-import { toast } from './ui.mjs';
-import { findEpisodeForSnapshot } from './library-model.mjs';
+import { showLoading, toast } from './ui.mjs';
+import {syncRecentEdit} from './library-recent-sync.mjs';
+import {refreshLibraryQuickList} from './library-quick-list.mjs';
+import {captureSyncContext} from './sync/sync-context.mjs';
+import { findEpisodeForSnapshot, getLibraryIdentityIdsForNovel } from './library-model.mjs';
 import { formatFolderPath, getCurrentLibraryPath, normalizePromptCategory, openOptionsFromSnapshot, parentFolderPath } from './library-paths.mjs';
 import { getLibraryWindowDomMetrics, getLibraryRowHeightMeasurementDiagnostics, summarizeLibraryRowHeightMeasurement } from './library-row-diagnostics.mjs';
 import { summarizeLibraryVirtualTrialForSession, getLibraryVirtualTrialDiagnostics } from './library-runtime-config.mjs';
@@ -39,7 +42,10 @@ let coreBridge = null;
 let actionBridge = null;
 let installLibraryRuntime = null;
 
-async function persistSharedBookData(app,options){return (await import('./bookmarks/model.mjs')).persistAndSync(app,options)}
+async function persistSharedBookData(app,options){
+  if(app.isLocalLibrary&&app.localBookEdit)return app.localBookEdit(app,options.fields,null,null,options.favoriteDelta);
+  return (await import('./bookmarks/model.mjs')).persistAndSync(app,options);
+}
 
 const notifyLibraryVirtualDiagnostics = createLibraryVirtualDiagnosticsNotifier({ isLibraryVirtualRendererRequested });
 const { closeSidebarAfterLibraryOpen, openNovelFromElement, openEpisodeFromElement } = createLibraryNavigationBridge({ ensureNovelEpisodesLoaded, findEpisodeForSnapshot, openOptionsFromSnapshot, persistLibraryUi, renderLibrary, toast });
@@ -51,7 +57,7 @@ runtimeDepsBridge = createLibraryRuntimeDepsBridge({ createPrototypeLibraryRow, 
 virtualOpsBridge = createLibraryVirtualOperationsBridge({ getLibraryVirtualRecordingDeps, getLibraryVirtualSessionRuntimeDeps, getLibraryVirtualTrialRuntimeDeps });
 coreBridge = createLibraryCoreOperationsBridge({ clearLongPress, formatFolderPath, getCurrentLibraryPath, getLibraryActionTarget, getLibraryFullRendererDeps, getLibraryPrototypeRowsDeps, getLibraryRowHeightMeasurementDiagnostics, getLibraryVirtualDiagnosticsDeps, getLibraryVirtualWindowRendererDeps, isLibraryVirtualRendererEnabled, moveDraggedLibraryItem, normalizePromptCategory, parentFolderPath, recordLibraryVirtualFallback, recordLibraryVirtualRender });
 actionBridge = createLibraryActionOrchestratorBridge({ closeSidebarAfterLibraryOpen, getLibraryDragDropDeps, getLibraryMoveDeps, getLibraryScrollAnchor, loadLibrary, openNovelFromElement, renderLibrary, toggleFavorite });
-installLibraryRuntime = createLibraryInstallOrchestrator({ preloadLibraryDiagnostics, cancelLibraryVirtualRender, clearLibraryVirtualTrialTimer, clearLongPress, closeSidebarAfterLibraryOpen, ensureNovelEpisodesLoaded, ensureShelfNovelLoaded, finishLibraryDrag, finishLibraryVirtualSessionOptIn, finishLibraryVirtualTrial, getLibraryActionAuditDiagnostics, getLibraryPrototypeDiagnostics, getLibraryTreeRenderFixtureDiagnostics, getLibraryVirtualFallbackDiagnostics, getLibraryVirtualRenderDiagnostics, installLibraryEventDelegation, installLibraryShelfControls: installLibraryShelfControlsRuntime, loadFullCatalog, loadLibrary, loadShelfPage, openNovelFromElement, recordLibraryVirtualTrialObservation, removeRecent:removeRecentFromShelf, renderLibrary, resetLibraryVirtualAutoFallback, runLibraryVirtualTrialScenario, runListAction, scheduleLibraryVirtualRender, setLibraryShelfScope, setLibraryVirtualTrialHistoryFilter, startLibraryVirtualSessionOptIn, startLibraryVirtualTrial, switchLibraryView, syncLibraryChrome:syncLibraryShelfChromeRuntime, toggleFavorite });
+installLibraryRuntime = createLibraryInstallOrchestrator({ preloadLibraryDiagnostics, cancelLibraryVirtualRender, clearLibraryVirtualTrialTimer, clearLongPress, closeSidebarAfterLibraryOpen, ensureNovelEpisodesLoaded, ensureShelfNovelLoaded, finishLibraryDrag, finishLibraryVirtualSessionOptIn, finishLibraryVirtualTrial, getLibraryActionAuditDiagnostics, getLibraryPrototypeDiagnostics, getLibraryTreeRenderFixtureDiagnostics, getLibraryVirtualFallbackDiagnostics, getLibraryVirtualRenderDiagnostics, installLibraryEventDelegation, installLibraryShelfControls: installLibraryShelfControlsRuntime, loadFocusedFolder, loadFullCatalog, loadLibrary, loadShelfPage, openNovelFromElement, recordLibraryVirtualTrialObservation, removeRecent:removeRecentFromShelf, renderLibrary, resetLibraryVirtualAutoFallback, runLibraryVirtualTrialScenario, runListAction, scheduleLibraryVirtualRender, setLibraryShelfScope, setLibraryVirtualTrialHistoryFilter, startLibraryVirtualSessionOptIn, startLibraryVirtualTrial, switchLibraryView, syncLibraryChrome:syncLibraryShelfChromeRuntime, toggleFavorite });
 
 export function installLibrary(app) { return installLibraryRuntime(app); }
 function getLibraryVirtualTrialRuntimeDeps(app) { return runtimeDepsBridge.getLibraryVirtualTrialRuntimeDeps(app); }
@@ -78,19 +84,42 @@ async function loadMoreFullCatalog(app, options = {}) { return coreBridge.loadMo
 async function loadFocusedFolder(app, folderPath = '', options = {}) { return coreBridge.loadFocusedFolder(app, folderPath, options); }
 async function ensureShelfNovelLoaded(app, novelId) { return ensureShelfNovelLoadedRuntime(app, novelId); }
 async function ensureNovelEpisodesLoaded(app, novelOrId) { return ensureNovelEpisodesLoadedRuntime(app, novelOrId); }
-async function switchLibraryView(app, mode) { return switchLibraryViewRuntime(app, mode, { loadFullCatalog, loadShelfPage, renderLibrary, syncLibraryChrome:syncLibraryShelfChromeRuntime }); }
-function toggleFavorite(app,id,options={}){const r=toggleFavoriteLocal(app,id,options);r.syncPromise=persistSharedBookData(app);return r}
+async function switchLibraryView(app, mode) { return switchLibraryViewRuntime(app, mode, { loadFullCatalog, loadShelfPage, renderLibrary, showLoading, syncLibraryChrome:syncLibraryShelfChromeRuntime }); }
+function toggleFavorite(app,id,options={}){
+  const context=captureSyncContext(app),r=toggleFavoriteLocal(app,id,options);
+  if(!r.changed)return r;
+  r.syncPromise=persistSharedBookData(app,{fields:['favorites'],removeFavoriteIds:options.remove ? r.aliases : [],favoriteDelta:r.favoriteDelta}).then(result=>{
+    if(context.isCurrent()&&result?.synced===false&&result.reason!=='local-write-pending'){
+      const rejected=result.rejected||result.reason==='book-data-not-staged';
+      if(rejected)renderLibrary(app,{source:'favorite-save-rejected',followActive:false});
+      toast(app,rejected?'error':'info','즐겨찾기',rejected?(result.error?.message||'서버 동기화에 실패했습니다.'):'서버 저장 대기 · 연결 복구 시 다시 저장');
+    }
+    if(context.isCurrent())refreshLibraryQuickList(app,{replace:true});
+    return result;
+  });return r;
+}
 function removeRecentFromShelf(app,id){
   const novelId=String(id||'');
   if(!novelId||!Array.isArray(app?.state?.recents))return {changed:false,novelId};
+  const beforeRecents=app.state.recents;
   const result=removeLibraryRecentNovelState(app.state,novelId);
-  if(!result.changed)return result;
-  persistBookData(app.state);
-  const syncPromise=persistSharedBookData(app).catch(error=>{toast(app,'error','최근 항목 동기화 실패',error?.message||String(error));return null});
-  toast(app,'info','최근 항목','목록에서 제거했습니다.');
-  return {...result,syncPromise};
+  if(!result.changed && app.state.libraryShelfScope!=='recent')return result;
+  const novel=app.state.novelById?.get?.(novelId)||app.state.libraryShelfItems?.find?.(item=>String(item?.id||'')===novelId);
+  const removeNovelIds=[...new Set([novelId,...getLibraryIdentityIdsForNovel(novel)])];
+  const syncPromise=syncRecentEdit(app,{removeNovelIds},{beforeRecents});
+  return {...result,changed:true,syncPromise};
 }
-async function setLibraryShelfScope(app,scope){if(scope==='favorites'||scope==='recent')await persistSharedBookData(app,{onlyIfChanged:true});return setLibraryShelfScopeRuntime(app,scope,{loadShelfPage,syncLibraryChrome:syncLibraryShelfChromeRuntime})}
+async function setLibraryShelfScope(app,scope){
+  // Only wait for edits that can change the requested list.
+  const context=captureSyncContext(app);
+  const intent=app.state.libraryShelfScopeIntent=(app.state.libraryShelfScopeIntent||0)+1;
+  const viewGeneration=app.state.libraryViewGeneration;
+  const requests=scope==='recent'?[app.state.recentEditSyncRequest,app.state.recentSyncRequest]
+    :scope==='favorites'?[app.state.sharedBookDataSyncRequest]:[];
+  if(requests.some(Boolean))await Promise.allSettled(requests.filter(Boolean));
+  if(!context.isCurrent()||app.state.libraryShelfScopeIntent!==intent||app.state.libraryViewGeneration!==viewGeneration||app.state.libraryLocalOpen)return app.state.libraryShelfScope;
+  return setLibraryShelfScopeRuntime(app,scope,{loadShelfPage,syncLibraryChrome:syncLibraryShelfChromeRuntime});
+}
 function renderLibrary(app, options = {}) { return coreBridge.renderLibrary(app, options); }
 function createPrototypeLibraryRow(app, row) { return coreBridge.createPrototypeLibraryRow(app, row); }
 function decorateVirtualLibraryRow(row, el) { return coreBridge.decorateVirtualLibraryRow(row, el); }

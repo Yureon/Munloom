@@ -1,3 +1,4 @@
+import {getUiLocale} from '../../core/ui-locale.mjs';
 import { createEl, formatBytes } from '../../core/utils.mjs';
 import { getReaderCacheDefaultPruneLimits } from '../reader/cache-store.mjs';
 import { buildRecoveryCacheManagementRows, formatPrunePlan, getRecoveryReaderCacheTopNovelRows } from './cache-diagnostics.mjs';
@@ -75,5 +76,5 @@ export function renderRecoveryCacheManagementPanel(app, info = {}, actions = {})
 function fallbackRelativeTime(ts) {
   const value = Number(ts) || 0;
   if (!value) return '-';
-  try { return new Date(value).toLocaleString(); } catch { return String(ts || '-'); }
+  try { return new Date(value).toLocaleString(getUiLocale()); } catch { return String(ts || '-'); }
 }

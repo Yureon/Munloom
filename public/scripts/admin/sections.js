@@ -5,7 +5,13 @@
   function showAdminSection(name, opts){
     opts = opts || {};
     name = validAdminSection(name) ? name : 'users';
-    document.querySelectorAll('[data-admin-section]').forEach(function(section){ section.hidden = section.getAttribute('data-admin-section') !== name; });
+    var changed = [];
+    document.querySelectorAll('[data-admin-section]').forEach(function(section){
+      var hidden = section.getAttribute('data-admin-section') !== name;
+      if (section.hidden === hidden) return;
+      section.hidden = hidden;
+      changed.push(section);
+    });
     document.querySelectorAll('[data-admin-tab]').forEach(function(button){
       var active = button.getAttribute('data-admin-tab') === name;
       button.classList.toggle('active', active);
@@ -16,6 +22,7 @@
     if (!opts.skipHash && location.hash !== '#' + name) {
       try { history.replaceState(null, '', '#' + name); } catch(_e) { location.hash = name; }
     }
+    changed.forEach(function(section){ section.dispatchEvent(new Event('admin-section-visibilitychange')); });
   }
   function requestAdminSection(name, trigger){
     var current = document.querySelector('[data-admin-tab].active');

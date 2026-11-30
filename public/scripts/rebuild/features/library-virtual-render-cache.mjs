@@ -70,10 +70,6 @@ function resolveVisibleRangeCachedWindowHold(cached = {}, windowPlan = {}, rowsI
   return { hold:false, reason:'visible-range-near-cached-window-edge', pass: LIBRARY_VIRTUAL_SCROLL_EARLY_EDGE_REFRESH_PASS };
 }
 
-function isVisibleRangeInsideCachedWindow(cached = {}, windowPlan = {}, rowsInfo = {}) {
-  return resolveVisibleRangeCachedWindowHold(cached, windowPlan, rowsInfo).hold;
-}
-
 export function rememberLibraryVirtualWindowRender(app, signature, windowPlan, rowsInfo, renderedRows, options = {}) {
   if (!app?.state) return null;
   const pass = options.renderWindowSkipPass || DEFAULT_RENDER_WINDOW_SKIP_PASS;

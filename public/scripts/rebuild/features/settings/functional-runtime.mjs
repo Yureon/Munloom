@@ -1,5 +1,6 @@
+import { readerControlPrefs, readerAppearancePrefs } from '../reader/control-prefs.mjs';
 import { clamp } from '../../core/utils.mjs';
-import { normalizeSafeViewportProfiles } from './safe-area-profiles.mjs';
+import { normalizeSafeViewportProfiles } from './safe-area-context.mjs';
 import { applySafeAreaSlotState, applySafeElement, resolveSafeAreaSlotLayout } from './safe-area-slot-layout.mjs';
 
 export const FUNCTIONAL_PREFS_RUNTIME_LAZY_PASS = 'v599-functional-prefs-runtime-lazy-pass';
@@ -11,16 +12,30 @@ function normalizeReaderEpisodeBoundaryMode(value) {
   return 'manual';
 }
 
+export function normalizeIllustrationWidthPercent(value) {
+  const width=Number(value ?? 100);
+  return Number.isFinite(width)?Math.max(25,Math.min(100,Math.round(width/5)*5)):100;
+}
+
 export function normalizeFunctionalPrefs(p = {}) {
   if (p.safeClockShow !== undefined && p.showClock === undefined) p.showClock = !!p.safeClockShow;
   if (p.safeProgressShow !== undefined && p.showProgress === undefined) p.showProgress = !!p.safeProgressShow;
+  p.readerReadingMode = p.readerReadingMode === 'paged' ? 'paged' : 'scroll';
+  p.readerPageCount = Number(p.readerPageCount) === 2 ? 2 : 1;
+  p.readerSinglePageAnimation=['slide','fade','lift','zoom','none'].includes(p.readerSinglePageAnimation)?p.readerSinglePageAnimation:'slide';
+  p.readerSpreadPageAnimation=['paper-sweep','book-flip','slide','fade','none'].includes(p.readerSpreadPageAnimation)?p.readerSpreadPageAnimation:'paper-sweep';
+  const pageMs=Number(p.readerPageAnimationMs ?? 300);
+  p.readerPageAnimationMs = Number.isFinite(pageMs) ? clamp(pageMs, 0, 800) : 300;
   if (p.tapNavEnabled === undefined) p.tapNavEnabled = true;
   if (!p.tapDirection) p.tapDirection = 'vertical';
   p.tapScrollPercent = clamp(p.tapScrollPercent == null ? 90 : p.tapScrollPercent, 30, 100);
+  delete p.readerPageRespectReducedMotion;
   if (p.tapAnim === undefined) p.tapAnim = true;
   p.tapSpeed = clamp(p.tapSpeed == null ? 400 : p.tapSpeed, 100, 800);
   if (p.swipeNav === undefined) p.swipeNav = true;
   if (p.textSelectionMode === undefined) p.textSelectionMode = false;
+  if (p.showIllustrations === undefined) p.showIllustrations = true;
+  p.readerIllustrationWidthPercent=normalizeIllustrationWidthPercent(p.readerIllustrationWidthPercent);
   p.swipeThreshold = clamp(p.swipeThreshold == null ? 50 : p.swipeThreshold, 24, 100);
   p.readerEpisodeBoundaryMode = normalizeReaderEpisodeBoundaryMode(p.readerEpisodeBoundaryMode);
   delete p.libraryDndHoverOpenDelay;
@@ -47,7 +62,9 @@ export function applyFunctionalPrefs(app) {
   applySafeAreaSlotState(app, safeSlots);
   if (app?.els?.safeAreaBar?.dataset) app.els.safeAreaBar.dataset.safeRemaining = p.safeRemainingShow ? 'on' : 'off';
   document.body?.classList?.toggle('reduce-motion', Number(p.animationsMs) <= 0);
-  document.body?.classList?.toggle('reader-text-selection-mode', p.textSelectionMode === true);
+  document.body?.classList?.toggle('reader-text-selection-mode', readerControlPrefs(app).textSelectionMode === true);
+  document.body?.classList?.toggle('reader-illustrations-hidden', p.showIllustrations === false);
+  app?.els?.reader?.style?.setProperty?.('--reader-illustration-width', `${readerAppearancePrefs(app).readerIllustrationWidthPercent}%`);
   app?.viewportFit?.refresh?.('prefs');
   return p;
 }

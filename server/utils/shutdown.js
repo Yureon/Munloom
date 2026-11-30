@@ -5,7 +5,13 @@ function settleShutdownOperations(operations) {
   return Promise.allSettled(list.map(operation => Promise.resolve().then(() => operation())));
 }
 
+async function settleNamedShutdownOperations(entries) {
+  const results = await settleShutdownOperations(entries.map(([,run])=>run));
+  return results.map((result,index)=>({ ...result,name:entries[index][0] }));
+}
+
 module.exports = {
   SHUTDOWN_ALL_SETTLED_PASS,
-  settleShutdownOperations
+  settleShutdownOperations,
+  settleNamedShutdownOperations
 };

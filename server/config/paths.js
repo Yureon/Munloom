@@ -34,7 +34,7 @@ const LIBRARY_BULK_SELECTIONS_DIR = path.join(LIBRARY_BULK_JOURNAL_DIR, 'selecti
 const LIBRARY_BULK_JOBS_DIR = path.join(LIBRARY_BULK_JOURNAL_DIR, 'jobs');
 const LIBRARY_BULK_JOURNAL_INDEX_PATH = path.join(LIBRARY_BULK_JOURNAL_DIR, 'index.json');
 const LIBRARY_CATALOG_CACHE_PATH = path.join(DATA_DIR, 'library-catalog-cache.json.gz');
-const SITE_LANGUAGE_PACKS_DIR = path.join(ROOT_DIR, 'server', 'resources', 'language-packs');
+const SITE_LANGUAGE_PACKS_DIR = path.join(PUBLIC_DIR, 'scripts', 'offline-language');
 const LEGACY_FONT_DIR = path.join(ROOT_DIR, 'fonts');
 const LEGACY_FONT_META_PATH = path.join(ROOT_DIR, 'font-library.json');
 

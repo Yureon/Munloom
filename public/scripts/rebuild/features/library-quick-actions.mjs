@@ -1,51 +1,72 @@
 import { persistLibraryUi } from '../state/app-state.mjs';
+import {findWorkReadingSnapshot} from './reader/chapter-anchors.mjs';
 import { openOptionsFromSnapshot } from './library-paths.mjs';
 import { findEpisodeForSnapshot, findLibraryNovelByIdentity, flattenLibraryTree, getCategoryParts } from './library-model.mjs';
 import { getLibraryWindowDomMetrics } from './library-row-diagnostics.mjs';
 import { buildReaderPageUrl } from './library-navigation-actions.mjs';
-import { setSharedLibraryFocusedPath } from './library-focused-path.mjs';
+import { normalizeLibraryFocusedPath, setSharedLibraryFocusedPath } from './library-focused-path.mjs';
+import { findLibraryQuickNovel } from './library-quick-list.mjs';
 
 export async function openLibraryQuickItem(app, item, deps = {}) {
   const novelId = String(item?.dataset?.novelId || '');
   const episodeId = String(item?.dataset?.episodeId || '');
-  const novel = findLibraryNovelByIdentity(app?.state || {}, novelId);
+  const quickNovel = findLibraryQuickNovel(app, novelId);
+  let novel = quickNovel || findLibraryNovelByIdentity(app?.state || {}, novelId);
   if (!novel) return false;
   if (app?.profile === 'library') {
-    const href = buildReaderPageUrl(novelId, episodeId);
+    const href = buildReaderPageUrl(novelId, episodeId, { local:app.isLocalLibrary });
     globalThis.window?.location?.assign?.(href);
     return { opened:true, navigated:true, href, novelId, episodeId:episodeId || null };
   }
   if (!app?.reader?.openNovel) return false;
+  if (quickNovel && app.library?.ensureNovelLoaded) {
+    novel = await app.library.ensureNovelLoaded(novelId);
+    if (!novel) return false;
+  }
   let openResult = null;
   if (episodeId) {
     const episode = (novel.episodes || []).find(ep => String(ep.id || '') === episodeId);
     if (!episode) return false;
     openResult = await app.reader.openNovel(novel, openOptionsFromSnapshot({ episodeId }, app.state.progress.readMeta?.[`${novel.id}-${episodeId}`]));
   } else if (novel.isMultiFile) {
-    const snap = app.state.progress.byNovel?.[novel.id] || app.state.progress.lastRead;
+    const snap = findWorkReadingSnapshot(app.state.progress,novel) || app.state.progress.lastRead;
     const episode = findEpisodeForSnapshot(novel, snap) || (novel.episodes && novel.episodes[0]);
     openResult = await app.reader.openNovel(novel, openOptionsFromSnapshot({ episodeId: episode?.id || null }, snap));
   } else {
-    openResult = await app.reader.openNovel(novel, openOptionsFromSnapshot({}, app.state.progress.byNovel?.[novel.id]));
+    openResult = await app.reader.openNovel(novel, openOptionsFromSnapshot({}, findWorkReadingSnapshot(app.state.progress,novel)));
   }
   if (!openResult) return false;
   if (typeof deps.closeSidebarAfterLibraryOpen === 'function') deps.closeSidebarAfterLibraryOpen(app);
   return true;
 }
 
-export function revealLibraryQuickItemInList(app, item, deps = {}) {
+export async function revealLibraryQuickItemInList(app, item, deps = {}) {
   const novelId = String(item?.dataset?.novelId || '');
   const episodeId = String(item?.dataset?.episodeId || '');
-  const novel = findLibraryNovelByIdentity(app?.state || {}, novelId);
+  const quickNovel = findLibraryQuickNovel(app, novelId);
+  const novel = quickNovel || findLibraryNovelByIdentity(app?.state || {}, novelId);
   const box = app?.els?.novelList || null;
   if (!novel || !box) return false;
-  const categoryParts = getCategoryParts(novel);
+  const categoryParts = quickNovel ? normalizeLibraryFocusedPath(novel.categoryPath).split('>').filter(Boolean) : getCategoryParts(novel);
   categoryParts.reduce((parts, part) => {
     parts.push(part);
     app.state.collapsedFolders.delete(parts.join('>'));
     return parts;
   }, []);
   if (episodeId && novel.isMultiFile) app.state.expandedEpisodeNovels.add(novel.id);
+  if (quickNovel && deps.loadFocusedFolder) {
+    const view = app.state.libraryViewMode;
+    const generation = app.state.libraryViewGeneration;
+    const path = categoryParts.join('>');
+    const result = await deps.loadFocusedFolder(app, path, { resetScroll:true });
+    if (!result?.loaded || app.state.libraryViewMode !== view || app.state.libraryViewGeneration !== generation ||
+      app.state.libraryFocusedPath !== path) return false;
+    persistLibraryUi(app.state);
+    if (view === 'explorer') {
+      window.requestAnimationFrame(() => highlightLibraryQuickTarget(app, novelId, episodeId));
+      return true;
+    }
+  }
   if (app.state.libraryViewMode === 'explorer') {
     setSharedLibraryFocusedPath(app.state, categoryParts.join('>'), { mode:'explorer' });
     persistLibraryUi(app.state);

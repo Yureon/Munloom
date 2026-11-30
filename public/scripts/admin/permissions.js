@@ -4,17 +4,17 @@
   // v643-admin-folder-explorer-segmented-pass — legacy current-regression marker retained.
   // v491-admin-folder-mutation-picker-pass — retained for the established folder permission contract.
   var PASS = 'v711-admin-folder-permission-tree-pass';
+  var PERFORMANCE_PASS = 'v786-admin-folder-permission-performance-pass';
+  var SEARCH_DEBOUNCE_MS = 180;
   var pickerStateById = Object.create(null);
   function core(){ return global.AdminUsersCore || {}; }
   function esc(v){ var c = core(); return c.esc ? c.esc(v) : String(v == null ? '' : v); }
   function linesFrom(ctx, value){ return ctx && ctx.lines ? ctx.lines(value) : String(value || '').split(/\r?\n/).map(function(x){ return x.trim(); }).filter(Boolean); }
-  function uniqFrom(ctx, values){ return ctx && ctx.uniq ? ctx.uniq(values) : Array.from(new Set(values || [])).sort(); }
   function normalizePath(value){ return String(value || '').replace(/\\/g,'/').replace(/^\/+|\/+$/g,'').replace(/\/{2,}/g,'/'); }
   function pathDepth(value){ var path = normalizePath(value); return path ? path.split('/').filter(Boolean).length - 1 : 0; }
   function parentPath(value){ var parts = normalizePath(value).split('/').filter(Boolean); parts.pop(); return parts.join('/'); }
   function isDescendantOf(path, ancestor){ path=normalizePath(path); ancestor=normalizePath(ancestor); return !!(path && ancestor && path !== ancestor && path.indexOf(ancestor + '/') === 0); }
   function hasSelectedAncestor(values, path){ path=normalizePath(path); return (values || []).some(function(value){ return isDescendantOf(path, value); }); }
-  function hasSelectedDescendant(values, path){ path=normalizePath(path); return (values || []).some(function(value){ return isDescendantOf(value, path); }); }
   function compactSelectionRules(values){
     var normalized = Array.from(new Set((values || []).map(normalizePath).filter(Boolean)));
     normalized.sort(function(a,b){ var da=pathDepth(a), db=pathDepth(b); return da-db || a.localeCompare(b,'ko',{numeric:true,sensitivity:'base'}); });
@@ -35,13 +35,27 @@
     }
     return compactSelectionRules(current);
   }
-  function selectionState(values, path){
-    var rules=compactSelectionRules(values), clean=normalizePath(path);
-    var explicit=rules.indexOf(clean)>=0;
-    var inherited=!explicit && hasSelectedAncestor(rules,clean);
-    var partial=!explicit && !inherited && hasSelectedDescendant(rules,clean);
-    return { explicit:explicit, inherited:inherited, partial:partial, checked:explicit||inherited };
+  function createSelectionMatcher(values){
+    var rules=compactSelectionRules(values), explicit=Object.create(null), partialParents=Object.create(null);
+    rules.forEach(function(rule){
+      explicit[rule]=1;
+      var cursor=parentPath(rule);
+      while(cursor){ partialParents[cursor]=1; cursor=parentPath(cursor); }
+    });
+    return {
+      rules:rules,
+      state:function(path){
+        var clean=normalizePath(path), isExplicit=!!explicit[clean], inherited=false, cursor;
+        if (!isExplicit) {
+          cursor=parentPath(clean);
+          while(cursor){ if (explicit[cursor]) { inherited=true; break; } cursor=parentPath(cursor); }
+        }
+        var partial=!isExplicit && !inherited && !!partialParents[clean];
+        return { explicit:isExplicit, inherited:inherited, partial:partial, checked:isExplicit||inherited };
+      }
+    };
   }
+  function selectionState(values, path){ return createSelectionMatcher(values).state(path); }
 
   var ACCESS_MODE_OPTIONS = [
     { value:'none', label:'접근 없음', hint:'라이브러리를 표시하지 않음' },
@@ -135,15 +149,34 @@
     var signature=(flat||[]).length + ':' + ((flat&&flat[0]&&flat[0].path)||'') + ':' + ((flat&&flat[flat.length-1]&&flat[flat.length-1].path)||'');
     var state=pickerStateById[pid];
     if (!state || state.signature!==signature) {
-      state={ signature:signature, collapsed:Object.create(null), initialized:false };
+      state={ signature:signature, collapsed:Object.create(null), initialized:false, flatRef:null, hierarchy:null, searchIndex:null, searchTimer:0 };
       (flat||[]).forEach(function(item){ if ((Number(item.depth)||0)>=1 && Number(item.childCount||0)>0) state.collapsed[normalizePath(item.path)]=1; });
       state.initialized=true;
       pickerStateById[pid]=state;
     }
     return state;
   }
+  function hierarchyForState(flat,state){
+    if (!state || state.flatRef!==flat || !state.hierarchy) {
+      state.flatRef=flat;
+      state.hierarchy=buildFolderHierarchy(flat);
+      state.searchIndex=(flat||[]).map(function(item){ return { item:item, path:normalizePath(item&&item.path), haystack:(String(item&&item.path||'')+'\n'+String(item&&item.name||'')).toLowerCase() }; });
+    }
+    return state.hierarchy;
+  }
+  function matchingPathSetCached(flat,state,query){
+    var q=String(query||'').trim().toLowerCase(), include=Object.create(null), matches=[];
+    if (!q) return { include:null, matches:matches };
+    hierarchyForState(flat,state);
+    (state.searchIndex||[]).forEach(function(entry){
+      if (entry.haystack.indexOf(q)<0) return;
+      matches.push(entry.path);
+      var cursor=entry.path; while(cursor){ include[cursor]=1; cursor=parentPath(cursor); }
+    });
+    return { include:include, matches:matches };
+  }
   function treeRows(flat, state, searchValue){
-    var hierarchy=buildFolderHierarchy(flat), filter=matchingPathSet(flat,searchValue), rows=[];
+    var hierarchy=hierarchyForState(flat,state), filter=matchingPathSetCached(flat,state,searchValue), rows=[];
     function visit(node){
       if (filter.include && !filter.include[node.path]) return;
       rows.push(node);
@@ -158,9 +191,9 @@
   function syncChecks(ctx, pid, tid, sid){
     var $ = ctx.$, picker = $(pid), textarea = $(tid);
     if (!picker || !textarea) return;
-    var vals = compactSelectionRules(linesFrom(ctx, textarea.value));
+    var vals = compactSelectionRules(linesFrom(ctx, textarea.value)), matcher=createSelectionMatcher(vals);
     picker.querySelectorAll('input[data-path]').forEach(function(b){
-      var path=b.getAttribute('data-path'), info=selectionState(vals,path), row=b.closest('[data-folder-permission-row]'), state=row&&row.querySelector('.folder-explorer-state');
+      var path=b.getAttribute('data-path'), info=matcher.state(path), row=b.closest('[data-folder-permission-row]'), state=row&&row.querySelector('.folder-explorer-state');
       b.checked=info.checked; b.indeterminate=info.partial; b.disabled=info.inherited;
       if (row) row.dataset.selectionState=info.explicit?'selected':info.inherited?'inherited':info.partial?'partial':'unselected';
       if (state) state.textContent=info.explicit?'선택':info.inherited?'상위에서 포함':info.partial?'하위 일부':'미선택';
@@ -215,12 +248,12 @@
       if (toggle) { var path=toggle.getAttribute('data-folder-tree-toggle'), state=pickerState(pid,getFolderTree(ctx)); if (state.collapsed[path]) delete state.collapsed[path]; else state.collapsed[path]=1; renderTreePicker(ctx,pid,tid,sid,searchId); return; }
       var action=e.target&&e.target.closest&&e.target.closest('[data-folder-tree-action]');
       if (!action) return;
-      var kind=action.getAttribute('data-folder-tree-action'), flat=getFolderTree(ctx), state=pickerState(pid,flat), current=linesFrom(ctx,$(tid)&&$(tid).value), hierarchy=buildFolderHierarchy(flat);
+      var kind=action.getAttribute('data-folder-tree-action'), flat=getFolderTree(ctx), state=pickerState(pid,flat), current=linesFrom(ctx,$(tid)&&$(tid).value), hierarchy=hierarchyForState(flat,state);
       if (kind==='expand') state.collapsed=Object.create(null);
       else if (kind==='collapse') { state.collapsed=Object.create(null); flat.forEach(function(n){ if(Number(n.childCount||0)>0) state.collapsed[normalizePath(n.path)]=1; }); }
       else if (kind==='clear') writeRules(ctx,tid,[]);
       else if (kind==='select-roots') writeRules(ctx,tid,current.concat(hierarchy.roots.map(function(n){return n.path;})));
-      else if (kind==='select-matches') writeRules(ctx,tid,current.concat(matchingPathSet(flat,search&&search.value).matches));
+      else if (kind==='select-matches') writeRules(ctx,tid,current.concat(matchingPathSetCached(flat,state,search&&search.value).matches));
       if (kind==='expand'||kind==='collapse') renderTreePicker(ctx,pid,tid,sid,searchId); else syncChecks(ctx,pid,tid,sid);
     };
     picker.onchange = function(e){
@@ -233,7 +266,11 @@
     };
     var textarea = $(tid);
     if (textarea) textarea.oninput = function(){ syncChecks(ctx, pid, tid, sid); };
-    if (search) search.oninput = function(){ renderTreePicker(ctx,pid,tid,sid,searchId); };
+    if (search) search.oninput = function(){
+      var state=pickerState(pid,getFolderTree(ctx));
+      if (state.searchTimer) window.clearTimeout(state.searchTimer);
+      state.searchTimer=window.setTimeout(function(){ state.searchTimer=0; renderTreePicker(ctx,pid,tid,sid,searchId); },SEARCH_DEBOUNCE_MS);
+    };
   }
   function renderPickers(ctx){ enhanceAccessModeControls(ctx); attachPicker(ctx, 'create-folder-picker', 'create-folders', 'create-selection', 'create-folder-search'); attachPicker(ctx, 'create-move-folder-picker', 'create-move-folders', 'create-move-selection', 'create-move-folder-search'); attachPicker(ctx, 'create-delete-folder-picker', 'create-delete-folders', 'create-delete-selection', 'create-delete-folder-search'); attachPicker(ctx, 'edit-folder-picker', 'edit-folders', 'edit-selection', 'edit-folder-search'); attachPicker(ctx, 'edit-move-folder-picker', 'edit-move-folders', 'edit-move-selection', 'edit-move-folder-search'); attachPicker(ctx, 'edit-delete-folder-picker', 'edit-delete-folders', 'edit-delete-selection', 'edit-delete-folder-search'); attachPicker(ctx, 'signup-code-move-folder-picker', 'signup-code-move-folders', 'signup-code-move-selection', 'signup-code-move-folder-search'); attachPicker(ctx, 'signup-code-delete-folder-picker', 'signup-code-delete-folders', 'signup-code-delete-selection', 'signup-code-delete-folder-search'); }
   function fmtNovel(n){ return '- ' + (n.title || n.id) + ' [' + (n.categoryPath || 'root') + ']' + (n.isMultiFile ? ' · ' + n.episodeCount + ' episodes' : ''); }
@@ -242,5 +279,5 @@
   function previewUser(ctx, id){ if (!id) { ctx.log('미리보기할 사용자를 선택하세요.'); return Promise.resolve(); } return ctx.jf('/api/admin/users/' + encodeURIComponent(id) + '/library-preview').then(function(d){ var sample = (d.sample || []).map(function(n){ return '- ' + n.title + ' [' + (n.categoryPath || 'root') + ']' + (n.isMultiFile ? ' · ' + n.episodeCount + ' episodes' : ''); }).join('\n'); ctx.log('사용자 ' + ((d.user && d.user.username) || id) + ' 목록 미리보기\n접근 가능: ' + d.accessibleNovelCount + ' / ' + d.totalNovelCount + '\naccessVersion: ' + ((d.user && d.user.accessVersion) || 1) + '\n\n' + (sample || '접근 가능한 작품이 없습니다.')); return d; }); }
   function compareSelectedAccess(ctx){ var selected = ctx.getSelectedUser ? ctx.getSelectedUser() : null; if (!selected) { ctx.log('사용자를 먼저 선택하세요.'); return Promise.resolve(); } var $ = ctx.$; var id = $('edit-user-id').value; return ctx.jf('/api/admin/users/' + encodeURIComponent(id) + '/library-preview/compare', { method:'POST', body:JSON.stringify({ libraryAccess:accessPayload(ctx) }) }).then(function(d){ var added = (d.diff && d.diff.addedSample || []).map(fmtNovel).join('\n'); var revoked = (d.diff && d.diff.revokedSample || []).map(fmtNovel).join('\n'); var warnings = (d.warnings || []).join('\n'); ctx.log('권한 변경 영향 미리보기\npass: ' + (d.pass || '') + '\n전체 작품: ' + d.totalNovelCount + '\n현재 접근 가능: ' + d.current.accessibleNovelCount + '\n변경 후 접근 가능: ' + d.proposed.accessibleNovelCount + '\n추가: ' + d.diff.addedCount + ' · 회수: ' + d.diff.revokedCount + ' · 유지: ' + d.diff.retainedCount + '\n\n[추가될 작품]\n' + (added || '없음') + '\n\n[회수될 작품]\n' + (revoked || '없음') + (warnings ? '\n\n[주의]\n' + warnings : '')); return d; }); }
   function bindPermissionActions(ctx){ var $ = ctx.$; enhanceAccessModeControls(ctx); if ($('preview-user-btn')) $('preview-user-btn').onclick = function(){ previewUser(ctx, $('edit-user-id').value).catch(ctx.log); }; if ($('compare-access-btn')) $('compare-access-btn').onclick = function(){ compareSelectedAccess(ctx).catch(ctx.log); }; }
-  global.AdminPermissions = { PASS:PASS, accessLabel:accessLabel, mutationAccessLabel:mutationAccessLabel, renderSelection:renderSelection, visibleFolders:visibleFolders, buildFolderHierarchy:buildFolderHierarchy, compactSelectionRules:compactSelectionRules, selectPathRule:selectPathRule, selectionState:selectionState, matchingPathSet:matchingPathSet, syncChecks:syncChecks, attachPicker:attachPicker, renderPickers:renderPickers, accessPayload:accessPayload, mutationAccessPayload:mutationAccessPayload, previewUser:previewUser, compareSelectedAccess:compareSelectedAccess, bindPermissionActions:bindPermissionActions, enhanceAccessModeControls:enhanceAccessModeControls, syncAccessModeControl:syncAccessModeControl };
+  global.AdminPermissions = { PASS:PASS, PERFORMANCE_PASS:PERFORMANCE_PASS, SEARCH_DEBOUNCE_MS:SEARCH_DEBOUNCE_MS, accessLabel:accessLabel, mutationAccessLabel:mutationAccessLabel, renderSelection:renderSelection, visibleFolders:visibleFolders, buildFolderHierarchy:buildFolderHierarchy, createSelectionMatcher:createSelectionMatcher, compactSelectionRules:compactSelectionRules, selectPathRule:selectPathRule, selectionState:selectionState, matchingPathSet:matchingPathSet, syncChecks:syncChecks, attachPicker:attachPicker, renderPickers:renderPickers, accessPayload:accessPayload, mutationAccessPayload:mutationAccessPayload, previewUser:previewUser, compareSelectedAccess:compareSelectedAccess, bindPermissionActions:bindPermissionActions, enhanceAccessModeControls:enhanceAccessModeControls, syncAccessModeControl:syncAccessModeControl };
 })(window);

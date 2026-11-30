@@ -1,7 +1,10 @@
+import {localizedFileInput,syncLocalizedFileInput} from '../core/localized-file-input.mjs';
+import { coverThumbnailUrl } from '../core/cover-assets.mjs';
 import { metadataComparison, metadataFieldChanged } from './metadata-comparison.mjs';
 import { createEl, installImageFallback } from '../core/utils.mjs';
 import { activateModalFocus } from './ui/modal-focus-manager.mjs';
 import { showConfirmDialog } from './ui/dialog-prompts.mjs';
+import { pollForegroundStatus } from '../core/foreground-poll.mjs';
 
 export const LIBRARY_METADATA_RUNTIME_PASS = 'v578-library-metadata-runtime-bulk-pass';
 export const LIBRARY_METADATA_LOCALE_PASS = 'v643-library-metadata-locale-pass';
@@ -32,8 +35,6 @@ function captureManualDraft(root = document, fallbackFile = null) {
   return { fields, clears, file, fileKey:manualFileKey(file), open:!!form.open };
 }
 
-// Historical v734 smoke token retained; v744 uses field-aware captureManualDraft semantics.
-const manualDraftSnapshot = captureManualDraft;
 
 function manualDraftChanged(draft, baseline) {
   if (!draft || !baseline) return false;
@@ -60,7 +61,7 @@ function restoreManualDraft(root, draft, baseline, controller) {
   controller.manualDraftFile = fileChanged ? draft.file || null : null;
   const fileInput = form.querySelector('[data-metadata-manual-cover-file]');
   if (fileChanged && draft.file && fileInput && typeof DataTransfer === 'function') {
-    try { const transfer = new DataTransfer(); transfer.items.add(draft.file); fileInput.files = transfer.files; } catch {}
+    try { const transfer = new DataTransfer(); transfer.items.add(draft.file); fileInput.files = transfer.files; syncLocalizedFileInput(fileInput); } catch {}
   }
   if (fileChanged && draft.file && fileInput && !fileInput.files?.length) {
     const note = createEl('small', { class:'metadata-manual-preserved-file', text:`선택 유지: ${draft.file.name || '표지 이미지'}` });
@@ -139,6 +140,7 @@ function ensureModal() {
 }
 
 function metadataCoverPreview(url, title, alt) {
+  url = coverThumbnailUrl(url);
   if (!url) return null;
   const fallback = () => createEl('div', {
     class:'metadata-cover-preview metadata-work-cover-fallback',
@@ -173,9 +175,9 @@ function appliedCard(applied, canEdit) {
     createEl('div', { class:'metadata-applied-card' }, [
       metadataCoverPreview(data.coverUrl, data.title, '적용된 작품 표지'),
       createEl('div', { class:'metadata-copy' }, [
-        createEl('strong', { text:data.title || '제목 없음' }),
+        createEl('strong', { 'data-user-content':data.title?'':null,text:data.title || '제목 없음' }),
         data.author ? createEl('span', { text:`작가 · ${data.author}` }) : null,
-        data.synopsis ? createEl('p', { text:data.synopsis }) : null,
+        data.synopsis ? createEl('p', { 'data-user-content':'',text:data.synopsis }) : null,
         [...(data.genres || []), ...(data.tags || [])].length ? createEl('div', { class:'metadata-tag-list' }, [...(data.genres || []), ...(data.tags || [])].slice(0,20).map(tag => createEl('span', { text:`#${tag}` }))) : null,
         createEl('small', { text:`${appliedProviderSummary(applied)} · ${applied.updatedAt || applied.createdAt || ''}` })
       ])
@@ -193,6 +195,7 @@ function metadataCandidateGroups(payload) {
     representativeId:candidate.id,
     matchScore:candidate.matchScore,
     data:candidate.data || {},
+    coverError:candidate.coverError || '', coverRetryCandidateId:candidate.canRetryCover ? candidate.id : '',
     providers:[{
       candidateId:candidate.id,
       providerId:candidate.providerId || '',
@@ -227,18 +230,19 @@ function candidateCard(group, canEdit, applied = {}) {
     createEl('span', { text:FIELD_LABELS[field] }),
     fieldValue(data, field) && field !== 'synopsis' && field !== 'cover' ? createEl('small', { text:fieldValue(data, field).slice(0,180) }) : null
   ]));
-  return createEl('article', { class:`metadata-candidate${count > 1 ? ' metadata-candidate-grouped' : ''}`, dataset:{ metadataCandidateId:representativeId, metadataCandidateGroupId:groupId, metadataCandidateGroupCount:String(count) } }, [
+  return createEl('article', { class:`metadata-candidate${count > 1 ? ' metadata-candidate-grouped' : ''}`, dataset:{ metadataCandidateId:representativeId, metadataCandidateGroupId:groupId, metadataCandidateGroupCount:String(count), coverRetryCandidateId:group.coverRetryCandidateId || '' } }, [
     createEl('div', { class:'metadata-candidate-main' }, [
       metadataCoverPreview(data.coverUrl, data.title, '후보 작품 표지'),
       createEl('div', { class:'metadata-copy' }, [
         createEl('div', { class:'metadata-candidate-title-row' }, [
-          createEl('strong', { text:data.title || '제목 없음' }),
+          createEl('strong', { 'data-user-content':data.title?'':null,text:data.title || '제목 없음' }),
           createEl('span', { class:'metadata-score', text:`일치 ${Math.round((Number(group.matchScore) || 0) * 100)}%${count > 1 ? ` · 동일 후보 ${count}개` : ''}` })
         ]),
-        data.author ? createEl('span', { text:data.author }) : null,
+        data.author ? createEl('span', { 'data-user-content':'',text:data.author }) : null,
         candidateProviderLinks(group),
+        group.coverError ? createEl('p',{class:'metadata-help',role:'status',text:group.coverError}) : null,
         Number(group.coverVariantCount) > 1 ? createEl('small', { class:'metadata-candidate-cover-variants', text:`표지 ${Number(group.coverVariantCount)}종 · 대표 공급자 표지를 적용합니다.` }) : null,
-        data.synopsis ? createEl('p', { text:data.synopsis }) : null,
+        data.synopsis ? createEl('p', { 'data-user-content':'',text:data.synopsis }) : null,
         [...(data.genres || []), ...(data.tags || [])].length ? createEl('div', { class:'metadata-tag-list' }, [...(data.genres || []), ...(data.tags || [])].slice(0,20).map(tag => createEl('span', { text:`#${tag}` }))) : null
       ])
     ]),
@@ -246,6 +250,7 @@ function candidateCard(group, canEdit, applied = {}) {
     canEdit ? createEl('div', { class:'metadata-candidate-fields' }, fieldNodes) : null,
     canEdit ? createEl('div', { class:'metadata-inline-actions metadata-candidate-actions' }, [
       button(count > 1 ? '묶음 선택 항목 적용' : '선택 항목 적용', 'apply-candidate', { primary:true, disabled:fields.length < 1 }),
+      group.coverRetryCandidateId ? button('표지 다시 받기','retry-cover') : null,
       button(count > 1 ? '묶음 전체 삭제' : '후보 삭제', 'delete-candidate', { danger:true })
     ]) : null
   ]);
@@ -274,7 +279,7 @@ function manualEditor(payload) {
       createEl('p', { class:'metadata-help', text:'입력한 항목과 선택한 표지만 덮어쓰며 비워 둔 항목은 기존 값을 유지합니다.' }),
       createEl('label', { class:'metadata-manual-cover-upload' }, [
         createEl('span', { class:'metadata-manual-field-head' }, [createEl('span', { text:'표지 이미지 업로드' }),createEl('span', { class:'metadata-manual-clear-label' }, [createEl('input', { type:'checkbox', dataset:{ metadataManualClearField:'cover' }, 'aria-label':'기존 표지 비우기' }),createEl('span', { text:'기존 표지 비우기' })])]),
-        createEl('input', { type:'file', accept:'image/*,.jpg,.jpeg,.jfif,.png,.webp,.gif,.avif,.bmp,.file', dataset:{ metadataManualCoverFile:'1' } }),
+        localizedFileInput(createEl('input', { type:'file', accept:'image/*,.jpg,.jpeg,.jfif,.png,.webp,.gif,.avif,.bmp,.file', dataset:{ metadataManualCoverFile:'1' } })),
         createEl('small', { text:`JPEG, PNG, WebP, GIF, AVIF, BMP, .file · 최대 ${formatByteLimit(coverMaxBytes)}` })
       ]),
       createEl('div', { class:'metadata-manual-grid' }, [
@@ -444,7 +449,6 @@ function render(controller) {
       ? createEl('p', { class:'metadata-help', text:'자동 검색 또는 지원되는 공식 작품 URL을 사용합니다. 강한 일치 후보는 동일 작품으로 확인된 다른 공급자의 표지·소개·장르·태그 등을 자동 합성해 적용하고, 애매한 결과만 후보로 남깁니다.' })
       : createEl('div', { class:'metadata-empty metadata-locale-restriction', role:'note' }, [
         createEl('strong', { text:'한국어 사이트 언어에서만 제공됩니다.' }),
-        createEl('span', { text:'현재 6개 메타데이터 공급자는 한국어 웹소설 서비스 전용이므로 다른 사이트 언어에서는 표시하거나 실행하지 않습니다.' })
       ]),
     metadataAvailableForLocale
       ? (canEdit ? createEl('div', { class:'metadata-collect-controls' }, [
@@ -479,12 +483,14 @@ function render(controller) {
 
 async function load(controller, quiet = false) {
   if (controller.closed) return;
+  controller.loadAbort?.abort();
+  const abort = new AbortController(); controller.loadAbort = abort;
   const serial = ++controller.loadSerial;
   if (!quiet) controller.setStatus('메타데이터를 불러오는 중…');
   try {
     const [payload, jobsPayload] = await Promise.all([
-      controller.app.api.novelMetadata(controller.novel.id),
-      controller.app.api.metadataJobs(50).catch(() => ({ jobs:[] }))
+      controller.app.api.novelMetadata(controller.novel.id, { signal:abort.signal }),
+      controller.app.api.metadataJobs(50, { signal:abort.signal }).catch(() => ({ jobs:[] }))
     ]);
     if (controller.closed || serial !== controller.loadSerial) return;
     controller.payload = payload;
@@ -492,7 +498,10 @@ async function load(controller, quiet = false) {
     render(controller);
     if (!quiet) controller.setStatus('메타데이터를 불러왔습니다.');
   } catch (error) {
-    if (!controller.closed && serial === controller.loadSerial) controller.setStatus(`불러오기 실패: ${error?.message || error}`, true);
+    if (!controller.closed && serial === controller.loadSerial && !abort.signal.aborted) controller.setStatus(`불러오기 실패: ${error?.message || error}`, true);
+  } finally {
+    abort.abort();
+    if (controller.loadAbort === abort) controller.loadAbort = null;
   }
 }
 
@@ -500,49 +509,37 @@ function selectedProviderIds(root) {
   return Array.from(root.querySelectorAll('[data-metadata-collect-provider]:checked')).map(node => node.value).filter(Boolean);
 }
 
-function waitForMetadataPollVisible(controller) {
-  if (controller.closed) return Promise.resolve(false);
-  if (!document.hidden) return Promise.resolve(true);
-  return new Promise(resolve => {
-    let settled = false;
-    const finish = value => {
-      if (settled) return;
-      settled = true;
-      document.removeEventListener('visibilitychange', onVisibility);
-      if (controller.pollVisibilityCancel === cancel) controller.pollVisibilityCancel = null;
-      resolve(value);
-    };
-    const onVisibility = () => { if (!document.hidden) finish(!controller.closed); };
-    const cancel = () => finish(false);
-    controller.pollVisibilityCancel?.();
-    controller.pollVisibilityCancel = cancel;
-    document.addEventListener('visibilitychange', onVisibility);
-  });
-}
-
 async function pollJob(controller, jobId) {
-  controller.pollToken += 1;
-  controller.pollVisibilityCancel?.();
-  controller.pollVisibilityCancel = null;
-  const token = controller.pollToken;
-  for (let count = 0; count < 240 && !controller.closed && controller.pollToken === token; count += 1) {
-    if (!await waitForMetadataPollVisible(controller)) return null;
-    if (controller.closed || controller.pollToken !== token) return null;
-    const payload = await controller.app.api.metadataJob(jobId);
+  if (controller.closed) return null;
+  controller.pollAbort?.abort();
+  const abort = new AbortController(); controller.pollAbort = abort;
+  const token = ++controller.pollToken;
+  const valid = () => !controller.closed && controller.pollToken === token && !abort.signal.aborted;
+  const message = job => `${job.message || job.status} · ${Math.round((Number(job.progress) || 0) * 100)}%${job.lastError ? ` · ${job.lastError}` : ''}`;
+  try {
+    const payload = await pollForegroundStatus({
+      signal:abort.signal, initialDelayMs:0, maxPolls:240,
+      readStatus: async options => {
+        const payload = await controller.app.api.metadataJob(jobId, options);
+        return { ...payload, pending:!!payload?.job && !TERMINAL_JOB.has(payload.job.status) };
+      },
+      onStatus: payload => { if (valid() && payload.job) controller.setStatus(message(payload.job), payload.job.status === 'failed'); }
+    });
     const job = payload?.job;
-    if (!job) break;
-    const jobMessage = `${job.message || job.status} · ${Math.round((Number(job.progress) || 0) * 100)}%${job.lastError ? ` · ${job.lastError}` : ''}`;
-    controller.setStatus(jobMessage, job.status === 'failed');
-    if (TERMINAL_JOB.has(job.status)) {
-      controller.activeCollectionJobId = '';
-      await load(controller, true);
-      if (job.status === 'completed') await refreshLibraryPresentation(controller, controller.payload);
-      controller.setStatus(jobMessage, job.status === 'failed');
-      return job;
-    }
-    await new Promise(resolve => { controller.pollTimer = window.setTimeout(resolve, 1000); });
+    if (!valid() || !job || !TERMINAL_JOB.has(job.status)) return null;
+    controller.activeCollectionJobId = '';
+    await load(controller, true);
+    if (!valid()) return null;
+    if (job.status === 'completed') await refreshLibraryPresentation(controller, controller.payload);
+    if (valid()) controller.setStatus(message(job), job.status === 'failed');
+    return job;
+  } catch (error) {
+    if (!valid()) return null;
+    throw error;
+  } finally {
+    abort.abort();
+    if (controller.pollAbort === abort) controller.pollAbort = null;
   }
-  return null;
 }
 
 async function refreshLibraryPresentation(controller, response) {
@@ -552,9 +549,23 @@ async function refreshLibraryPresentation(controller, response) {
 }
 
 async function handleAction(controller, action, target) {
+  if (controller.closed) return;
   const app = controller.app;
   if (action === 'close') return controller.close();
   if (action === 'refresh') return load(controller);
+  if (action === 'retry-cover') {
+    const id = target.closest('[data-metadata-candidate-id]')?.dataset.coverRetryCandidateId;
+    if (!id || controller.activeCollectionJobId) return;
+    target.disabled=true;
+    try {
+      const response=await app.api.post(`/api/novels/${encodeURIComponent(controller.novel.id)}/metadata/candidates/${encodeURIComponent(id)}/cover/retry`,{});
+      controller.activeCollectionJobId=String(response?.job?.id || '');
+      if (!controller.activeCollectionJobId) throw new Error('표지 작업 ID가 없습니다.');
+      render(controller); await pollJob(controller,controller.activeCollectionJobId);
+    } catch(error) {controller.activeCollectionJobId=''; render(controller); controller.setStatus(`표지 재시도 실패: ${error.message || error}`,true);}
+    finally {target.disabled=false;}
+    return;
+  }
   if (action === 'collect-search' || action === 'collect-url') {
     if (controller.payload?.metadataAvailableForLocale === false) return controller.setStatus('한국어 사이트 언어에서만 메타데이터 공급자를 사용할 수 있습니다.', true);
     const root = document.getElementById('library-metadata-body');
@@ -705,9 +716,9 @@ export async function openLibraryMetadataModal(app, novel, options = {}) {
   const body = document.getElementById('library-metadata-body');
   const statusNode = document.getElementById('library-metadata-status');
   const controller = {
-    app, novel, options, payload:null, jobs:[], closed:false, pollToken:0, pollTimer:0, pollVisibilityCancel:null, loadSerial:0, deactivateFocus:() => {}, manualBaseline:null, manualDraftFile:null, resetManualDraftOnRender:false, discardConfirmPending:false, activeCollectionJobId:'',
+    app, novel, options, payload:null, jobs:[], closed:false, pollToken:0, pollAbort:null, loadAbort:null, loadSerial:0, deactivateFocus:() => {}, manualBaseline:null, manualDraftFile:null, resetManualDraftOnRender:false, discardConfirmPending:false, activeCollectionJobId:'',
     setStatus(message, error = false) {
-      if (!statusNode) return;
+      if (controller.closed || !statusNode) return;
       statusNode.textContent = message || '';
       statusNode.classList.toggle('error', !!error);
       statusNode.hidden = !message;
@@ -728,14 +739,14 @@ export async function openLibraryMetadataModal(app, novel, options = {}) {
       }
       controller.closed = true;
       controller.pollToken += 1;
-      window.clearTimeout(controller.pollTimer);
-      controller.pollVisibilityCancel?.();
-      controller.pollVisibilityCancel = null;
+      controller.pollAbort?.abort(); controller.loadAbort?.abort();
+      controller.payload = null; controller.jobs = []; controller.manualBaseline = null; controller.manualDraftFile = null;
       controller.deactivateFocus();
       overlay.hidden = true;
       overlay.classList.remove('open');
       overlay.removeEventListener('click', onClick);
       overlay.removeEventListener('change', onManualChange);
+      body?.replaceChildren();
       window.removeEventListener('beforeunload', onBeforeUnload);
       activeController = null;
       requestAnimationFrame(() => {

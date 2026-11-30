@@ -4,7 +4,6 @@
   const SEARCH_RESULT_FIELD_VALIDATION_PASS = 'v151-search-result-field-validation-pass';
   const SEARCH_WORKER_CLIENT_PASS = 'v399-search-worker-client-pass';
   const SEARCH_WORKER_BATCH_SIZE_TUNE_PASS = 'v509-search-worker-adaptive-batch-pass';
-  const MAX_MATCHES_PER_CHUNK = 80;
 
   function escapeRegExp(value) {
     return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -38,9 +37,8 @@
       const chunk = normalizeChunkPayload(item);
       const text = chunk.content;
       let match;
-      let count = 0;
       re.lastIndex = 0;
-      while ((match = re.exec(text)) && count < MAX_MATCHES_PER_CHUNK && out.length < maxResults) {
+      while (out.length < maxResults && (match = re.exec(text))) {
         const idx = Math.max(0, Number(match.index) || 0);
         const start = Math.max(0, idx - 70);
         const end = Math.min(text.length, idx + q.length + 90);
@@ -62,7 +60,6 @@
           resultFieldValidationPass: SEARCH_RESULT_FIELD_VALIDATION_PASS,
           searchWorkerClientPass: SEARCH_WORKER_CLIENT_PASS
         });
-        count += 1;
         if (match.index === re.lastIndex) re.lastIndex += 1;
       }
     }

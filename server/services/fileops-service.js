@@ -2,6 +2,13 @@ const fs = require('fs');
 const path = require('path');
 const { fsyncDirectoryAsync } = require('../repositories/json-file-store');
 const { createLibraryTrashStore, LIBRARY_TRASH_DIRNAME, LIBRARY_TRASH_PASS, LIBRARY_TRASH_USAGE_PASS, createTrashError } = require('./library-trash-store');
+const { isIllustratedBundle, isComicArchive } = require('./illustrated-bundle-service');
+const { isConvertedBookPath } = require('./epub-content-service');
+const {match:matchPreset}=require('./illustrated-presets');
+const bookSuffix = name => isIllustratedBundle(name) ? matchPreset(name).suffix : isConvertedBookPath(name) || isComicArchive(name) ? path.extname(name) : '.txt';
+const {within}=require('./library-trash-path');
+const {transferTrashPayload}=require('./trash-payload-transfer');
+const { readLibraryForRequest } = require('./library-request-access');
 
 const FILEOPS_ASYNC_IO_PASS = 'v592-fileops-async-io-pass';
 const FILEOPS_MUTATION_SERIALIZATION_PASS = 'v627-fileops-stable-path-lock-pass';
@@ -9,10 +16,12 @@ const FILEOPS_COMMIT_BOUNDARY_PASS = 'v625-fileops-commit-boundary-pass';
 const FILEOPS_QUEUE_CONTROL_PASS = 'v661-fileops-queue-control-pass';
 const FILEOPS_DURABLE_JOURNAL_PASS = 'v661-fileops-durable-journal-pass';
 const FILEOPS_DIRECTORY_DURABILITY_PASS = 'v674-fileops-directory-durability-pass';
+const LIBRARY_TRASH_PERMANENT_DELETE_PASS = 'v789-library-trash-permanent-delete-pass';
 
 function createFileopsService({
   libraryService,
   logger = console,
+  trashPath,
   onMutation = null,
   mutationQueueMax = 64,
   mutationWaitTimeoutMs = 30000,
@@ -22,14 +31,13 @@ function createFileopsService({
   if (!libraryService) throw new Error('libraryService is required');
 
   const {
-    getLibraryCached,
-    getLibraryCachedAsync,
-    getLibraryCachedForRequestAsync,
     getNovelByIdCached,
+    getNovelByIdCachedAsync,
     invalidateLibraryCache,
     beginLibraryMutation,
     commitLibraryMutation,
     abortLibraryMutation,
+    flushDeferredMutationInvalidation,
     sanitizeNodeName,
     normalizeTxtBaseName,
     safeJoinUnderLibrary,
@@ -73,7 +81,7 @@ function createFileopsService({
       if (!value) continue;
       const resolved = path.resolve(String(value));
       const relative = path.relative(root, resolved);
-      if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error('Invalid path');
+      if ((relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) && !within(trashStore.trashRoot,resolved)) throw new Error('Invalid path');
       unique.add(resolved);
     }
     return [...unique].sort((a, b) => a.length - b.length || a.localeCompare(b));
@@ -195,6 +203,7 @@ function createFileopsService({
           continue;
         }
         if (signal?.aborted) throw createFileopsError('file mutation request was cancelled', 'FILEOPS_REQUEST_ABORTED', 499);
+        require('./file-operation-authority').assertFileOperationAuthority();
         return await operation();
       }
       const error = new Error('Mutation path changed repeatedly while waiting for a lock');
@@ -263,6 +272,7 @@ function createFileopsService({
     try {
       await operation();
     } catch (error) {
+      if(error?.operationApplied)throw Object.assign(error,{recoveryRequired:true,mutationId:String(token?.id||'')});
       if (typeof abortLibraryMutation === 'function') {
         let aborted = false;
         try { aborted = await Promise.resolve(abortLibraryMutation(token)); } catch {}
@@ -282,14 +292,15 @@ function createFileopsService({
   }
 
   async function readLibrary() {
-    return typeof getLibraryCachedForRequestAsync === 'function'
-      ? getLibraryCachedForRequestAsync()
-      : typeof getLibraryCachedAsync === 'function'
-        ? getLibraryCachedAsync()
-        : getLibraryCached();
+    return readLibraryForRequest(libraryService);
   }
 
   async function findNovel(novelId) {
+    if (typeof getNovelByIdCachedAsync === 'function') {
+      const novel = await getNovelByIdCachedAsync(novelId);
+      if (!novel) throw new Error('Novel not found');
+      return novel;
+    }
     const library = await readLibrary();
     const novel = typeof getNovelByIdCached === 'function'
       ? getNovelByIdCached(novelId, library)
@@ -310,7 +321,7 @@ function createFileopsService({
     return path.resolve(libraryService.libraryPath || libraryService.LIBRARY_PATH || safeJoinUnderLibrary(''));
   }
 
-  const trashStore = createLibraryTrashStore({ libraryRoot:getLibraryRootPath(), logger });
+  const trashStore = createLibraryTrashStore({ libraryRoot:getLibraryRootPath(), trashPath, logger });
 
   function libraryRelativePath(targetPath) {
     return path.relative(getLibraryRootPath(), path.resolve(targetPath)).replace(/\\/g, '/');
@@ -333,6 +344,14 @@ function createFileopsService({
     throw new Error('Invalid mutation permission target');
   }
 
+  async function getRenamePermissionPaths(input = {}) {
+    if(input.type==='folder'){const source=categoryPathToRelDir(input.categoryPath);return {source,target:path.posix.join(path.posix.dirname(source),sanitizeNodeName(input.newName))};}
+    const novel=await findNovel(input.novelId);
+    const info=input.type==='episode'?getEpisodeStorageInfo(novel,input.episodeId):getNovelStorageInfo(novel);
+    const source=permissionFolderPathForStorageInfo(info);
+    return {source,target:info.type==='folder'?path.posix.join(path.posix.dirname(source),normalizeTxtBaseName(input.title)):source};
+  }
+
   function assertAuthorizedPermissionPath(info, authorizedPermissionPath) {
     if (typeof authorizedPermissionPath !== 'string') return;
     const expected = String(authorizedPermissionPath || '').replace(/\\/g, '/').replace(/^\.\/?/, '').replace(/\/+$/g, '');
@@ -350,15 +369,15 @@ function createFileopsService({
 
   function isReservedTrashPath(targetPath) {
     const relative = libraryRelativePath(targetPath);
-    return relative === LIBRARY_TRASH_DIRNAME || relative.startsWith(`${LIBRARY_TRASH_DIRNAME}/`);
+    return relative === LIBRARY_TRASH_DIRNAME || relative.startsWith(`${LIBRARY_TRASH_DIRNAME}/`) || within(trashStore.trashRoot,targetPath);
   }
 
   function assertNotReservedTrashPath(targetPath) {
     if (isReservedTrashPath(targetPath)) throw createTrashError('reserved trash path cannot be used by ordinary file operations', 'LIBRARY_TRASH_PATH_RESERVED', 409);
   }
 
-  async function assertNoSymlinkSegments(targetPath, { allowMissingTail = false } = {}) {
-    const configuredRoot = getLibraryRootPath();
+  async function assertNoSymlinkSegments(targetPath, { allowMissingTail = false, boundaryRoot = getLibraryRootPath() } = {}) {
+    const configuredRoot = boundaryRoot;
     const target = path.resolve(targetPath);
     const relative = path.relative(configuredRoot, target);
     if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error('Invalid path');
@@ -407,11 +426,11 @@ function createFileopsService({
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Invalid path');
   }
 
-  async function assertStableParentDirectory(targetPath) {
-    const configuredRoot = getLibraryRootPath();
+  async function assertStableParentDirectory(targetPath,boundaryRoot = getLibraryRootPath()) {
+    const configuredRoot = boundaryRoot;
     const rootReal = await fs.promises.realpath(configuredRoot);
     const parentPath = path.dirname(path.resolve(targetPath));
-    await assertNoSymlinkSegments(parentPath);
+    await assertNoSymlinkSegments(parentPath,{boundaryRoot});
     const parentReal = await fs.promises.realpath(parentPath);
     const relative = path.relative(rootReal, parentReal);
     if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error('Invalid path');
@@ -431,17 +450,22 @@ function createFileopsService({
   }
 
   async function revalidateMutationCommit({ sources = [], destinations = [], allowTrashSources = false, allowTrashDestinations = false } = {}) {
+    require('./file-operation-authority').assertFileOperationAuthority();
     for (const source of sources) {
-      if (!allowTrashSources) assertNotReservedTrashPath(source);
-      await assertNoSymlinkSegments(source);
-      await assertStableParentDirectory(source);
+      if (!allowTrashSources) {assertNotReservedTrashPath(source);if(within(source,trashStore.trashRoot))throw createTrashError('a folder containing the configured trash cannot be changed','LIBRARY_TRASH_PATH_RESERVED',409);}
+      const boundaryRoot=allowTrashSources&&within(trashStore.trashRoot,source)?trashStore.trashRoot:getLibraryRootPath();
+      if(boundaryRoot===trashStore.trashRoot)await trashStore.validateManagedRoot();
+      await assertNoSymlinkSegments(source,{boundaryRoot});
+      await assertStableParentDirectory(source,boundaryRoot);
       const stat = await fs.promises.lstat(source);
       if (stat.isSymbolicLink()) throw new Error('Invalid path');
     }
     for (const destination of destinations) {
       if (!allowTrashDestinations) assertNotReservedTrashPath(destination);
-      await assertNoSymlinkSegments(path.dirname(destination));
-      await assertStableParentDirectory(destination);
+      const boundaryRoot=allowTrashDestinations&&within(trashStore.trashRoot,destination)?trashStore.trashRoot:getLibraryRootPath();
+      if(boundaryRoot===trashStore.trashRoot)await trashStore.validateManagedRoot();
+      await assertNoSymlinkSegments(path.dirname(destination),{boundaryRoot});
+      await assertStableParentDirectory(destination,boundaryRoot);
       const stat = await lstatOrNull(destination);
       if (stat && stat.isSymbolicLink()) throw new Error('Invalid path');
     }
@@ -499,6 +523,69 @@ function createFileopsService({
     }
   }
 
+  async function snapshotMetadataMoveFile(relativePath, novelId) {
+    const absPath = safeJoinUnderLibrary(relativePath);
+    const stat = await ensureExists(absPath);
+    if (!stat.isFile() || !/\.(?:txt|epub)$/iu.test(absPath)) throw createFileopsError('Invalid source file','METADATA_MOVE_FILE_INVALID',400);
+    return { relativePath:libraryRelativePath(absPath), novelId, permissionPath:libraryRelativePath(path.dirname(absPath)), dev:stat.dev, ino:stat.ino, size:stat.size, mtimeMs:stat.mtimeMs, ctimeMs:stat.ctimeMs };
+  }
+
+  function moveMetadataEpisodeFile(input) {
+    const { source, targetCategoryPath = '', authorizedPermissionPath, signal } = input;
+    const src = safeJoinUnderLibrary(source.relativePath);
+    const parent = safeJoinUnderLibrary(targetCategoryPath ? categoryPathToRelDir(targetCategoryPath) : '');
+    const dest = path.join(parent,path.basename(src));
+    return runMutation(() => [src,parent,dest],async () => {
+      assertAuthorizedPermissionPath({ absPath:src,type:'file' },authorizedPermissionPath);
+      const fresh = await snapshotMetadataMoveFile(source.relativePath,source.novelId);
+      for (const key of ['dev','ino','size','mtimeMs','ctimeMs']) if (fresh[key] !== source[key]) throw createFileopsError('Source file changed; review it again','METADATA_MOVE_SOURCE_CHANGED',409);
+      if (src === dest) return { success:true,skipped:true };
+      await ensureDirExists(parent);
+      await ensureNotExists(dest);
+      await revalidateMutationCommit({ sources:[src],destinations:[dest] });
+      const final = await fs.promises.lstat(src);
+      for (const key of ['dev','ino','size','mtimeMs','ctimeMs']) if (final[key] !== source[key]) throw createFileopsError('Source file changed; review it again','METADATA_MOVE_SOURCE_CHANGED',409);
+      await performDurableFsMutation({ reason:'moveMetadataEpisodeFile',novelIds:[source.novelId],deferRefresh:true,affectedDirectories:[path.dirname(src),parent] },() => fs.promises.rename(src,dest));
+      clearAllFileCache();
+      notifyMutation('moveEpisode',{ novelId:source.novelId,movedTo:targetCategoryPath });
+      return { success:true,novelId:source.novelId,movedTo:targetCategoryPath };
+    },'moveMetadataEpisodeFile',{ signal });
+  }
+
+  async function listMoveFolders({ categoryPath = '', offset = 0, limit = 100, visible = () => true } = {}) {
+    const dir = safeJoinUnderLibrary(categoryPath ? categoryPathToRelDir(categoryPath) : '');
+    assertNotReservedTrashPath(dir);
+    if (!(await ensureExists(dir)).isDirectory()) throw new Error('Invalid folder');
+    const items = [];
+    let index = 0, more = false;
+    const handle = await fs.promises.opendir(dir);
+    for await (const entry of handle) {
+      if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+      const next = [categoryPath, entry.name].filter(Boolean).join(' > ');
+      if (!visible(next)) continue;
+      if (index++ < offset) continue;
+      if (items.length >= limit) { more = true; break; }
+      items.push({ name:entry.name, categoryPath:next });
+    }
+    return { items, nextOffset:more ? offset + items.length : null };
+  }
+
+  function createMoveFolder({ categoryPath = '', name, signal } = {}) {
+    const safeName = sanitizeNodeName(name);
+    if (typeof name !== 'string' || name.length > 120) throw createFileopsError('Invalid folder name', 'INVALID_FOLDER_NAME', 400);
+    if (!safeName || safeName !== name || safeName.startsWith('.') || /[>\\/]/u.test(name)) throw createFileopsError('Invalid folder name', 'INVALID_FOLDER_NAME', 400);
+    const parent = safeJoinUnderLibrary(categoryPath ? categoryPathToRelDir(categoryPath) : '');
+    const target = path.join(parent, safeName);
+    return runMutation(() => [parent, target], async () => {
+      if (!(await ensureExists(parent)).isDirectory()) throw new Error('Invalid folder');
+      await ensureNotExists(target);
+      await revalidateMutationCommit({ sources:[parent], destinations:[target] });
+      await performDurableFsMutation({ reason:'createFolder', categoryPaths:[categoryPath], affectedDirectories:[parent] }, () => fs.promises.mkdir(target, { recursive:false }));
+      notifyMutation('createFolder', { categoryPath, name:safeName });
+      return { categoryPath:[categoryPath, safeName].filter(Boolean).join(' > ') };
+    }, 'createFolder', { signal });
+  }
+
   function renameFolder(input) {
     return runMutation(async () => {
       const { categoryPath, newName } = input || {};
@@ -516,6 +603,7 @@ function createFileopsService({
       await ensureExists(oldAbsDir);
       await ensureNotExists(newAbsDir);
       await revalidateMutationCommit({ sources:[oldAbsDir], destinations:[newAbsDir] });
+      await input?.authorize?.();
       await performDurableFsMutation({
         reason:'renameFolder',
         categoryPaths:[categoryPath],
@@ -534,7 +622,7 @@ function createFileopsService({
       const info = getNovelStorageInfo(novel);
       const nextTitle = normalizeTxtBaseName(title);
       if (!nextTitle) throw new Error('Invalid title');
-      const dest = info.type === 'folder' ? path.join(path.dirname(info.absPath), nextTitle) : path.join(path.dirname(info.absPath), nextTitle + '.txt');
+      const dest = info.type === 'folder' ? path.join(path.dirname(info.absPath), nextTitle) : path.join(path.dirname(info.absPath), nextTitle + bookSuffix(info.name));
       return [info.absPath, dest];
     }, async () => {
       const { novelId, title } = input || {};
@@ -544,7 +632,7 @@ function createFileopsService({
       if (!nextTitle) throw new Error('Invalid title');
       const destAbsPath = info.type === 'folder'
         ? path.join(path.dirname(info.absPath), nextTitle)
-        : path.join(path.dirname(info.absPath), nextTitle + '.txt');
+        : path.join(path.dirname(info.absPath), nextTitle + bookSuffix(info.name));
       if (path.resolve(destAbsPath) === path.resolve(info.absPath)) {
         return { success: true, skipped: true, type: 'novel', novelId: novel.id, oldTitle: novel.title, newTitle: nextTitle, pass:FILEOPS_ASYNC_IO_PASS };
       }
@@ -552,6 +640,7 @@ function createFileopsService({
       await ensureNotExists(destAbsPath);
       clearNovelCachesByInfo(info);
       await revalidateMutationCommit({ sources:[info.absPath], destinations:[destAbsPath] });
+      await input?.authorize?.();
       await performDurableFsMutation({
         reason:'renameNovel',
         novelIds:[novel.id],
@@ -568,7 +657,7 @@ function createFileopsService({
       const novel = await findNovel(input && input.novelId);
       const info = getNovelStorageInfo(novel);
       assertAuthorizedPermissionPath(info, input && input.authorizedPermissionPath);
-      return [info.absPath];
+      return [info.absPath, ...(Array.isArray(input?.protectedPaths) ? input.protectedPaths : [])];
     }, async () => {
       const { novelId } = input || {};
       const novel = await findNovel(novelId);
@@ -592,10 +681,15 @@ function createFileopsService({
         await performDurableFsMutation({
           reason:'trashNovel',
           novelIds:[novel.id],
+          deferRefresh:input && input.deferCatalogRefresh === true,
           affectedDirectories:[parentDir, prepared.entryDir]
-        }, () => fs.promises.rename(info.absPath, prepared.payloadPath));
+        }, async () => {
+          if (typeof input?.validateBeforeTrash === 'function') await input.validateBeforeTrash(novel, info);
+          return transferTrashPayload(info.absPath,prepared.payloadPath,{signal:input?.signal,validate:()=>revalidateMutationCommit({sources:[info.absPath],destinations:[prepared.payloadPath],allowTrashDestinations:true})});
+        });
       } catch (error) {
-        await trashStore.cleanupPreparedIfPayloadMissing(prepared.id).catch(() => {});
+        if(error?.operationApplied)await trashStore.commitEntry(prepared.id).catch(()=>{});
+        else await trashStore.cleanupPreparedIfPayloadMissing(prepared.id).catch(() => {});
         throw error;
       }
       try {
@@ -636,6 +730,7 @@ function createFileopsService({
       await performDurableFsMutation({
         reason:'moveNovel',
         novelIds:[novel.id],
+        deferRefresh:input && input.deferCatalogRefresh === true,
         affectedDirectories:[path.dirname(info.absPath), path.dirname(destAbsPath)]
       }, () => fs.promises.rename(info.absPath, destAbsPath));
       clearAllFileCache();
@@ -734,6 +829,7 @@ function createFileopsService({
       await ensureExists(oldAbs);
       await ensureNotExists(newAbs);
       await revalidateMutationCommit({ sources:[oldAbs], destinations:[newAbs] });
+      await input?.authorize?.();
       await performDurableFsMutation({
         reason:'renameEpisode',
         novelIds:[novel.id],
@@ -780,9 +876,10 @@ function createFileopsService({
           reason:'trashEpisode',
           novelIds:[novel.id],
           affectedDirectories:[parentDir, prepared.entryDir]
-        }, () => fs.promises.rename(abs, prepared.payloadPath));
+        }, () => transferTrashPayload(abs,prepared.payloadPath,{signal:input?.signal,validate:()=>revalidateMutationCommit({sources:[abs],destinations:[prepared.payloadPath],allowTrashDestinations:true})}));
       } catch (error) {
-        await trashStore.cleanupPreparedIfPayloadMissing(prepared.id).catch(() => {});
+        if(error?.operationApplied)await trashStore.commitEntry(prepared.id).catch(()=>{});
+        else await trashStore.cleanupPreparedIfPayloadMissing(prepared.id).catch(() => {});
         throw error;
       }
       try {
@@ -824,9 +921,10 @@ function createFileopsService({
           reason:'trashFolder',
           categoryPaths:[categoryPath],
           affectedDirectories:[parentDir, prepared.entryDir]
-        }, () => fs.promises.rename(absDir, prepared.payloadPath));
+        }, () => transferTrashPayload(absDir,prepared.payloadPath,{signal:input?.signal,validate:()=>revalidateMutationCommit({sources:[absDir],destinations:[prepared.payloadPath],allowTrashDestinations:true})}));
       } catch (error) {
-        await trashStore.cleanupPreparedIfPayloadMissing(prepared.id).catch(() => {});
+        if(error?.operationApplied)await trashStore.commitEntry(prepared.id).catch(()=>{});
+        else await trashStore.cleanupPreparedIfPayloadMissing(prepared.id).catch(() => {});
         throw error;
       }
       try {
@@ -845,9 +943,25 @@ function createFileopsService({
     return { success:true, items:await trashStore.listEntries(), pass:LIBRARY_TRASH_PASS };
   }
 
-  async function getTrashUsage(trashIds = []) {
-    const usage = await trashStore.getUsage(trashIds);
+  async function getTrashRevision() {
+    return typeof trashStore.getRevision === 'function'
+      ? trashStore.getRevision()
+      : { revision:0, count:0, pass:LIBRARY_TRASH_PASS };
+  }
+
+  async function getTrashEntriesByIds(trashIds = []) {
+    return { success:true, items:await trashStore.getEntriesByIds(trashIds), pass:LIBRARY_TRASH_PASS };
+  }
+
+  async function getTrashUsage(trashIds = [], options = {}) {
+    const usage = await trashStore.getUsage(trashIds, options);
     return { success:true, ...usage, pass:LIBRARY_TRASH_USAGE_PASS };
+  }
+
+  function flushDeferredCatalogRefresh(reason = 'bulk-fileops') {
+    return typeof flushDeferredMutationInvalidation === 'function'
+      ? flushDeferredMutationInvalidation(reason)
+      : false;
   }
 
   function restoreTrashEntry(input) {
@@ -902,8 +1016,9 @@ function createFileopsService({
           reason:'restoreTrashEntry',
           novelIds:item.novelId ? [item.novelId] : [],
           categoryPaths:item.originalCategoryPath ? [item.originalCategoryPath] : [],
+          deferRefresh:input && input.deferCatalogRefresh === true,
           affectedDirectories:[item.entryDir, destinationParent]
-        }, () => fs.promises.rename(item.payloadPath, destination));
+        }, () => transferTrashPayload(item.payloadPath,destination,{signal:input?.signal,validate:()=>revalidateMutationCommit({sources:[item.payloadPath],destinations:[destination],allowTrashSources:true})}));
       } catch (error) {
         if (!error?.operationApplied) await cleanupCreatedRestoreParents(createdParents);
         throw error;
@@ -914,6 +1029,45 @@ function createFileopsService({
       notifyMutation('restoreTrashEntry', { trashId:item.id, originalRelativePath:item.originalRelativePath, novelId:item.novelId || null, episodeId:item.episodeId || null });
       return { success:true, restored:true, trashId:item.id, type:item.type, title:item.title, originalRelativePath:item.originalRelativePath, cleanupPending, pass:LIBRARY_TRASH_PASS };
     }, 'restoreTrashEntry', { signal:input && input.signal });
+  }
+
+  function permanentlyDeleteTrashEntry(input) {
+    const trashId = input && input.trashId;
+    return runMutation(async () => {
+      const item = await trashStore.readEntry(trashId);
+      return [item.entryDir, item.payloadPath];
+    }, async () => {
+      const item = await trashStore.readEntry(trashId);
+      if (!item.payloadExists) throw createTrashError('trash payload is missing', 'LIBRARY_TRASH_PAYLOAD_MISSING', 409);
+      await revalidateMutationCommit({ sources:[item.payloadPath], allowTrashSources:true });
+      const verified = await trashStore.readEntry(trashId);
+      if (!verified.payloadExists
+        || verified.payloadPath !== item.payloadPath
+        || verified.entryDir !== item.entryDir
+        || Number(verified.payloadDev) !== Number(item.payloadDev)
+        || Number(verified.payloadIno) !== Number(item.payloadIno)
+        || Number(verified.payloadSizeBytes) !== Number(item.payloadSizeBytes)
+        || Number(verified.payloadMtimeMs) !== Number(item.payloadMtimeMs)) {
+        throw createTrashError('trash payload changed during permanent deletion', 'LIBRARY_TRASH_SOURCE_CHANGED', 409);
+      }
+      await performDurableFsMutation({
+        reason:'permanentlyDeleteTrashEntry',
+        novelIds:item.novelId ? [item.novelId] : [],
+        categoryPaths:item.originalCategoryPath ? [item.originalCategoryPath] : [],
+        affectedDirectories:[trashStore.itemsDir]
+      }, () => trashStore.cleanupEntry(item.id));
+      clearAllFileCache();
+      notifyMutation('permanentlyDeleteTrashEntry', { trashId:item.id, originalRelativePath:item.originalRelativePath, novelId:item.novelId || null, episodeId:item.episodeId || null });
+      return {
+        success:true,
+        permanentlyDeleted:true,
+        trashId:item.id,
+        type:item.type,
+        title:item.title,
+        originalRelativePath:item.originalRelativePath,
+        pass:LIBRARY_TRASH_PERMANENT_DELETE_PASS
+      };
+    }, 'permanentlyDeleteTrashEntry', { signal:input && input.signal });
   }
 
   function getStatus() {
@@ -941,6 +1095,10 @@ function createFileopsService({
   }
 
   return {
+    snapshotMetadataMoveFile,
+    moveMetadataEpisodeFile,
+    listMoveFolders,
+    createMoveFolder,
     renameFolder,
     renameNovel,
     deleteNovel,
@@ -951,10 +1109,15 @@ function createFileopsService({
     deleteEpisode,
     deleteFolder,
     listTrashEntries,
+    getTrashRevision,
+    getTrashEntriesByIds,
     getTrashUsage,
+    flushDeferredCatalogRefresh,
     restoreTrashEntry,
+    permanentlyDeleteTrashEntry,
     closeTrashIndex:() => trashStore.flushIndex(),
     getMutationPermissionPath,
+    getRenamePermissionPaths,
     getStatus,
     sendFsError,
     asyncIoPass:FILEOPS_ASYNC_IO_PASS,
@@ -975,5 +1138,6 @@ module.exports = {
   FILEOPS_QUEUE_CONTROL_PASS,
   FILEOPS_DURABLE_JOURNAL_PASS,
   FILEOPS_DIRECTORY_DURABILITY_PASS,
+  LIBRARY_TRASH_PERMANENT_DELETE_PASS,
   createFileopsService
 };

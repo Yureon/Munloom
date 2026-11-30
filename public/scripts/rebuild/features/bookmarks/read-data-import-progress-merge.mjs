@@ -36,6 +36,13 @@ export function applyProgressImport(current, incoming, policy, overrides = {}) {
       if (incoming?.lastRead && (!out.lastRead || itemTimestamp(incoming.lastRead) >= itemTimestamp(out.lastRead))) out.lastRead = incoming.lastRead;
     } else if (incoming?.lastRead && typeof incoming.lastRead === 'object') out.lastRead = incoming.lastRead;
   }
+  if(incoming.workAnchors) {
+    if(!out.workAnchors)out.workAnchors={};
+    for(const [key,snap] of Object.entries(copySafeStateRecord(incoming.workAnchors))) {
+      if(policy==='current' && out.workAnchors[key])continue;
+      if(policy!=='newer' || !out.workAnchors[key] || itemTimestamp(snap)>=itemTimestamp(out.workAnchors[key]))out.workAnchors[key]=snap;
+    }
+  }
   return out;
 }
 
@@ -46,6 +53,10 @@ export function mergeProgressNewer(current = {}, incoming = {}) {
     const existing = currentMap.get(key);
     if (!existing || itemTimestamp(snap) >= itemTimestamp(existing)) setProgressSnapshot(out, key, snap);
   });
+  if(incoming.workAnchors) {
+    if(!out.workAnchors)out.workAnchors={};
+    for(const [key,snap] of Object.entries(copySafeStateRecord(incoming.workAnchors)))if(!out.workAnchors[key] || itemTimestamp(snap)>=itemTimestamp(out.workAnchors[key]))out.workAnchors[key]=snap;
+  }
   if (incoming.lastRead && (!out.lastRead || itemTimestamp(incoming.lastRead) >= itemTimestamp(out.lastRead))) out.lastRead = incoming.lastRead;
   if (incoming.positions && typeof incoming.positions === 'object') mergeSafeStateRecord(out.positions, incoming.positions);
   return out;
@@ -83,8 +94,10 @@ export function normalizeProgressMerge(current = {}, incoming = {}) {
     lastRead: current.lastRead || null,
     byNovel: copySafeStateRecord(current.byNovel || {}),
     positions: copySafeStateRecord(current.positions || {}),
-    readMeta: copySafeStateRecord(current.readMeta || {})
+    readMeta: copySafeStateRecord(current.readMeta || {}),
+    ...(current.workAnchors || incoming.workAnchors ? {workAnchors:copySafeStateRecord(current.workAnchors || {})} : {})
   };
+  if(incoming.workAnchors && typeof incoming.workAnchors==='object')mergeSafeStateRecord(out.workAnchors,incoming.workAnchors);
   if (incoming.byNovel && typeof incoming.byNovel === 'object') mergeSafeStateRecord(out.byNovel, incoming.byNovel);
   if (incoming.positions && typeof incoming.positions === 'object') mergeSafeStateRecord(out.positions, incoming.positions);
   if (incoming.readMeta && typeof incoming.readMeta === 'object') mergeSafeStateRecord(out.readMeta, incoming.readMeta);

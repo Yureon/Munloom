@@ -6,12 +6,15 @@ const { isHostAllowed, isPathAllowed } = require('./metadata-provider-registry')
 const { resolvePublicAddresses, isPublicAddress } = require('./network-address-policy');
 const { requestPinnedHttps } = require('./metadata-transport-service');
 const { loadJsonWithBackup, loadJsonWithBackupAsync } = require('../repositories/json-file-store');
+const { retryAfterSecondsFromHeaders } = require('./metadata-retry-policy');
 
 const METADATA_PLAYWRIGHT_PROFILE_PASS = 'v627-metadata-playwright-pinned-dns-quota-pass';
 const METADATA_PLAYWRIGHT_DNS_PIN_PASS = 'v627-metadata-playwright-dns-pin-pass';
 const METADATA_PLAYWRIGHT_PROFILE_QUOTA_PASS = 'v627-metadata-playwright-truncated-quota-pass';
 const METADATA_PLAYWRIGHT_LOW_CPU_PASS = 'v672-metadata-playwright-low-cpu-pass';
 const METADATA_PLAYWRIGHT_DNS_PINNING_PASS = 'v674-metadata-playwright-dns-pinning-pass';
+const METADATA_PLAYWRIGHT_ABORTABLE_LOCK_PASS = 'v782-metadata-playwright-abortable-lock-pass';
+const METADATA_PLAYWRIGHT_PROFILE_SERIALIZATION_PASS = 'v782-metadata-playwright-profile-serialization-pass';
 const DESKTOP_USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const MOBILE_USER_AGENT = 'Mozilla/5.0 (Linux; Android 14; SM-S918N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
 const MOBILE_VIEWPORT = Object.freeze({ width:412, height:915 });
@@ -197,6 +200,7 @@ function createMetadataPlaywrightService(options = {}) {
   const providerResolver = options.providerResolver;
   const sessions = new Map();
   const collectorContexts = new Map();
+  const pageScopes = require('./metadata-page-scope-manager').createMetadataPageScopeManager();
   const providerLocks = new Map();
   let state = { schemaVersion:1, providers:{} };
   let chromiumRef = options.chromium || null;
@@ -209,6 +213,23 @@ function createMetadataPlaywrightService(options = {}) {
   const resolveAddresses = typeof options.resolvePublicAddresses === 'function' ? options.resolvePublicAddresses : resolvePublicAddresses;
   const executePinnedHttps = typeof options.requestPinnedHttps === 'function' ? options.requestPinnedHttps : requestPinnedHttps;
   let profileMaintenanceTimer = null;
+  const runtimeLifecycle = { contextsLaunched:0, contextsClosed:0, contextCloseFailures:0, peakContexts:0 };
+
+  function noteContextLaunched() {
+    runtimeLifecycle.contextsLaunched += 1;
+    runtimeLifecycle.peakContexts = Math.max(runtimeLifecycle.peakContexts, sessions.size + collectorContexts.size + 1);
+  }
+  async function closeContextForRuntime(context) {
+    if (!context) return false;
+    try {
+      await context.close();
+      runtimeLifecycle.contextsClosed += 1;
+      return true;
+    } catch {
+      runtimeLifecycle.contextCloseFailures += 1;
+      return false;
+    }
+  }
 
   if (typeof providerResolver !== 'function') throw new Error('metadata playwright providerResolver is required');
   ensurePrivateDir(profilesDir);
@@ -243,7 +264,7 @@ function createMetadataPlaywrightService(options = {}) {
   function providerFor(providerId) { return sanitizeProvider(providerResolver(String(providerId || ''))); }
   function profileDir(providerId) {
     const id = String(providerId || '');
-    if (!/^builtin-[a-z0-9-]+$/.test(id)) throw createError('METADATA_PROVIDER_NOT_FOUND', 'metadata provider not found');
+    if (!/^(?:builtin|custom)-[a-z0-9][a-z0-9-]{0,63}$/.test(id)) throw createError('METADATA_PROVIDER_NOT_FOUND', 'metadata provider not found');
     const dir = path.join(profilesDir, id);
     ensurePrivateDir(dir);
     return dir;
@@ -442,18 +463,42 @@ function createMetadataPlaywrightService(options = {}) {
     return { rules:mappings.join(','), hosts:new Set(hosts) };
   }
 
-  async function withProviderLock(providerId, fn) {
+  async function withProviderLock(providerId, fn, signal = null) {
     const key = String(providerId);
-    const previous = providerLocks.get(key) || Promise.resolve();
+    const previous = (providerLocks.get(key) || Promise.resolve()).catch(() => {});
     let release;
+    let acquired = false;
+    let abortListener = null;
     const gate = new Promise(resolve => { release = resolve; });
     const chain = previous.then(() => gate);
     providerLocks.set(key, chain);
-    await previous;
-    try { return await fn(); }
-    finally {
-      release();
-      if (providerLocks.get(key) === chain) providerLocks.delete(key);
+    try {
+      if (signal?.aborted) throw signal.reason || createError('METADATA_JOB_CANCELLED', 'metadata request cancelled');
+      if (signal) {
+        await Promise.race([
+          previous.then(() => { acquired = true; }),
+          new Promise((_, reject) => {
+            abortListener = () => reject(signal.reason || createError('METADATA_JOB_CANCELLED', 'metadata request cancelled'));
+            signal.addEventListener('abort', abortListener, { once:true });
+          })
+        ]);
+      } else {
+        await previous;
+        acquired = true;
+      }
+      if (signal?.aborted) throw signal.reason || createError('METADATA_JOB_CANCELLED', 'metadata request cancelled');
+      return await fn();
+    } finally {
+      if (abortListener && signal) signal.removeEventListener('abort', abortListener);
+      if (acquired) {
+        release();
+        if (providerLocks.get(key) === chain) providerLocks.delete(key);
+      } else {
+        void previous.finally(() => {
+          release();
+          if (providerLocks.get(key) === chain) providerLocks.delete(key);
+        }).catch(() => {});
+      }
     }
   }
   async function closeCollector(providerId) {
@@ -462,7 +507,8 @@ function createMetadataPlaywrightService(options = {}) {
     collectorContexts.delete(id);
     if (!entry) return;
     clearTimeout(entry.idleTimer);
-    try { await entry.context.close(); } catch {}
+    await pageScopes.closeOwner(entry);
+    await closeContextForRuntime(entry.context);
     await runProfileMaintenance(id).catch(error => logger.warn?.('[metadata-playwright] collector profile cleanup warning', id, clean(error && error.message || error, 300)));
   }
   async function closeSession(session) {
@@ -470,7 +516,7 @@ function createMetadataPlaywrightService(options = {}) {
     session.closed = true;
     clearTimeout(session.expiryTimer);
     sessions.delete(session.providerId);
-    try { await session.context.close(); } catch {}
+    await closeContextForRuntime(session.context);
   }
   function touchSession(session) {
     session.lastActivityAt = nowIso();
@@ -577,15 +623,18 @@ function createMetadataPlaywrightService(options = {}) {
     const provider = providerFor(providerId);
     await runProfileMaintenance(provider.id).catch(error => logger.warn?.('[metadata-playwright] profile maintenance warning', provider.id, clean(error && error.message || error, 300)));
     const chromium = getChromium();
+    let context = null;
     try {
       const hostResolver = await buildPinnedHostResolverRules(provider);
-      const context = await chromium.launchPersistentContext(profileDir(provider.id), launchOptions(hostResolver.rules, launchOptionsInput.leanCollection === true));
+      context = await chromium.launchPersistentContext(profileDir(provider.id), launchOptions(hostResolver.rules, launchOptionsInput.leanCollection === true));
+      noteContextLaunched();
       await installContextNetworkGuard(context, provider, { leanCollection:launchOptionsInput.leanCollection === true, pinnedHosts:hostResolver.hosts });
       await restoreAuthSnapshot(provider, context);
       updateProviderState(provider.id, { dnsPinned:true, dnsPinPass:METADATA_PLAYWRIGHT_DNS_PINNING_PASS, dnsPinnedHostCount:hostResolver.hosts.size });
       return context;
     }
     catch (error) {
+      if (context) await closeContextForRuntime(context);
       const message = /Executable doesn't exist|browserType\.launchPersistentContext/iu.test(String(error && error.message || ''))
         ? 'Playwright Chromium 실행 파일이 없습니다. Docker 이미지를 다시 빌드하거나 METADATA_PLAYWRIGHT_EXECUTABLE_PATH를 확인하십시오.'
         : `Playwright 브라우저를 시작하지 못했습니다: ${clean(error && error.message || error, 500)}`;
@@ -624,32 +673,34 @@ function createMetadataPlaywrightService(options = {}) {
   }
   async function startLogin(providerId, input = {}) {
     const provider = providerFor(providerId);
-    await closeCollector(provider.id);
-    const existing = sessions.get(provider.id);
-    if (existing) await closeSession(existing);
-    const context = await launchPersistent(provider.id);
-    const pages = context.pages();
-    const page = pages[0] || await context.newPage();
-    const session = {
-      id:`mpl_${crypto.randomBytes(12).toString('hex')}`,
-      providerId:provider.id,
-      providerName:provider.name,
-      context,
-      page,
-      createdAt:nowIso(),
-      lastActivityAt:nowIso(),
-      closed:false,
-      expiryTimer:null
-    };
-    sessions.set(provider.id, session);
-    touchSession(session);
-    const requested = clean(input.targetUrl, 2048);
-    const startUrl = requested ? validateInteractiveUrl(provider, requested) : provider.browserLoginUrl || provider.loginUrl || provider.browserHomeUrl;
-    try { await page.goto(startUrl, { waitUntil:'domcontentloaded', timeout:timeoutMs }); }
-    catch (error) { logger.warn?.('[metadata-playwright] login navigation warning', provider.id, clean(error && error.message || error, 300)); }
-    if (settleMs) await page.waitForTimeout(settleMs).catch(() => {});
-    updateProviderState(provider.id, { status:'login_active', lastError:'' });
-    return sessionSummary(session, provider);
+    return withProviderLock(provider.id, async () => {
+      await closeCollector(provider.id);
+      const existing = sessions.get(provider.id);
+      if (existing) await closeSession(existing);
+      const context = await launchPersistent(provider.id);
+      const pages = context.pages();
+      const page = pages[0] || await context.newPage();
+      const session = {
+        id:`mpl_${crypto.randomBytes(12).toString('hex')}`,
+        providerId:provider.id,
+        providerName:provider.name,
+        context,
+        page,
+        createdAt:nowIso(),
+        lastActivityAt:nowIso(),
+        closed:false,
+        expiryTimer:null
+      };
+      sessions.set(provider.id, session);
+      touchSession(session);
+      const requested = clean(input.targetUrl, 2048);
+      const startUrl = requested ? validateInteractiveUrl(provider, requested) : provider.browserLoginUrl || provider.loginUrl || provider.browserHomeUrl;
+      try { await page.goto(startUrl, { waitUntil:'domcontentloaded', timeout:timeoutMs }); }
+      catch (error) { logger.warn?.('[metadata-playwright] login navigation warning', provider.id, clean(error && error.message || error, 300)); }
+      if (settleMs) await page.waitForTimeout(settleMs).catch(() => {});
+      updateProviderState(provider.id, { status:'login_active', lastError:'' });
+      return sessionSummary(session, provider);
+    });
   }
   function sessionSummary(session, provider = providerFor(session.providerId)) {
     const page = resolveSessionPage(session, provider);
@@ -712,52 +763,58 @@ function createMetadataPlaywrightService(options = {}) {
   }
   async function finishLogin(providerId, sessionId) {
     const provider = providerFor(providerId);
-    const session = sessionFor(provider.id, sessionId);
-    const page = resolveSessionPage(session, provider);
-    if (!page) throw createError('METADATA_PLAYWRIGHT_SESSION_CLOSED', 'Playwright 로그인 페이지가 닫혔습니다.');
-    const url = page.url();
-    if (classifyUrl(provider, url) !== 'provider') throw createError('METADATA_PLAYWRIGHT_LOGIN_INCOMPLETE', '공급자 페이지로 돌아온 뒤 로그인을 완료하십시오.');
-    let body = await page.locator('body').innerText({ timeout:5000 }).catch(() => '');
-    if (provider.id === 'builtin-novelpia') {
-      const coverLocator = page.locator('.cover_img');
-      if (coverLocator && typeof coverLocator.getAttribute === 'function') {
-        const coverSource = await coverLocator.getAttribute('src', { timeout:1500 }).catch(() => '');
-        if (coverSource) body += `\n<img src="${coverSource}">`;
+    return withProviderLock(provider.id, async () => {
+      const session = sessionFor(provider.id, sessionId);
+      const page = resolveSessionPage(session, provider);
+      if (!page) throw createError('METADATA_PLAYWRIGHT_SESSION_CLOSED', 'Playwright 로그인 페이지가 닫혔습니다.');
+      const url = page.url();
+      if (classifyUrl(provider, url) !== 'provider') throw createError('METADATA_PLAYWRIGHT_LOGIN_INCOMPLETE', '공급자 페이지로 돌아온 뒤 로그인을 완료하십시오.');
+      let body = await page.locator('body').innerText({ timeout:5000 }).catch(() => '');
+      if (provider.id === 'builtin-novelpia') {
+        const coverLocator = page.locator('.cover_img');
+        if (coverLocator && typeof coverLocator.getAttribute === 'function') {
+          const coverSource = await coverLocator.getAttribute('src', { timeout:1500 }).catch(() => '');
+          if (coverSource) body += `\n<img src="${coverSource}">`;
+        }
       }
-    }
-    if (detectAgeVerificationRequired(provider, url, body)) {
-      const error = createError('METADATA_PLAYWRIGHT_AGE_VERIFICATION_REQUIRED', `${provider.name} 성인·본인 인증을 완료한 뒤 다시 프로필 저장을 누르십시오.`);
-      markVerificationRequired(provider.id, error);
-      throw error;
-    }
-    if (detectLoginRequired(provider, url, body)) throw createError('METADATA_PLAYWRIGHT_LOGIN_INCOMPLETE', '현재 페이지가 아직 로그인을 요구합니다.');
-    let authSnapshotSaved = false;
-    try { authSnapshotSaved = await captureAuthSnapshot(provider, session.context, page); }
-    catch (error) { logger.warn?.('[metadata-playwright] auth snapshot persist warning', provider.id, clean(error && error.message || error, 300)); }
-    updateProviderState(provider.id, { status:'ready', lastVerifiedAt:nowIso(), lastError:'', authSnapshotSaved });
-    await flushState();
-    await closeSession(session);
-    return describe(provider.id);
+      if (detectAgeVerificationRequired(provider, url, body)) {
+        const error = createError('METADATA_PLAYWRIGHT_AGE_VERIFICATION_REQUIRED', `${provider.name} 성인·본인 인증을 완료한 뒤 다시 프로필 저장을 누르십시오.`);
+        markVerificationRequired(provider.id, error);
+        throw error;
+      }
+      if (detectLoginRequired(provider, url, body)) throw createError('METADATA_PLAYWRIGHT_LOGIN_INCOMPLETE', '현재 페이지가 아직 로그인을 요구합니다.');
+      let authSnapshotSaved = false;
+      try { authSnapshotSaved = await captureAuthSnapshot(provider, session.context, page); }
+      catch (error) { logger.warn?.('[metadata-playwright] auth snapshot persist warning', provider.id, clean(error && error.message || error, 300)); }
+      updateProviderState(provider.id, { status:'ready', lastVerifiedAt:nowIso(), lastError:'', authSnapshotSaved });
+      await flushState();
+      await closeSession(session);
+      return describe(provider.id);
+    });
   }
   async function cancelLogin(providerId, sessionId) {
     const provider = providerFor(providerId);
-    const session = sessionFor(provider.id, sessionId);
-    await closeSession(session);
-    const configured = profileHasData(profileDir(provider.id));
-    updateProviderState(provider.id, { status:configured ? 'unknown' : 'not_configured' });
-    return describe(provider.id);
+    return withProviderLock(provider.id, async () => {
+      const session = sessionFor(provider.id, sessionId);
+      await closeSession(session);
+      const configured = profileHasData(profileDir(provider.id));
+      updateProviderState(provider.id, { status:configured ? 'unknown' : 'not_configured' });
+      return describe(provider.id);
+    });
   }
   async function clearProfile(providerId) {
     const provider = providerFor(providerId);
-    await closeCollector(provider.id);
-    const session = sessions.get(provider.id);
-    if (session) await closeSession(session);
-    await fs.promises.rm(profileDir(provider.id), { recursive:true, force:true });
-    delete state.providers[provider.id];
-    schedulePersist();
-    await flushState();
-    ensurePrivateDir(profileDir(provider.id));
-    return describe(provider.id);
+    return withProviderLock(provider.id, async () => {
+      await closeCollector(provider.id);
+      const session = sessions.get(provider.id);
+      if (session) await closeSession(session);
+      await fs.promises.rm(profileDir(provider.id), { recursive:true, force:true });
+      delete state.providers[provider.id];
+      schedulePersist();
+      await flushState();
+      ensurePrivateDir(profileDir(provider.id));
+      return describe(provider.id);
+    });
   }
   function markExpired(providerId, error) {
     const provider = providerFor(providerId);
@@ -780,23 +837,6 @@ function createMetadataPlaywrightService(options = {}) {
     const entry = { context, pages:new Map(), idleTimer:null };
     collectorContexts.set(provider.id, entry);
     return touchCollectorEntry(provider, entry);
-  }
-  async function getCollectorContext(provider) {
-    return (await getCollectorEntry(provider)).context;
-  }
-  async function getReusableCollectorPage(entry, provider, key, requestOptions = {}) {
-    let page = entry.pages.get(key) || null;
-    if (page && page.isClosed?.()) {
-      entry.pages.delete(key);
-      page = null;
-    }
-    if (!page) {
-      page = await entry.context.newPage();
-      entry.pages.set(key, page);
-      page.once?.('close', () => { if (entry.pages.get(key) === page) entry.pages.delete(key); });
-    }
-    await applyDeviceProfileToPage(page, requestOptions);
-    return page;
   }
   async function discardReusableCollectorPage(entry, key, page) {
     if (entry && entry.pages && entry.pages.get(key) === page) entry.pages.delete(key);
@@ -942,7 +982,7 @@ function createMetadataPlaywrightService(options = {}) {
     if (!provider || provider.id !== 'builtin-novelpia') return false;
     let pathname = '';
     try { pathname = new URL(String(finalUrl || '')).pathname; } catch {}
-    if (!/^\/novel\/\d{3,}\/?$/u.test(pathname)) return false;
+    if (!/^\/novel\/[1-9]\d*\/?$/u.test(pathname)) return false;
     const text = String(body || '');
     if (!text) return false;
     const hasTitle = /class=["'][^"']*(?:epnew-novel-title|novel-title)[^"']*["']/iu.test(text)
@@ -1095,8 +1135,10 @@ function createMetadataPlaywrightService(options = {}) {
     let originKey = '';
     try { originKey = new URL(validateInteractiveUrl(provider, originPage)).origin; }
     catch (error) { throw error; }
-    const pageKey = `api:${mobile ? 'mobile' : 'desktop'}:${originKey}`;
-    const page = await createEphemeralCollectorPage(entry, requestOptions);
+    const pageKey = `api:${mobile ? 'mobile' : 'desktop'}:${originKey}:${originPage}`;
+    const lease = await pageScopes.acquire(requestOptions.pageScope, entry, pageKey, () => createEphemeralCollectorPage(entry, requestOptions));
+    const page = lease.page;
+    let healthy = false;
     let abortListener = null;
     try {
       if (requestOptions.signal?.aborted) throw requestOptions.signal.reason || createError('METADATA_JOB_CANCELLED', 'metadata request cancelled');
@@ -1185,6 +1227,7 @@ function createMetadataPlaywrightService(options = {}) {
       }
       if (!result || typeof result !== 'object') throw createError('METADATA_PLAYWRIGHT_FETCH_FAILED', `${provider.name} 동일 출처 응답이 비어 있습니다.`);
       if (Number(result.byteLength) > maxBytes) throw createError('METADATA_RESPONSE_TOO_LARGE', 'metadata response exceeded byte limit');
+      healthy = Number(result.statusCode) >= 200 && Number(result.statusCode) < 300;
       return {
         statusCode:Number(result.statusCode) || 0,
         headers:result.headers && typeof result.headers === 'object' ? result.headers : {},
@@ -1193,7 +1236,7 @@ function createMetadataPlaywrightService(options = {}) {
       };
     } finally {
       if (abortListener && requestOptions.signal) requestOptions.signal.removeEventListener('abort', abortListener);
-      try { await page.close(); } catch {}
+      await lease.release(healthy && !requestOptions.signal?.aborted);
     }
   }
   async function fetchProviderPageDocument(entry, provider, url, requestOptions = {}) {
@@ -1235,6 +1278,7 @@ function createMetadataPlaywrightService(options = {}) {
     if (!canFetch(provider.id)) throw createError('METADATA_PLAYWRIGHT_LOGIN_REQUIRED', `${provider.name} Playwright 로그인 프로필이 준비되지 않았습니다.`);
     let url = validateCollectionUrl(provider, rawUrl, 'cover');
     return withProviderLock(provider.id, async () => {
+      if (!canFetch(provider.id)) throw createError('METADATA_PLAYWRIGHT_LOGIN_REQUIRED', `${provider.name} Playwright 로그인 프로필이 준비되지 않았습니다.`);
       const entry = await getCollectorEntry(provider);
       const context = entry.context;
       const headers = {
@@ -1254,7 +1298,7 @@ function createMetadataPlaywrightService(options = {}) {
           url = validateCollectionUrl(provider, new URL(location, url).toString(), 'cover');
           continue;
         }
-        if (statusCode < 200 || statusCode >= 300) throw createError('METADATA_HTTP_ERROR', `metadata cover request failed with HTTP ${statusCode}`, { statusCode });
+        if (statusCode < 200 || statusCode >= 300) throw createError('METADATA_HTTP_ERROR', `metadata cover request failed with HTTP ${statusCode}`, { statusCode, retryAfterSeconds:retryAfterSecondsFromHeaders(responseHeaders) });
         return {
           statusCode, headers:responseHeaders, body:result.buffer, finalUrl:url.toString(),
           contentType:responseHeaderValue(responseHeaders, 'content-type'),
@@ -1262,7 +1306,7 @@ function createMetadataPlaywrightService(options = {}) {
         };
       }
       throw createError('METADATA_REDIRECT_LIMIT', 'metadata cover redirect limit exceeded');
-    });
+    }, requestOptions.signal || null);
   }
 
   async function fetchProvider(providerInput, rawUrl, requestOptions = {}) {
@@ -1270,6 +1314,7 @@ function createMetadataPlaywrightService(options = {}) {
     if (!canFetch(provider.id)) throw createError('METADATA_PLAYWRIGHT_LOGIN_REQUIRED', `${provider.name} Playwright 로그인 프로필이 준비되지 않았습니다.`);
     const url = validateCollectionUrl(provider, rawUrl, requestOptions.kind || 'request');
     return withProviderLock(provider.id, async () => {
+      if (!canFetch(provider.id)) throw createError('METADATA_PLAYWRIGHT_LOGIN_REQUIRED', `${provider.name} Playwright 로그인 프로필이 준비되지 않았습니다.`);
       const entry = await getCollectorEntry(provider);
       const context = entry.context;
       const profile = String(requestOptions.profile || 'default');
@@ -1278,18 +1323,28 @@ function createMetadataPlaywrightService(options = {}) {
       let headers = {};
       let body = '';
       let finalUrl = url.toString();
+      let rendered = false;
       try {
         if (['novelpia-json','kakaopage-json'].includes(profile) && method === 'GET') {
           const mobile = String(requestOptions.deviceProfile || '').toLowerCase() === 'mobile';
-          let response = await guardedApiRequestFetch(context, provider, url, { ...requestOptions, method }, {
-            'accept-language':'ko-KR,ko;q=0.9,en;q=0.6',
-            'user-agent':mobile ? MOBILE_USER_AGENT : DESKTOP_USER_AGENT,
-            accept:'application/json, text/plain, */*',
-            'x-requested-with':'XMLHttpRequest'
-          });
-          if (requestOptions.browserSameOriginRequired === true || [401,403].includes(Number(response.statusCode))) {
-            const sameOrigin = await fetchProviderSameOriginJson(entry, provider, url, requestOptions, method);
-            if (sameOrigin) response = sameOrigin;
+          let response;
+          if (requestOptions.browserSameOriginRequired === true) {
+            // This request requires the restored web storage as well as cookies.
+            // A cookie-only preflight can redirect to login and expire the saved
+            // profile before the browser page ever gets to make its request.
+            response = await fetchProviderSameOriginJson(entry, provider, url, requestOptions, method);
+            if (!response) throw createError('METADATA_PLAYWRIGHT_FETCH_FAILED', `${provider.name} 인증 조회에 필요한 브라우저 동일 출처 요청을 실행하지 못했습니다.`);
+          } else {
+            response = await guardedApiRequestFetch(context, provider, url, { ...requestOptions, method }, {
+              'accept-language':'ko-KR,ko;q=0.9,en;q=0.6',
+              'user-agent':mobile ? MOBILE_USER_AGENT : DESKTOP_USER_AGENT,
+              accept:'application/json, text/plain, */*',
+              'x-requested-with':'XMLHttpRequest'
+            });
+            if ([401,403].includes(Number(response.statusCode))) {
+              const sameOrigin = await fetchProviderSameOriginJson(entry, provider, url, requestOptions, method);
+              if (sameOrigin) response = sameOrigin;
+            }
           }
           statusCode = response.statusCode;
           headers = response.headers;
@@ -1317,7 +1372,8 @@ function createMetadataPlaywrightService(options = {}) {
             'user-agent':mobile ? MOBILE_USER_AGENT : DESKTOP_USER_AGENT,
             accept:'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.7'
           });
-          const response = shouldRenderHtmlResponse(requestResponse, requestOptions)
+          rendered = shouldRenderHtmlResponse(requestResponse, requestOptions);
+          const response = rendered
             ? await fetchProviderPageDocument(entry, provider, url, requestOptions)
             : requestResponse;
           statusCode = response.statusCode;
@@ -1347,9 +1403,9 @@ function createMetadataPlaywrightService(options = {}) {
         }
         if (detectAccessBlocked(provider, finalUrl, body)) throw createError('METADATA_PROVIDER_ACCESS_BLOCKED', `${provider.name}가 자동화 요청 또는 접근을 제한했습니다.`);
         validateFinalCollectionUrl(provider, finalUrl, requestOptions.kind || 'request');
-        if (statusCode < 200 || statusCode >= 300) throw createError('METADATA_HTTP_ERROR', `metadata request failed with HTTP ${statusCode}`, { statusCode });
+        if (statusCode < 200 || statusCode >= 300) throw createError('METADATA_HTTP_ERROR', `metadata request failed with HTTP ${statusCode}`, { statusCode, retryAfterSeconds:retryAfterSecondsFromHeaders(headers) });
         updateProviderState(provider.id, { status:'ready', lastVerifiedAt:nowIso(), lastError:'' });
-         return { statusCode, headers, body, finalUrl, contentType:String(headers['content-type'] || '').toLowerCase(), pass:METADATA_PLAYWRIGHT_PROFILE_PASS, dnsPinPass:METADATA_PLAYWRIGHT_DNS_PINNING_PASS, profileQuotaPass:METADATA_PLAYWRIGHT_PROFILE_QUOTA_PASS, lowCpuPass:METADATA_PLAYWRIGHT_LOW_CPU_PASS };
+         return { statusCode, headers, body, finalUrl, rendered, contentType:String(headers['content-type'] || '').toLowerCase(), pass:METADATA_PLAYWRIGHT_PROFILE_PASS, dnsPinPass:METADATA_PLAYWRIGHT_DNS_PINNING_PASS, profileQuotaPass:METADATA_PLAYWRIGHT_PROFILE_QUOTA_PASS, lowCpuPass:METADATA_PLAYWRIGHT_LOW_CPU_PASS };
       } catch (error) {
         if (error && error.code === 'METADATA_PLAYWRIGHT_LOGIN_REQUIRED') {
           markExpired(provider.id, error);
@@ -1366,9 +1422,32 @@ function createMetadataPlaywrightService(options = {}) {
         if (error && error.code === 'METADATA_PROVIDER_ACCESS_BLOCKED') throw error;
         throw createError(error && error.code || 'METADATA_PLAYWRIGHT_FETCH_FAILED', clean(error && error.message || error, 700), { cause:error, statusCode:error && error.statusCode });
       }
-    });
+    }, requestOptions.signal || null);
   }
+  function getRuntimeMemoryStatus() {
+    let pages = 0;
+    for (const session of sessions.values()) {
+      try { pages += typeof session.context?.pages === 'function' ? session.context.pages().length : 0; } catch {}
+    }
+    for (const entry of collectorContexts.values()) {
+      try { pages += typeof entry.context?.pages === 'function' ? entry.context.pages().length : 0; } catch {}
+    }
+    return {
+      pass:'v858-playwright-runtime-memory-status-pass',
+      contexts:sessions.size + collectorContexts.size,
+      loginSessions:sessions.size,
+      collectorContexts:collectorContexts.size,
+      pages,
+      providerLocks:providerLocks.size,
+      contextsLaunched:runtimeLifecycle.contextsLaunched,
+      contextsClosed:runtimeLifecycle.contextsClosed,
+      contextCloseFailures:runtimeLifecycle.contextCloseFailures,
+      peakContexts:runtimeLifecycle.peakContexts
+    };
+  }
+
   async function stop() {
+    await pageScopes.stop();
     if (profileMaintenanceTimer) { clearInterval(profileMaintenanceTimer); profileMaintenanceTimer = null; }
     for (const session of Array.from(sessions.values())) await closeSession(session);
     for (const providerId of Array.from(collectorContexts.keys())) await closeCollector(providerId);
@@ -1405,10 +1484,12 @@ function createMetadataPlaywrightService(options = {}) {
     markVerificationRequired,
     fetchProvider,
     fetchProviderBinary,
+    releasePageScope:pageScopes.closeScope,
     runProfileMaintenance,
     flushState,
+    getRuntimeMemoryStatus,
     stop,
-    pass:METADATA_PLAYWRIGHT_PROFILE_PASS, dnsPinPass:METADATA_PLAYWRIGHT_DNS_PINNING_PASS, profileQuotaPass:METADATA_PLAYWRIGHT_PROFILE_QUOTA_PASS, lowCpuPass:METADATA_PLAYWRIGHT_LOW_CPU_PASS
+    pass:METADATA_PLAYWRIGHT_PROFILE_PASS, dnsPinPass:METADATA_PLAYWRIGHT_DNS_PINNING_PASS, profileQuotaPass:METADATA_PLAYWRIGHT_PROFILE_QUOTA_PASS, lowCpuPass:METADATA_PLAYWRIGHT_LOW_CPU_PASS, abortableLockPass:METADATA_PLAYWRIGHT_ABORTABLE_LOCK_PASS, profileSerializationPass:METADATA_PLAYWRIGHT_PROFILE_SERIALIZATION_PASS
   };
 }
 
@@ -1418,6 +1499,8 @@ module.exports = {
   METADATA_PLAYWRIGHT_DNS_PIN_PASS,
   METADATA_PLAYWRIGHT_DNS_PINNING_PASS,
   METADATA_PLAYWRIGHT_PROFILE_QUOTA_PASS,
+  METADATA_PLAYWRIGHT_ABORTABLE_LOCK_PASS,
+  METADATA_PLAYWRIGHT_PROFILE_SERIALIZATION_PASS,
   createMetadataPlaywrightService,
   safeDisplayUrl,
   classifyUrl,

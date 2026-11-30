@@ -164,7 +164,7 @@ function isAllowedProgressPositionKey(key, allowedNovelIds = new Set(), knownNov
   return !!novelId && allowedNovelIds.has(novelId);
 }
 
-function filterProgressByAllowedNovelIds(progress = {}, allowedNovelIds = new Set(), knownNovelIds = allowedNovelIds) {
+function filterProgressByAllowedNovelIds(progress = {}, allowedNovelIds = new Set(), knownNovelIds = allowedNovelIds, allowedWorkKeys = null) {
   const src = progress && typeof progress === 'object' ? progress : {};
   const out = { ...src };
   const allowed = id => !id || allowedNovelIds.has(String(id));
@@ -182,6 +182,11 @@ function filterProgressByAllowedNovelIds(progress = {}, allowedNovelIds = new Se
     if (item && item.novelId && allowed(item.novelId)) out.readMeta[key] = item;
   });
 
+  if(src.workAnchors && typeof src.workAnchors==='object') {
+    const keys=typeof allowedWorkKeys==='function'?allowedWorkKeys():allowedWorkKeys;
+    out.workAnchors={};
+    for(const [key,snap] of Object.entries(src.workAnchors)) if(snap?.chapterAnchor && snap.workKey===key && (keys?keys.has(key):allowedNovelIds.has(String(snap.novelId))))out.workAnchors[key]=snap;
+  }
   out.positions = {};
   Object.keys(src.positions || {}).forEach((key) => {
     if (isAllowedProgressPositionKey(key, allowedNovelIds, knownNovelIds)) out.positions[key] = src.positions[key];
@@ -199,7 +204,7 @@ function filterNovelUserTagsByAllowedNovelIds(novelUserTags = {}, allowedNovelId
   return out;
 }
 
-function filterSharedStateByAllowedNovelIds(shared = {}, allowedNovelIds = new Set(), knownNovelIds = allowedNovelIds) {
+function filterSharedStateByAllowedNovelIds(shared = {}, allowedNovelIds = new Set(), knownNovelIds = allowedNovelIds, allowedWorkKeys = null) {
   const src = shared && typeof shared === 'object' ? shared : {};
   const allowed = id => !!id && allowedNovelIds.has(String(id));
   const out = { ...src };
@@ -207,20 +212,27 @@ function filterSharedStateByAllowedNovelIds(shared = {}, allowedNovelIds = new S
   out.bookmarks = Array.isArray(src.bookmarks) ? src.bookmarks.filter(item => item && item.novelId && allowed(item.novelId)) : [];
   out.recents = Array.isArray(src.recents) ? src.recents.filter(item => item && item.novelId && allowed(item.novelId)) : [];
   out.novelUserTags = filterNovelUserTagsByAllowedNovelIds(src.novelUserTags, allowedNovelIds);
-  out.progress = filterProgressByAllowedNovelIds(src.progress || {}, allowedNovelIds, knownNovelIds);
+  out.progress = filterProgressByAllowedNovelIds(src.progress || {}, allowedNovelIds, knownNovelIds, allowedWorkKeys);
   if (src.lastOpenedNovelId && !allowed(src.lastOpenedNovelId)) out.lastOpenedNovelId = null;
   return out;
 }
 
-function filterSharedStatePatchByAllowedNovelIds(shared = {}, allowedNovelIds = new Set(), knownNovelIds = allowedNovelIds) {
+function filterSharedStatePatchByAllowedNovelIds(shared = {}, allowedNovelIds = new Set(), knownNovelIds = allowedNovelIds, allowedWorkKeys = null) {
   const src = shared && typeof shared === 'object' && !Array.isArray(shared) ? shared : {};
   const out = { ...src };
   const allowed = id => !!id && allowedNovelIds.has(String(id));
   if (Object.prototype.hasOwnProperty.call(src, 'favorites')) out.favorites = Array.isArray(src.favorites) ? src.favorites.filter(allowed) : src.favorites;
   if (Object.prototype.hasOwnProperty.call(src, 'bookmarks')) out.bookmarks = Array.isArray(src.bookmarks) ? src.bookmarks.filter(item => item && item.novelId && allowed(item.novelId)) : src.bookmarks;
+  if(src.bookChanges&&typeof src.bookChanges==='object'&&Array.isArray(src.bookChanges.operations))out.bookChanges={...src.bookChanges,operations:src.bookChanges.operations.filter(op=>op&&allowed(op.novelId))};
   if (Object.prototype.hasOwnProperty.call(src, 'recents')) out.recents = Array.isArray(src.recents) ? src.recents.filter(item => item && item.novelId && allowed(item.novelId)) : src.recents;
+  if (src.recentChanges && typeof src.recentChanges === 'object' && !Array.isArray(src.recentChanges)) {
+    out.recentChanges = { ...src.recentChanges };
+    if (Array.isArray(src.recentChanges.upsert)) out.recentChanges.upsert = src.recentChanges.upsert.filter(item => item && allowed(item.novelId));
+    if (Array.isArray(src.recentChanges.removeNovelIds)) out.recentChanges.removeNovelIds = src.recentChanges.removeNovelIds.filter(allowed);
+    if (Array.isArray(src.recentChanges.removeItems)) out.recentChanges.removeItems = src.recentChanges.removeItems.filter(item => item && allowed(item.novelId));
+  }
   if (Object.prototype.hasOwnProperty.call(src, 'novelUserTags')) out.novelUserTags = filterNovelUserTagsByAllowedNovelIds(src.novelUserTags, allowedNovelIds);
-  if (Object.prototype.hasOwnProperty.call(src, 'progress')) out.progress = filterProgressByAllowedNovelIds(src.progress || {}, allowedNovelIds, knownNovelIds);
+  if (Object.prototype.hasOwnProperty.call(src, 'progress')) out.progress = filterProgressByAllowedNovelIds(src.progress || {}, allowedNovelIds, knownNovelIds, allowedWorkKeys);
   if (Object.prototype.hasOwnProperty.call(src, 'lastOpenedNovelId') && src.lastOpenedNovelId && !allowed(src.lastOpenedNovelId)) out.lastOpenedNovelId = null;
   return out;
 }
@@ -236,21 +248,30 @@ function filterDeviceProfileByLibraryAccess(device = {}, access = {}) {
   return out;
 }
 
-function filterStateResponseByAllowedNovelIds(response = {}, allowedNovelIds = new Set(), access = { mode:'none' }, knownNovelIds = allowedNovelIds) {
-  const out = { ...response };
-  out.shared = filterSharedStateByAllowedNovelIds(response.shared || {}, allowedNovelIds, knownNovelIds);
-  if (response && response.device) out.device = filterDeviceProfileByLibraryAccess(response.device, access);
-  if (response && response.deviceProfiles && typeof response.deviceProfiles === 'object' && !Array.isArray(response.deviceProfiles)) {
+function filterStateResponseByAllowedNovelIds(response = {}, allowedNovelIds = new Set(), access = { mode:'none' }, knownNovelIds = allowedNovelIds, allowedWorkKeys = null) {
+  const src = response && typeof response === 'object' && !Array.isArray(response) ? response : {};
+  const out = { ...src };
+  // Response filtering must preserve the response shape. Progress-delta writes
+  // intentionally omit `shared`; synthesizing an empty shared object here makes
+  // the client treat that empty object as an authoritative shared-state snapshot.
+  if (Object.prototype.hasOwnProperty.call(src, 'shared')) {
+    out.shared = filterSharedStateByAllowedNovelIds(src.shared || {}, allowedNovelIds, knownNovelIds, allowedWorkKeys);
+  }
+  if (Object.prototype.hasOwnProperty.call(src, 'device') && src.device) {
+    out.device = filterDeviceProfileByLibraryAccess(src.device, access);
+  }
+  if (Object.prototype.hasOwnProperty.call(src, 'deviceProfiles') && src.deviceProfiles && typeof src.deviceProfiles === 'object' && !Array.isArray(src.deviceProfiles)) {
     out.deviceProfiles = {};
-    Object.keys(response.deviceProfiles).forEach((deviceId) => {
-      out.deviceProfiles[deviceId] = filterDeviceProfileByLibraryAccess(response.deviceProfiles[deviceId], access);
+    Object.keys(src.deviceProfiles).forEach((deviceId) => {
+      out.deviceProfiles[deviceId] = filterDeviceProfileByLibraryAccess(src.deviceProfiles[deviceId], access);
     });
   }
   return out;
 }
 
 function filterStateResponseByLibraryAccess(response = {}, library = [], access = {}) {
-  return filterStateResponseByAllowedNovelIds(response, createAccessibleNovelIdSet(library, access), access, new Set((Array.isArray(library) ? library : []).map(novel => novel && novel.id).filter(Boolean)));
+  const allowed=createAccessibleNovelIdSet(library,access);
+  return filterStateResponseByAllowedNovelIds(response, allowed, access, new Set((Array.isArray(library) ? library : []).map(novel => novel && novel.id).filter(Boolean)),()=>require('./work-reading-identity').allowedReadingWorkKeys(library,allowed));
 }
 
 function sendLibraryAccessDenied(res, reason = 'library_access_denied') {
@@ -271,13 +292,17 @@ function getSessionFromRequest(req, sessionStore) {
 }
 
 function getUserLibraryAccessFromRequest(req, { sessionStore, accountService } = {}) {
-  const session = getSessionFromRequest(req, sessionStore);
+  return getUserLibraryAccessForSession(getSessionFromRequest(req, sessionStore), accountService);
+}
+
+function getUserLibraryAccessForSession(session, accountService) {
   if (!session) return { ok: false, status: 401, error: 'login_required', session: null, access: normalizeLibraryAccess({ mode: 'none' }) };
   if (session.kind !== 'user') return { ok: false, status: 403, error: 'reader_user_session_required', session, access: normalizeLibraryAccess({ mode: 'none' }) };
   const access = accountService && typeof accountService.getUserLibraryAccess === 'function'
     ? accountService.getUserLibraryAccess(session.userId)
     : session.libraryAccess;
-  return { ok: true, status: 200, error: '', session, access: normalizeLibraryAccess(access) };
+  const readable=require('./feature-permissions').hasFeaturePermission(session,accountService,'libraryRead');
+  return { ok: true, status: 200, error: '', session, access: normalizeLibraryAccess(readable ? access : {mode:'none'}) };
 }
 
 module.exports = {
@@ -307,5 +332,6 @@ module.exports = {
   filterStateResponseByLibraryAccess,
   sendLibraryAccessDenied,
   getSessionFromRequest,
-  getUserLibraryAccessFromRequest
+  getUserLibraryAccessFromRequest,
+  getUserLibraryAccessForSession
 };

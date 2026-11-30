@@ -10,14 +10,29 @@ export function installSearchRemoteDrag(app, on) {
   if (!remote || !handle) return;
   remote.dataset.searchRemoconStabilityPass = SEARCH_REMOCON_VIEWPORT_CLAMP_PASS;
   let drag = null;
+  let dragFrame = 0;
+  let pendingMove = null;
+  const flushMove = () => {
+    if (dragFrame) cancelAnimationFrame(dragFrame);
+    dragFrame = 0;
+    if (!drag || !pendingMove) return;
+    const { clientX, clientY } = pendingMove;
+    pendingMove = null;
+    const dx = clientX - drag.startX;
+    const dy = clientY - drag.startY;
+    if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
+    setRemotePosition(app, { left:drag.startLeft + dx, top:drag.startTop + dy });
+  };
   const startDrag = ev => {
     if (ev.button != null && ev.button !== 0) return;
+    if (document.hidden || remote.hidden) return;
+    const rect = remote.getBoundingClientRect();
     drag = {
       pointerId: ev.pointerId,
       startX: ev.clientX,
       startY: ev.clientY,
-      startLeft: remote.getBoundingClientRect().left,
-      startTop: remote.getBoundingClientRect().top,
+      startLeft: rect.left,
+      startTop: rect.top,
       moved: false
     };
     remote.classList.add('dragging');
@@ -26,20 +41,15 @@ export function installSearchRemoteDrag(app, on) {
   };
   const moveDrag = ev => {
     if (!drag || ev.pointerId !== drag.pointerId) return;
-    const dx = ev.clientX - drag.startX;
-    const dy = ev.clientY - drag.startY;
-    if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
-    const rect = remote.getBoundingClientRect();
-    const bounds = getRemoteBounds(app, rect);
-    const left = clamp(drag.startLeft + dx, bounds.minLeft, bounds.maxLeft);
-    const top = clamp(drag.startTop + dy, bounds.minTop, bounds.maxTop);
-    setRemotePosition(app, { left, top });
+    pendingMove = { clientX:ev.clientX, clientY:ev.clientY };
+    if (!dragFrame) dragFrame = requestAnimationFrame(() => { dragFrame = 0; flushMove(); });
   };
   const endDrag = ev => {
     if (!drag || ev.pointerId !== drag.pointerId) return;
+    flushMove();
     remote.classList.remove('dragging');
     if (drag.moved) saveLocal('searchRemotePosition', app.state.search.remotePosition || null);
-    handle.releasePointerCapture?.(ev.pointerId);
+    try { handle.releasePointerCapture?.(ev.pointerId); } catch {}
     drag = null;
   };
   const resetPosition = ev => {
@@ -50,8 +60,19 @@ export function installSearchRemoteDrag(app, on) {
   };
   on(handle, 'pointerdown', startDrag);
   on(handle, 'dblclick', resetPosition);
-  on(window, 'pointermove', moveDrag, { passive: false });
+  on(window, 'pointermove', moveDrag, { passive: true });
   on(window, 'pointerup', endDrag);
+  on(window, 'pointercancel', endDrag);
+  const cancelDrag = () => {
+    if (dragFrame) cancelAnimationFrame(dragFrame);
+    dragFrame = 0;
+    pendingMove = null;
+    if (drag) { try { handle.releasePointerCapture?.(drag.pointerId); } catch {} }
+    drag = null;
+    remote.classList.remove('dragging');
+  };
+  on(window, 'blur', cancelDrag);
+  on(document, 'visibilitychange', () => { if (document.hidden) cancelDrag(); else scheduleClamp(); });
   const scheduleClamp = () => scheduleSearchRemoteViewportClamp(app);
   on(window, 'resize', scheduleClamp, { passive: true });
   on(window, 'orientationchange', scheduleClamp, { passive: true });
@@ -62,6 +83,7 @@ export function installSearchRemoteDrag(app, on) {
   }
   applyRemotePosition(app);
   scheduleClamp();
+  return cancelDrag;
 }
 
 export function setRemotePosition(app, position) {
@@ -70,7 +92,7 @@ export function setRemotePosition(app, position) {
 }
 
 export function scheduleSearchRemoteViewportClamp(app) {
-  if (!app?.state?.search) return;
+  if (!app?.state?.search || !app.els.searchNavRemote || app.els.searchNavRemote.hidden || document.hidden) return;
   if (app.state.search.remoteClampRaf) return;
   app.state.search.remoteClampRaf = requestAnimationFrame(() => {
     app.state.search.remoteClampRaf = 0;
@@ -80,7 +102,7 @@ export function scheduleSearchRemoteViewportClamp(app) {
 
 export function applyRemotePosition(app) {
   const remote = app.els.searchNavRemote;
-  if (!remote) return;
+  if (!remote || remote.hidden || document.hidden) return;
   const pos = app.state.search.remotePosition;
   if (!pos || !Number.isFinite(Number(pos.left)) || !Number.isFinite(Number(pos.top))) {
     remote.classList.remove('has-custom-pos');

@@ -1,234 +1,14 @@
+import { DEFAULT_PREFS, mergePrefs } from './preferences.mjs';
+import { publishBridgedDeviceSettings } from '../local/device-preferences-bridge.mjs';
 import { deviceName, stableDeviceId } from '../core/utils.mjs';
-import { loadLocal, saveLocal, saveLocalIfChanged } from '../core/storage.mjs';
-import { defaultShortcuts, normalizeShortcutMap } from '../features/settings/shortcut-model.mjs';
-import { normalizeFontFamilyValue } from '../features/settings/font-resources.mjs';
-import { normalizeSafeViewportProfiles } from '../features/settings/functional-runtime.mjs';
-import { normalizeCustomCss } from '../features/settings/custom-css-utils.mjs';
-import { normalizeSiteLanguage, normalizeSiteCustomLanguages } from '../features/settings/site-language-runtime.mjs';
+import { loadLocal, removeLocal, saveLocal, saveLocalIfChanged, saveRecentProgressSnapshot, restoreRecentProgressSnapshot } from '../core/storage.mjs';
 import { CURRENT_BUILD_ID } from '../version.mjs';
-
-const PREPROCESS_KEYS = ['removeNoise','chapterSpacing','collapseBreaks','splitDense','dialogueBreak','paragraphOptimize','aggressive'];
+import {sanitizeLibraryId} from '../shared/library-identifiers.mjs';
+import { migrateSettingsSharingPolicy } from '../features/sync/settings-sharing-migration.mjs';
+import {rememberBookDataBaseline} from '../features/sync/book-changes-pending.mjs';
 
 let progressRuntime;
 const loadProgressPersistence=()=>progressRuntime||=import('../core/progress-persistence.mjs').catch(e=>{progressRuntime=null;throw e});
-
-const THEME_COLOR_KEYS = ['bg','surface','text','accent','readerBg','readerText'];
-const DEFAULT_THEME_COLORS = { bg:'#f1ece3', surface:'#fffaf2', text:'#201a15', accent:'#7a4f2d', readerBg:'#fbf6ed', readerText:'#2a2118' };
-
-const BUILT_IN_THEME_COLOR_MIGRATIONS = Object.freeze({
-  graphite:Object.freeze({
-    from:Object.freeze({ bg:'#1a1b1e', surface:'#212227', text:'#e8e0d8', accent:'#e0a060', readerBg:'#18191c', readerText:'#e0d8cc' }),
-    to:Object.freeze({ bg:'#17191d', surface:'#22252b', text:'#ebe3d9', accent:'#dca05d', readerBg:'#15171a', readerText:'#e1d9ce' })
-  }),
-  charcoal:Object.freeze({
-    from:Object.freeze({ bg:'#141516', surface:'#1e1f20', text:'#eee8df', accent:'#d99552', readerBg:'#101112', readerText:'#ded8cf' }),
-    to:Object.freeze({ bg:'#121416', surface:'#1d2023', text:'#eee8df', accent:'#d99552', readerBg:'#0f1113', readerText:'#ded8cf' })
-  }),
-  'moss-dark':Object.freeze({
-    from:Object.freeze({ bg:'#181c17', surface:'#20241d', text:'#e4e2d8', accent:'#d59a5a', readerBg:'#141811', readerText:'#d9d7cc' }),
-    to:Object.freeze({ bg:'#151a16', surface:'#20261f', text:'#e5e2d8', accent:'#d29a5d', readerBg:'#121612', readerText:'#dad7cc' })
-  })
-});
-
-function migrateBuiltInThemeColors(presetId, colors) {
-  const migration = BUILT_IN_THEME_COLOR_MIGRATIONS[String(presetId || '')];
-  if (!migration || !colors) return colors;
-  const exact = THEME_COLOR_KEYS.every(key => String(colors[key] || '').toLowerCase() === migration.from[key].toLowerCase());
-  return exact ? { ...migration.to } : colors;
-}
-
-function normalizeThemeColorValue(value, fallback) {
-  const text = String(value || '').trim();
-  if (/^#[0-9a-fA-F]{6}$/.test(text)) return text;
-  if (/^#[0-9a-fA-F]{3}$/.test(text)) {
-    return '#' + text.slice(1).split('').map(ch => ch + ch).join('');
-  }
-  return fallback;
-}
-
-function normalizeThemeColors(input = null) {
-  if (!input || typeof input !== 'object') return null;
-  const out = {};
-  THEME_COLOR_KEYS.forEach(key => { out[key] = normalizeThemeColorValue(input[key], DEFAULT_THEME_COLORS[key]); });
-  return out;
-}
-
-function normalizeCustomThemes(input = []) {
-  const list = Array.isArray(input) ? input : [];
-  const out = [];
-  const seen = new Set();
-  list.slice(0, 24).forEach((item, index) => {
-    if (!item || typeof item !== 'object') return;
-    const id = String(item.id || `custom-theme-${index + 1}`).trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80);
-    if (!id || seen.has(id)) return;
-    const colors = normalizeThemeColors(item.colors || item.themeColors || item);
-    if (!colors) return;
-    seen.add(id);
-    out.push({
-      id,
-      name: String(item.name || '').trim().slice(0, 40) || '\uC774\uB984 \uC5C6\uB294 \uD14C\uB9C8',
-      colors,
-      updatedAt: Math.max(0, Number(item.updatedAt) || 0)
-    });
-  });
-  return out;
-}
-
-function defaultPreprocessOptions() {
-  return {
-    removeNoise: false,
-    chapterSpacing: true,
-    collapseBreaks: false,
-    splitDense: false,
-    dialogueBreak: false,
-    paragraphOptimize: false,
-    aggressive: false
-  };
-}
-
-function defaultPreprocessPresets() {
-  return [
-    { id: 'preset-basic', name: '\uAE30\uBCF8 \uC815\uB9AC', builtIn: true, options: defaultPreprocessOptions(), updatedAt: 0 },
-    { id: 'preset-readable', name: '\uAC00\uB3C5\uC131 \uAC15\uD654', builtIn: true, options: { removeNoise:false, chapterSpacing:true, collapseBreaks:true, splitDense:true, dialogueBreak:true, paragraphOptimize:true, aggressive:false }, updatedAt: 0 },
-    { id: 'preset-clean', name: '\uAD11\uACE0\u00B7\uACF5\uC9C0 \uC81C\uAC70', builtIn: true, options: { removeNoise:true, chapterSpacing:true, collapseBreaks:true, splitDense:false, dialogueBreak:false, paragraphOptimize:false, aggressive:true }, updatedAt: 0 }
-  ];
-}
-
-function defaultPreprocessApplyKeys() {
-  return PREPROCESS_KEYS.reduce((out, key) => { out[key] = true; return out; }, {});
-}
-
-function normalizePreprocessOptions(input = {}) {
-  const src = input && typeof input === 'object' ? input : {};
-  return PREPROCESS_KEYS.reduce((out, key) => { out[key] = !!src[key]; return out; }, {});
-}
-
-function normalizePreprocessApplyKeys(input = {}) {
-  const src = input && typeof input === 'object' ? input : {};
-  const out = defaultPreprocessApplyKeys();
-  PREPROCESS_KEYS.forEach(key => {
-    if (Object.prototype.hasOwnProperty.call(src, key)) out[key] = !!src[key];
-  });
-  if (!PREPROCESS_KEYS.some(key => out[key])) out.chapterSpacing = true;
-  return out;
-}
-
-function normalizePreprocessPresets(input = []) {
-  const defaults = defaultPreprocessPresets();
-  const byId = new Map(defaults.map(preset => [preset.id, preset]));
-  const list = Array.isArray(input) ? input : [];
-  list.forEach((item, index) => {
-    if (!item || typeof item !== 'object') return;
-    const id = String(item.id || `preset-custom-${index + 1}`).trim().replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80);
-    if (!id) return;
-    const existing = byId.get(id);
-    const builtIn = !!item.builtIn && !!existing;
-    byId.set(id, {
-      id,
-      name: builtIn ? existing.name : (String(item.name || '').trim().slice(0, 40) || '\uC774\uB984 \uC5C6\uB294 \uD504\uB9AC\uC14B'),
-      builtIn,
-      options: normalizePreprocessOptions(item.options || item.preprocess || {}),
-      updatedAt: Math.max(0, Number(item.updatedAt) || 0)
-    });
-  });
-  return Array.from(byId.values()).slice(0, 24);
-}
-
-const DEFAULT_PREFS = {
-  themeMode: 'light',
-  siteLanguage: 'auto',
-  siteCustomLanguages: [],
-  uiFontSize: 15,
-  readerFontSize: 18,
-  lineHeight: 2.1,
-  width: 700,
-  padH: 28,
-  padV: 40,
-  brightness: 100,
-  readerBg: '#fbf6ed',
-  readerText: '#2a2118',
-  fontFamily: 'var(--font-rd)',
-  fontFamilyShared: 'var(--font-rd)',
-  fontFamilyDevice: '',
-  animationsMs: 220,
-  showClock: true,
-  showProgress: true,
-  showNetwork: true,
-  safeClockPos: 'left',
-  safeProgressPos: 'right',
-  safeNetworkPos: 'auto',
-  safeRemainingShow: false,
-  safeViewportAutoFit: false,
-  safeTopInsetExtra: 0,
-  safeBottomInsetExtra: 0,
-  safeViewportProfileId: '',
-  safeViewportProfiles: [],
-  clockHour12: false,
-  clockAmPm: false,
-  timezone: 'Asia/Seoul',
-  timezoneOffset: 540,
-  tapNavEnabled: true,
-  tapDirection: 'vertical',
-  tapScrollPercent: 90,
-  tapAnim: true,
-  tapSpeed: 400,
-  swipeNav: true,
-  swipeThreshold: 50,
-  textSelectionMode: false,
-  readerEpisodeBoundaryMode: 'manual',
-  libraryVirtualRenderer: true,
-  preprocess: defaultPreprocessOptions(),
-  preprocessPresetId: 'preset-basic',
-  preprocessPresetApplyKeys: defaultPreprocessApplyKeys(),
-  preprocessPresets: defaultPreprocessPresets(),
-  themeColors: null,
-  themePresetId: 'paper',
-  themeCustomThemes: [],
-  readerCache: true,
-  customCssShared: '',
-  customCssDevice: '',
-  shortcuts: defaultShortcuts()
-};
-
-function mergePrefs(base, patch) {
-  const incoming = patch || {};
-  const next = { ...base, ...incoming };
-  delete next.readerEpisodeBoundaryOpening;
-  delete next.readerEpisodeBoundaryCooldownUntil;
-  next.preprocess = normalizePreprocessOptions({ ...base.preprocess, ...(incoming.preprocess || {}) });
-  next.preprocessPresets = normalizePreprocessPresets(incoming.preprocessPresets || base.preprocessPresets);
-  next.preprocessPresetApplyKeys = normalizePreprocessApplyKeys(incoming.preprocessPresetApplyKeys || base.preprocessPresetApplyKeys);
-  const presetId = String(incoming.preprocessPresetId || base.preprocessPresetId || '').trim();
-  next.preprocessPresetId = next.preprocessPresets.some(preset => preset.id === presetId) ? presetId : (next.preprocessPresets[0]?.id || 'preset-basic');
-  const sharedFont = normalizeFontFamilyValue(incoming.fontFamilyShared || incoming.fontFamily || base.fontFamilyShared || base.fontFamily, 'var(--font-rd)');
-  next.fontFamily = sharedFont;
-  next.fontFamilyShared = sharedFont;
-  next.fontFamilyDevice = normalizeFontFamilyValue(incoming.fontFamilyDevice || base.fontFamilyDevice || '', '');
-  next.shortcuts = normalizeShortcutMap(incoming.shortcuts || base.shortcuts);
-  const boundaryMode = String(incoming.readerEpisodeBoundaryMode ?? base.readerEpisodeBoundaryMode ?? 'manual');
-  next.readerEpisodeBoundaryMode = (boundaryMode === 'scrollBeyond' || boundaryMode === 'scroll-beyond' || boundaryMode === 'scroll') ? 'scrollBeyond' : 'manual';
-  delete next.libraryDndHoverOpenDelay;
-  next.libraryVirtualRenderer = !!(incoming.libraryVirtualRenderer ?? base.libraryVirtualRenderer ?? false);
-  next.themeColors = normalizeThemeColors(incoming.themeColors || base.themeColors) || null;
-  next.themeCustomThemes = normalizeCustomThemes(incoming.themeCustomThemes || base.themeCustomThemes || []);
-  next.safeViewportProfiles = normalizeSafeViewportProfiles(incoming.safeViewportProfiles || base.safeViewportProfiles || []);
-  const safeProfileId = String(incoming.safeViewportProfileId || base.safeViewportProfileId || '').trim();
-  next.safeViewportProfileId = next.safeViewportProfiles.some(profile => profile.id === safeProfileId) ? safeProfileId : '';
-  next.customCssShared = normalizeCustomCss(incoming.customCssShared ?? base.customCssShared ?? '');
-  next.customCssDevice = normalizeCustomCss(incoming.customCssDevice ?? base.customCssDevice ?? '');
-  next.siteCustomLanguages = normalizeSiteCustomLanguages(incoming.siteCustomLanguages || base.siteCustomLanguages || []);
-  next.siteLanguage = normalizeSiteLanguage(incoming.siteLanguage ?? base.siteLanguage ?? 'auto');
-  const themePresetId = String(incoming.themePresetId || base.themePresetId || '').trim();
-  next.themePresetId = themePresetId || (next.themeColors ? 'custom-current' : 'paper');
-  next.themeColors = migrateBuiltInThemeColors(next.themePresetId, next.themeColors);
-  if (next.themeColors) {
-    // Theme colors provide defaults, but Reader background/text can be customized
-    // independently and must survive reloads.
-    if (!Object.prototype.hasOwnProperty.call(incoming, 'readerBg')) next.readerBg = next.themeColors.readerBg;
-    if (!Object.prototype.hasOwnProperty.call(incoming, 'readerText')) next.readerText = next.themeColors.readerText;
-  }
-  return next;
-}
 
 function normalizeLibraryVirtualAutoFallback(input = null) {
   const src = input && typeof input === 'object' ? input : {};
@@ -267,16 +47,24 @@ export function normalizeLibraryShelfFilters(input = {}) {
     }
     return out;
   };
-  return {
-    publicationStatuses: normalizeList(source.publicationStatuses || source.statuses || source.status, new Set(['complete','ongoing']), 4),
-    authors: normalizeList(source.authors || source.author, null, 24),
-    categories: normalizeList(source.categories || source.category, null, 24),
-    tags: normalizeList(source.tags || source.tag, null, 40),
-    groupKinds: normalizeList(source.groupKinds || source.group, new Set(['single','series','sequence','variants']), 8),
-    metadataStatuses: normalizeList(source.metadataStatuses || source.metadataStatus || source.metadata, new Set(['applied','missing']), 2),
-    metadataProviderIds: normalizeList(source.metadataProviderIds || source.metadataProvider || source.provider, null, 24),
-    folderPaths: normalizeList(source.folderPaths || source.folders || source.folder, null, 24, 480)
+  const normalized = {
+    publicationStatuses: normalizeList(source.publicationStatuses || source.statuses || source.status, new Set(['complete','ongoing','illustrated']), 4),
+    authors: [],
+    categories: [],
+    tags: normalizeList(source.tags || source.tag, null, 40, 100),
+    groupKinds: [],
+    metadataStatuses: [],
+    metadataProviderIds: [],
+    folderPaths: normalizeList(source.folderPaths, null, 24, 480).map(value => value.replace(/\\/g, '/').replace(/\s*>\s*/g, '/').replace(/\/{2,}/g, '/').replace(/^\/+|\/+$/g, '')).filter(Boolean),
+    excludedPublicationStatuses: normalizeList(source.excludedPublicationStatuses, new Set(['complete','ongoing','illustrated']), 4),
+    excludedTags: normalizeList(source.excludedTags, null, 40, 100),
+    excludedFolderPaths: normalizeList(source.excludedFolderPaths, null, 24, 480).map(value => value.replace(/\\/g, '/').replace(/\s*>\s*/g, '/').replace(/\/{2,}/g, '/').replace(/^\/+|\/+$/g, '')).filter(Boolean)
   };
+  for (const [key, excludedKey] of [['publicationStatuses','excludedPublicationStatuses'], ['tags','excludedTags'], ['folderPaths','excludedFolderPaths']]) {
+    normalized[key] = Array.from(new Set(normalized[key])).filter(value => !normalized[excludedKey].includes(value));
+    normalized[excludedKey] = Array.from(new Set(normalized[excludedKey]));
+  }
+  return normalized;
 }
 
 export function normalizeLibraryTagFacetMinCount(value = 'auto') {
@@ -342,7 +130,7 @@ export function normalizeNovelUserTags(input = {}, allowedTags = null) {
   const out = {};
   let count = 0;
   for (const [rawNovelId, rawTags] of Object.entries(source)) {
-    const novelId = String(rawNovelId || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 200);
+    const novelId = sanitizeLibraryId(rawNovelId);
     if (!isSafeStateRecordKey(novelId) || !Array.isArray(rawTags)) continue;
     const tags = [];
     const seen = new Set();
@@ -363,14 +151,44 @@ export function normalizeNovelUserTags(input = {}, allowedTags = null) {
   return out;
 }
 
+export function hydrateLibraryUiState(state) {
+  if (!state || state.libraryUiStateHydrated) return false;
+  const viewMode = loadLocal('libraryViewMode', 'shelf');
+  const shelfScope = loadLocal('libraryShelfScope', 'all');
+  const shelfSort = loadLocal('libraryShelfSort', 'title');
+  const shelfDensity = loadLocal('libraryShelfDensity', 'default');
+  const focusedPath = String(loadLocal('libraryFocusedPath', '') || '');
+  const explorerPath = String(loadLocal('libraryExplorerPath', '') || '');
+  state.libraryViewMode = ['shelf','files','explorer'].includes(viewMode) ? viewMode : 'shelf';
+  state.libraryShelfScope = ['all','favorites','recent'].includes(shelfScope) ? shelfScope : 'all';
+  state.libraryShelfSort = ['title','recent','random'].includes(shelfSort) ? shelfSort : 'title';
+  state.libraryTitleJumpVisible = loadLocal('libraryTitleJumpVisible', true) !== false;
+  state.libraryShelfRandomSeed = String(loadLocal('libraryShelfRandomSeed', '') || '') || String(Date.now());
+  state.libraryShelfDensity = ['compact','default','large'].includes(shelfDensity) ? shelfDensity : 'default';
+  state.libraryShelfFilters = normalizeLibraryShelfFilters(loadLocal('libraryShelfFilters', {}));
+  // Search applies only to this visit; retire previously persisted queries.
+  state.libraryFilter = '';
+  removeLocal('libraryFilter');
+  state.libraryTagFacetMinCount = normalizeLibraryTagFacetMinCount(loadLocal('libraryTagFacetMinCount', 'auto'));
+  state.libraryFocusedPath = focusedPath || explorerPath;
+  state.libraryTreeFocusPath = focusedPath;
+  state.libraryExplorerPath = explorerPath || focusedPath;
+  state.libraryExplorerCollapsedFolders = new Set((value => Array.isArray(value) ? value : [])(loadLocal('libraryExplorerCollapsedFolders', [])));
+  state.expandedEpisodeNovels = new Set((value => Array.isArray(value) ? value : [])(loadLocal('expandedEpisodeNovels', [])));
+  state.collapsedFolders = new Set((value => Array.isArray(value) ? value : [])(loadLocal('collapsedFolders', [])));
+  state.libraryVirtualAutoFallback = normalizeLibraryVirtualAutoFallback(loadLocal('libraryVirtualRendererAutoFallback', null));
+  state.libraryUiStateHydrated = true;
+  return true;
+}
+
 export function createState(options = {}) {
   const rawProfile = String(options.profile || 'site').toLowerCase();
   const profile = rawProfile === 'mobile' ? 'mobile' : rawProfile === 'library' ? 'library' : 'site';
   const deviceId = stableDeviceId();
-  const localPrefs = loadLocal('prefs', {});
-  const localProgress = loadLocal('progress', { lastRead: null, byNovel: {}, positions: {}, readMeta: {} });
-  return {
-    version: 'rebuild-v769',
+  const localPrefs = migrateSettingsSharingPolicy(loadLocal('prefs', {}),deviceId);
+  const localProgress = restoreRecentProgressSnapshot(loadLocal('progress', { lastRead: null, byNovel: {}, positions: {}, readMeta: {} }));
+  const state = {
+    version: 'rebuild-v1222',
     profile,
     deviceId,
     deviceName: deviceName(),
@@ -383,9 +201,12 @@ export function createState(options = {}) {
     siteLanguagesLoaded: false,
     novels: [],
     novelById: new Map(),
-    libraryViewMode: ['shelf','files','explorer'].includes(loadLocal('libraryViewMode', 'shelf')) ? loadLocal('libraryViewMode', 'shelf') : 'shelf',
-    libraryShelfScope: ['all', 'favorites', 'recent'].includes(loadLocal('libraryShelfScope', 'all')) ? loadLocal('libraryShelfScope', 'all') : 'all',
-    libraryShelfSort: ['title', 'recent'].includes(loadLocal('libraryShelfSort', 'title')) ? loadLocal('libraryShelfSort', 'title') : 'title',
+    libraryUiStateHydrated: false,
+    libraryViewMode: 'shelf',
+    libraryViewGeneration: 0,
+    libraryShelfScope: 'all',
+    libraryShelfSort: 'title',
+    libraryTitleJumpVisible: true,
     libraryShelfItems: [],
     libraryShelfAppendFrom: -1,
     libraryShelfLoadedCount: 0,
@@ -393,8 +214,10 @@ export function createState(options = {}) {
     libraryShelfPrunedLastCount: 0,
     libraryShelfPrunedNovelMapCount: 0,
     libraryShelfDomLimit: 480,
-    libraryShelfDensity: ['compact','default','large'].includes(loadLocal('libraryShelfDensity', 'default')) ? loadLocal('libraryShelfDensity', 'default') : 'default',
+    libraryShelfDensity: 'default',
     libraryShelfNextCursor: '',
+    libraryShelfSnapshotRevision: '',
+    libraryShelfPagingScope: '',
     libraryShelfTotal: 0,
     libraryShelfLoading: false,
     libraryShelfAbortController: null,
@@ -406,12 +229,15 @@ export function createState(options = {}) {
     libraryShelfAutoLoadTimer: 0,
     libraryShelfAutoLoadActivitySerial: 0,
     libraryShelfAutoLoadLastRequestActivitySerial: 0,
+    libraryShelfAutoLoadLastPreviousActivitySerial: 0,
+    libraryShelfAutoLoadChainSerial: 0,
+    libraryShelfAutoLoadChainCount: 0,
     libraryShelfLoadedKey: '',
     libraryShelfError: '',
-    libraryShelfFilters: normalizeLibraryShelfFilters(loadLocal('libraryShelfFilters', {})),
+    libraryShelfFilters: normalizeLibraryShelfFilters({}),
     libraryShelfFilterDraft: null,
     libraryShelfFilterApplyTimer: 0,
-    libraryTagFacetMinCount: normalizeLibraryTagFacetMinCount(loadLocal('libraryTagFacetMinCount', 'auto')),
+    libraryTagFacetMinCount: normalizeLibraryTagFacetMinCount('auto'),
     libraryShelfFacets: { authors:[], categories:[], tags:[], publicationStatuses:[], groupKinds:[], metadataStatuses:[], metadataProviderIds:[], folderPaths:[] },
     libraryTagFilterQuery: '',
     libraryTagRenderOffset: 0,
@@ -427,6 +253,7 @@ export function createState(options = {}) {
     libraryNavigationPersistedUi: null,
     libraryViewSnapshots: {},
     libraryFullCatalogRequest: null,
+    libraryFullCatalogAbortController: null,
     libraryFullCatalogGeneration: 0,
     libraryTreeModelCache: null,
     libraryFolderIndexItems: [],
@@ -451,10 +278,10 @@ export function createState(options = {}) {
     libraryFocusedFolderAbortController: null,
     libraryFocusedFolderGeneration: 0,
     libraryFocusedFolderLastPublishAt: 0,
-    libraryFocusedPath: String(loadLocal('libraryFocusedPath', loadLocal('libraryExplorerPath', '')) || ''),
-    libraryTreeFocusPath: String(loadLocal('libraryFocusedPath', '') || ''),
-    libraryExplorerPath: String(loadLocal('libraryExplorerPath', loadLocal('libraryFocusedPath', '')) || ''),
-    libraryExplorerCollapsedFolders: new Set((value => Array.isArray(value) ? value : [])(loadLocal('libraryExplorerCollapsedFolders', []))),
+    libraryFocusedPath: '',
+    libraryTreeFocusPath: '',
+    libraryExplorerPath: '',
+    libraryExplorerCollapsedFolders: new Set(),
     libraryFullCatalogLoaded: false,
     libraryTreeNextCursor: '',
     libraryTreeTotal: 0,
@@ -464,8 +291,8 @@ export function createState(options = {}) {
     libraryCatalogMode: 'shelf',
     libraryEpisodeCacheLru: [],
     libraryEpisodeCacheLimit: 12,
-    expandedEpisodeNovels: new Set(loadLocal('expandedEpisodeNovels', [])),
-    collapsedFolders: new Set(loadLocal('collapsedFolders', [])),
+    expandedEpisodeNovels: new Set(),
+    collapsedFolders: new Set(),
     libraryFilter: '',
     activeLibraryKey: '',
     libraryDragSource: null,
@@ -493,7 +320,7 @@ export function createState(options = {}) {
     libraryVirtualTrialTimer: 0,
     libraryVirtualSessionOptIn: null,
     libraryVirtualSessionOptInHistory: [],
-    libraryVirtualAutoFallback: normalizeLibraryVirtualAutoFallback(loadLocal('libraryVirtualRendererAutoFallback', null)),
+    libraryVirtualAutoFallback: normalizeLibraryVirtualAutoFallback(null),
     libraryFilteredNovelsCache: null,
     libraryVirtualRowsCache: null,
     libraryVirtualWindowRenderCache: null,
@@ -733,21 +560,31 @@ export function createState(options = {}) {
     errors: [],
     toasts: []
   };
+  if (profile === 'library') hydrateLibraryUiState(state);
+  rememberBookDataBaseline(state);
+  return state;
 }
 
 export function persistPrefs(state) {
   saveLocal('prefs', state.prefs);
+  // Full snapshots are written only when values differ; device-local and
+  // account reader share their visual/interaction settings, never progress.
+  if (!state.isLocalReader || state.localReaderDevicePrefsHydrated === true)
+    publishBridgedDeviceSettings(state.prefs,{fromLocal:state.isLocalReader===true,accountId:state.isLocalReader?'':state.userId});
 }
 
-export function persistBookData(state) {
-  saveLocal('bookmarks', state.bookmarks);
-  saveLocal('favorites', Array.from(state.favorites));
-  saveLocal('recents', state.recents);
-  saveLocal('userTags', normalizeUserTagList(state.userTags));
-  saveLocal('novelUserTags', normalizeNovelUserTags(state.novelUserTags, state.userTags));
+export function persistBookData(state, fields=null) {
+  const has=field=>!fields||fields.includes(field);
+  if(has('bookmarks'))saveLocalIfChanged('bookmarks', state.bookmarks);
+  if(has('favorites'))saveLocalIfChanged('favorites', Array.from(state.favorites));
+  if(has('recents'))saveLocalIfChanged('recents', state.recents);
+  if(has('userTags'))saveLocalIfChanged('userTags', normalizeUserTagList(state.userTags));
+  if(has('novelUserTags')||has('userTags'))saveLocalIfChanged('novelUserTags', normalizeNovelUserTags(state.novelUserTags, state.userTags));
 }
 
 export function persistLibraryUi(state) {
+  // Reader boot has not hydrated library UI; its defaults must never overwrite it.
+  if (!state || state.libraryUiStateHydrated === false) return false;
   const retained = state.libraryNavigationPersistedUi && typeof state.libraryNavigationPersistedUi === 'object'
     ? state.libraryNavigationPersistedUi
     : null;
@@ -761,10 +598,19 @@ export function persistLibraryUi(state) {
   saveLocalIfChanged('libraryExplorerPath', String(state.libraryExplorerPath || ''));
   saveLocalIfChanged('libraryExplorerCollapsedFolders', Array.from(state.libraryExplorerCollapsedFolders || []));
   saveLocalIfChanged('libraryShelfScope', ['all', 'favorites', 'recent'].includes(shelfScope) ? shelfScope : 'all');
-  saveLocalIfChanged('libraryShelfSort', ['title', 'recent'].includes(shelfSort) ? shelfSort : 'title');
+  saveLocalIfChanged('libraryShelfSort', ['title', 'recent', 'random'].includes(shelfSort) ? shelfSort : 'title');
+  saveLocalIfChanged('libraryShelfRandomSeed', String(state.libraryShelfRandomSeed || ''));
   saveLocalIfChanged('libraryShelfFilters', normalizeLibraryShelfFilters(shelfFilters));
   saveLocalIfChanged('libraryTagFacetMinCount', normalizeLibraryTagFacetMinCount(state.libraryTagFacetMinCount));
   saveLocalIfChanged('libraryShelfDensity', ['compact','default','large'].includes(state.libraryShelfDensity) ? state.libraryShelfDensity : 'default');
 }
 
-export function persistProgress(state,options={}){state.progressPersistence={pass:'v612-progress-persistence-status-pass',indexedDbPending:true,updatedAt:Date.now()};const persistencePromise=loadProgressPersistence().then(({persistProgressState})=>persistProgressState(state,options)).catch(error=>{state.progressPersistence={...(state.progressPersistence||{}),localSaved:false,indexedDbPending:false,indexedDbSaved:false,indexedDbError:error?.message||String(error),updatedAt:Date.now()};return{localSaved:false,localCompacted:false,localBytes:0,idbError:error}});return{pending:true,persistencePromise}}
+export function persistProgress(state, options = {}) {
+  const recentSaved = saveRecentProgressSnapshot(options.recentSnapshot || state.progress?.lastRead);
+  state.progressPersistence = { pass:'v612-progress-persistence-status-pass', localSaved:recentSaved, indexedDbPending:true, updatedAt:Date.now() };
+  const persistencePromise = loadProgressPersistence().then(({ persistProgressState }) => persistProgressState(state, options)).catch(error => {
+    state.progressPersistence = { ...state.progressPersistence, localSaved:recentSaved, indexedDbPending:false, indexedDbSaved:false, indexedDbError:error?.message || String(error), updatedAt:Date.now() };
+    return { localSaved:recentSaved, localCompacted:true, localBytes:0, idbError:error };
+  });
+  return { pending:true, localSaved:recentSaved, persistencePromise };
+}

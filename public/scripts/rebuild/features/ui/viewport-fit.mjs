@@ -14,24 +14,80 @@ const SAFE_AREA_COLLISION_FIT_PASS = 'v462-safe-area-collision-fit-pass';
 const SAFE_AREA_ITERATIVE_COLLISION_FIT_PASS = 'v464-safe-area-iterative-collision-fit-pass';
 const SAFE_AREA_STRICT_COLLISION_TRIM_PASS = 'v465-safe-area-strict-collision-trim-pass';
 const SAFE_AREA_BADGE_ONLY_COLLISION_PASS = 'v471-safe-area-badge-only-collision-pass';
+const SAFE_AREA_PROGRESS_COLLISION_THROTTLE_PASS = 'v850-safe-area-progress-collision-throttle-pass';
+const SAFE_AREA_PROGRESS_COLLISION_INTERVAL_MS = 250;
+// Passive resize/scroll events can fire repeatedly without changing the rounded
+// viewport or active safe-area configuration (notably on Android browser chrome).
+const PASSIVE_VIEWPORT_REASONS = new Set(['window-resize', 'visual-viewport-resize', 'visual-viewport-scroll']);
+const VIEWPORT_CSS_METRICS = [
+  ['--app-vh','visualHeight'], ['--app-vw','visualWidth'],
+  ['--viewport-offset-top','offsetTop'], ['--viewport-offset-left','offsetLeft'],
+  ['--viewport-bottom-occlusion','bottomOcclusion'],
+  ['--safe-browser-top-extra','safeTopExtra'], ['--safe-browser-bottom-extra','safeBottomExtra'],
+  ['--safe-browser-auto-top-extra','autoTopExtra'], ['--safe-browser-auto-bottom-extra','autoBottomExtra'],
+  ['--reader-nav-gap','readerNavGap']
+];
+
+function viewportRenderKey(metrics) {
+  return [metrics.layoutWidth, metrics.layoutHeight, metrics.visualWidth, metrics.visualHeight,
+    metrics.offsetTop, metrics.offsetLeft, metrics.bottomOcclusion, metrics.safeTopExtra,
+    metrics.safeBottomExtra, metrics.autoTopExtra, metrics.autoBottomExtra,
+    metrics.readerNavGap, metrics.displayMode, Number(metrics.isBrowserFullscreen),
+    Number(metrics.isStandalone), metrics.safeContextKey, metrics.activeSafeProfileId,
+    metrics.selectedSafeProfileId, Number(metrics.usingLiveSafePrefs)].join('|');
+}
+
 
 export function installViewportFit(app, { on } = {}) {
+  app.viewportFit?.dispose?.();
   let scheduled = 0;
-  const refresh = reason => {
+  let disposed = false;
+  let pagePaused = false;
+  let pendingReason = '';
+  let pendingPassive = false;
+  const seriesTimers = new Set();
+  const disposers = [];
+  const cancel = () => {
     if (scheduled) window.cancelAnimationFrame?.(scheduled);
+    scheduled = 0;
+    seriesTimers.forEach(timer => window.clearTimeout(timer));
+    seriesTimers.clear();
+    if (app.state.safeAreaCollisionFitRaf) window.cancelAnimationFrame?.(app.state.safeAreaCollisionFitRaf);
+    app.state.safeAreaCollisionFitRaf = 0;
+    window.clearTimeout(app.state.safeAreaProgressCollisionFitTimer);
+    app.state.safeAreaProgressCollisionFitTimer = 0;
+  };
+  const refresh = (reason, passive = PASSIVE_VIEWPORT_REASONS.has(reason)) => {
+    if (disposed || pagePaused || document.hidden) return;
+    // A resize in the same frame must not erase an explicit settings refit.
+    if (scheduled && !pendingPassive && passive) return;
+    pendingReason = reason;
+    pendingPassive = passive;
+    if (scheduled) return;
     scheduled = window.requestAnimationFrame?.(() => {
       scheduled = 0;
-      applyViewportFit(app, reason);
+      if (!disposed && !pagePaused && !document.hidden) applyViewportFit(app, pendingReason, pendingPassive);
     }) || 0;
-    if (!scheduled) applyViewportFit(app, reason);
+    if (!scheduled) applyViewportFit(app, pendingReason, pendingPassive);
   };
   const refreshSeries = (reason, delays = [0, 120, 300, 700, 1200]) => {
-    delays.forEach(delay => window.setTimeout(() => refresh(`${reason}-${delay}`), delay));
+    seriesTimers.forEach(timer => window.clearTimeout(timer));
+    seriesTimers.clear();
+    if (disposed || pagePaused || document.hidden) return;
+    delays.forEach(delay => {
+      if (delay === 0) { refresh(`${reason}-0`); return; }
+      // The first pass refits content. Later probes only apply changed metrics.
+      const timer = window.setTimeout(() => { seriesTimers.delete(timer); refresh(`${reason}-${delay}`, true); }, delay);
+      seriesTimers.add(timer);
+    });
   };
 
-  const listen = typeof on === 'function'
-    ? on
-    : (target, type, handler, options) => target?.addEventListener(type, handler, options);
+  const listen = (target, type, handler, options) => {
+    if (!target) return;
+    if (typeof on === 'function') on(target, type, handler, options);
+    else target.addEventListener(type, handler, options);
+    disposers.push(() => target.removeEventListener(type, handler, options));
+  };
 
   listen(window, 'resize', () => refresh('window-resize'), { passive: true });
   listen(window, 'orientationchange', () => refreshSeries('orientationchange', [0, 160, 360, 800]), { passive: true });
@@ -39,41 +95,56 @@ export function installViewportFit(app, { on } = {}) {
   listen(document, 'webkitfullscreenchange', () => refreshSeries('webkitfullscreenchange'));
   listen(window, 'txt-reader-pseudo-fullscreen-change', () => refreshSeries('pseudo-fullscreen-change', [0, 80, 180, 360, 720]));
   listen(window, 'txt-reader-safe-area-content-change', () => scheduleSafeAreaCollisionFit(app, 'safe-area-content-change'));
+  listen(document, 'visibilitychange', () => { if (document.hidden) cancel(); else refreshSeries('visible', [0, 120, 300]); });
+  listen(window, 'pagehide', () => { pagePaused = true; cancel(); });
+  listen(window, 'pageshow', event => { if (pagePaused || event.persisted) { pagePaused = false; refreshSeries('pageshow'); } });
   if (window.visualViewport) {
     listen(window.visualViewport, 'resize', () => refresh('visual-viewport-resize'), { passive: true });
     listen(window.visualViewport, 'scroll', () => refresh('visual-viewport-scroll'), { passive: true });
   }
 
-  app.viewportFit = {
+  const controller = {
     refresh,
-    measure: () => measureViewportFit(app)
+    measure: () => measureViewportFit(app),
+    dispose: () => {
+      disposed = true;
+      cancel();
+      disposers.splice(0).forEach(dispose => dispose());
+      if (app.viewportFit === controller) delete app.viewportFit;
+    }
   };
+  app.viewportFit = controller;
   refresh('install');
   return app.viewportFit;
 }
 
-export function applyViewportFit(app, reason = '') {
+export function applyViewportFit(app, reason = '', passive = PASSIVE_VIEWPORT_REASONS.has(reason)) {
   const metrics = measureViewportFit(app);
+  const state = app.state || (app.state = {});
+  const renderKey = viewportRenderKey(metrics);
+  // Explicit refreshes remain authoritative: e.g. settings changes or a bar
+  // whose text changed at the same viewport size must still be inspected.
+  if (passive && state.viewportFitRenderKey === renderKey && state.viewportFit) {
+    state.viewportFitNoopEvents = Math.min(1000000, (state.viewportFitNoopEvents || 0) + 1);
+    return state.viewportFit;
+  }
   const root = document.documentElement;
   const body = document.body;
   const style = root.style;
-  style.setProperty('--app-vh', `${metrics.visualHeight}px`);
-  style.setProperty('--app-vw', `${metrics.visualWidth}px`);
-  style.setProperty('--viewport-offset-top', `${metrics.offsetTop}px`);
-  style.setProperty('--viewport-bottom-occlusion', `${metrics.bottomOcclusion}px`);
-  style.setProperty('--safe-browser-top-extra', `${metrics.safeTopExtra}px`);
-  style.setProperty('--safe-browser-bottom-extra', `${metrics.safeBottomExtra}px`);
-  style.setProperty('--safe-browser-auto-top-extra', `${metrics.autoTopExtra}px`);
-  style.setProperty('--safe-browser-auto-bottom-extra', `${metrics.autoBottomExtra}px`);
-  style.setProperty('--reader-nav-gap', `${metrics.readerNavGap}px`);
-  root.dataset.displayMode = metrics.displayMode;
-  root.dataset.viewportFit = metrics.isBrowserFullscreen ? 'browser-fullscreen' : metrics.displayMode;
+  for (const [cssVar, metric] of VIEWPORT_CSS_METRICS) {
+    const value = `${metrics[metric]}px`;
+    if (typeof style.getPropertyValue !== 'function' || style.getPropertyValue(cssVar) !== value) style.setProperty(cssVar, value);
+  }
+  const viewportFit = metrics.isBrowserFullscreen ? 'browser-fullscreen' : metrics.displayMode;
+  if (root.dataset.displayMode !== metrics.displayMode) root.dataset.displayMode = metrics.displayMode;
+  if (root.dataset.viewportFit !== viewportFit) root.dataset.viewportFit = viewportFit;
   body?.classList.toggle('browser-fullscreen-fit', metrics.isBrowserFullscreen);
   body?.classList.toggle('standalone-fit', metrics.isStandalone);
-  app.state.viewportFit = recordViewportSample(app, { ...metrics, reason, updatedAt: Date.now() });
-  applySafeAreaCollisionFit(app, app.state.viewportFit, reason);
-  try { window.dispatchEvent(new CustomEvent('txt-reader-viewport-fit', { detail: app.state.viewportFit })); } catch {}
-  return app.state.viewportFit;
+  state.viewportFitRenderKey = renderKey;
+  state.viewportFit = recordViewportSample(app, { ...metrics, reason, updatedAt: Date.now() });
+  applySafeAreaCollisionFit(app, state.viewportFit, reason);
+  try { window.dispatchEvent(new CustomEvent('txt-reader-viewport-fit', { detail: state.viewportFit })); } catch {}
+  return state.viewportFit;
 }
 
 export function measureViewportFit(app) {
@@ -83,9 +154,11 @@ export function measureViewportFit(app) {
   const visualWidth = Math.round(Math.max(1, Number(vv?.width) || layoutWidth));
   const visualHeight = Math.round(Math.max(1, Number(vv?.height) || layoutHeight));
   const offsetTop = Math.max(0, Math.round(Number(vv?.offsetTop) || 0));
+  const offsetLeft = Math.max(0, Math.round(Number(vv?.offsetLeft) || 0));
   const bottomOcclusion = Math.max(0, Math.round(layoutHeight - visualHeight - offsetTop));
   const isStandalone = isStandaloneDisplay();
-  const isFullscreen = !!document.fullscreenElement;
+  const isPseudoFullscreen = document.body?.classList?.contains('fullscreen-fallback') === true;
+  const isFullscreen = !!(document.fullscreenElement || document.webkitFullscreenElement) || isPseudoFullscreen;
   const isCoarse = !!window.matchMedia?.('(pointer: coarse)')?.matches;
   const isNarrow = Math.min(layoutWidth, layoutHeight) <= 900;
   const isMobile = !!app?.isMobileProfile || isCoarse || isNarrow;
@@ -101,16 +174,17 @@ export function measureViewportFit(app) {
   const manualTop = clamp(source.safeTopInsetExtra == null ? 0 : source.safeTopInsetExtra, SAFE_TOP_MIN, SAFE_TOP_MAX);
   const manualBottom = clamp(source.safeBottomInsetExtra == null ? 0 : source.safeBottomInsetExtra, SAFE_BOTTOM_MIN, SAFE_BOTTOM_MAX);
   const autoTopExtra = autoFit && isBrowserFullscreen ? MOBILE_FULLSCREEN_TOP_FALLBACK : 0;
-  const autoBottomExtra = autoFit
-    ? Math.max(bottomOcclusion, isBrowserFullscreen ? MOBILE_FULLSCREEN_BOTTOM_FALLBACK : 0)
-    : 0;
-  const safeTopExtra = Math.max(0, Math.round(autoTopExtra + manualTop));
-  const safeBottomExtra = Math.max(0, Math.round(autoBottomExtra + manualBottom));
+  // The app already uses visualHeight. Adding its occluded part again doubles
+  // keyboard/browser-chrome space and can consume the entire reading viewport.
+  const autoBottomExtra = autoFit && isBrowserFullscreen ? MOBILE_FULLSCREEN_BOTTOM_FALLBACK : 0;
+  const safeTopExtra = Math.round(autoTopExtra + manualTop);
+  const safeBottomExtra = Math.round(autoBottomExtra + manualBottom);
   const readerNavGap = isBrowserFullscreen ? Math.max(MOBILE_FULLSCREEN_READER_NAV_GAP, Math.round(safeBottomExtra * 0.45)) : 0;
   return {
     displayMode,
     isStandalone,
     isFullscreen,
+    isPseudoFullscreen,
     isBrowserFullscreen,
     isMobile,
     layoutWidth,
@@ -118,6 +192,7 @@ export function measureViewportFit(app) {
     visualWidth,
     visualHeight,
     offsetTop,
+    offsetLeft,
     bottomOcclusion,
     autoFit,
     autoTopExtra,
@@ -199,11 +274,31 @@ function countStableTail(samples = []) {
 }
 
 export function scheduleSafeAreaCollisionFit(app, reason = '') {
-  if (!app) return;
+  if (!app || document.hidden) return;
   const state = app.state || (app.state = {});
+  const progressOnly = reason === 'safe-progress-update';
+  const now = Date.now();
+  if (progressOnly) {
+    const last = Number(state.safeAreaProgressCollisionFitAt) || 0;
+    const remaining = SAFE_AREA_PROGRESS_COLLISION_INTERVAL_MS - Math.max(0, now - last);
+    if (remaining > 0) {
+      if (!state.safeAreaProgressCollisionFitTimer) {
+        state.safeAreaProgressCollisionFitTimer = window.setTimeout?.(() => {
+          state.safeAreaProgressCollisionFitTimer = 0;
+          scheduleSafeAreaCollisionFit(app, 'safe-progress-update');
+        }, remaining) || 0;
+      }
+      state.safeAreaProgressCollisionThrottlePass = SAFE_AREA_PROGRESS_COLLISION_THROTTLE_PASS;
+      return;
+    }
+  } else if (state.safeAreaProgressCollisionFitTimer) {
+    window.clearTimeout?.(state.safeAreaProgressCollisionFitTimer);
+    state.safeAreaProgressCollisionFitTimer = 0;
+  }
   if (state.safeAreaCollisionFitRaf) return;
   const run = () => {
     state.safeAreaCollisionFitRaf = 0;
+    if (progressOnly) state.safeAreaProgressCollisionFitAt = Date.now();
     applySafeAreaCollisionFit(app, state.viewportFit || {}, reason || 'scheduled');
   };
   state.safeAreaCollisionFitRaf = window.requestAnimationFrame?.(run) || 0;
@@ -329,7 +424,7 @@ function getBrowserKey() {
 function isStandaloneDisplay() {
   try {
     const standalone = !!window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true;
-    const manifestFullscreen = !!window.matchMedia?.('(display-mode: fullscreen)')?.matches && !document.fullscreenElement;
+    const manifestFullscreen = !!window.matchMedia?.('(display-mode: fullscreen)')?.matches && !(document.fullscreenElement || document.webkitFullscreenElement);
     return standalone || manifestFullscreen;
   } catch {
     return false;

@@ -6,7 +6,7 @@
 *{box-sizing:border-box}
 html,body{height:100%;margin:0;background:var(--bg,#17191d);color:var(--text,#ebe3d9)}
 body{
-  display:flex;align-items:center;justify-content:center;padding:24px;
+  display:flex;align-items:center;justify-content:center;padding:calc(24px + var(--app-safe-top,0px)) 24px 24px;
   background:
     radial-gradient(circle at 18% 5%,color-mix(in srgb,var(--accent,#dca05d) 13%,transparent),transparent 34%),
     radial-gradient(circle at 86% 94%,color-mix(in srgb,var(--accent,#dca05d) 7%,transparent),transparent 32%),

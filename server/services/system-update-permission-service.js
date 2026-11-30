@@ -1,6 +1,8 @@
 'use strict';
 
-const TXT_READER_MULTI_SYSTEM_UPDATE_PERMISSION_PASS = 'v627-system-update-dual-permission-pass';
+const { hasSubAdminCapability, subAdminCapabilitiesForSession, TXT_READER_MULTI_SUBADMIN_CAPABILITY_ALLOWLIST_PASS, SUBADMIN_OPERATION_ALLOWLIST } = require('./subadmin-capability-service');
+
+const TXT_READER_MULTI_SYSTEM_UPDATE_PERMISSION_PASS = 'v787-system-update-subadmin-permission-pass';
 
 function hasUsableLibraryAccess(access = {}) {
   const mode = String(access && access.mode || 'none');
@@ -9,17 +11,21 @@ function hasUsableLibraryAccess(access = {}) {
 }
 
 function systemUpdateAuthorizationForSession(session, accountService) {
-  if (!session) return { allowed:false, reason:'login_required', libraryAccessAllowed:false, metadataAccessAllowed:false };
-  if (session.kind === 'owner') return { allowed:true, reason:'owner_full_access', libraryAccessAllowed:true, metadataAccessAllowed:true };
-  if (session.kind !== 'user') return { allowed:false, reason:'reader_user_session_required', libraryAccessAllowed:false, metadataAccessAllowed:false };
+  if (!session) return { allowed:false, reason:'login_required', subAdminAllowed:false, subAdminCapabilities:[], subAdminCapabilityPass:TXT_READER_MULTI_SUBADMIN_CAPABILITY_ALLOWLIST_PASS, libraryAccessAllowed:false, metadataAccessAllowed:false };
+  if (session.kind === 'owner') return { allowed:true, reason:'owner_full_access', subAdminAllowed:true, subAdminCapabilities:SUBADMIN_OPERATION_ALLOWLIST.slice(), subAdminCapabilityPass:TXT_READER_MULTI_SUBADMIN_CAPABILITY_ALLOWLIST_PASS, libraryAccessAllowed:true, metadataAccessAllowed:true };
+  if (session.kind !== 'user') return { allowed:false, reason:'reader_user_session_required', subAdminAllowed:false, subAdminCapabilities:[], subAdminCapabilityPass:TXT_READER_MULTI_SUBADMIN_CAPABILITY_ALLOWLIST_PASS, libraryAccessAllowed:false, metadataAccessAllowed:false };
   const snapshot = typeof accountService?.getUserAccessSnapshot === 'function' ? accountService.getUserAccessSnapshot(session.userId) : null;
   const libraryAccess = snapshot && snapshot.libraryAccess || session.libraryAccess || { mode:'none', folders:[] };
-  const appPermissions = snapshot && snapshot.appPermissions || session.appPermissions || { metadataAccess:false };
+  const appPermissions = snapshot && snapshot.appPermissions || session.appPermissions || { metadataAccess:false, subAdmin:false };
   const libraryAccessAllowed = hasUsableLibraryAccess(libraryAccess);
   const metadataAccessAllowed = appPermissions.metadataAccess === true;
+  const subAdminAllowed = hasSubAdminCapability(session, accountService, 'systemUpdate');
   return {
-    allowed:libraryAccessAllowed && metadataAccessAllowed,
-    reason:libraryAccessAllowed ? (metadataAccessAllowed ? 'dual_permission_granted' : 'metadata_permission_required') : 'library_permission_required',
+    allowed:subAdminAllowed,
+    reason:subAdminAllowed ? 'subadmin_permission_granted' : 'subadmin_permission_required',
+    subAdminAllowed,
+    subAdminCapabilities:subAdminCapabilitiesForSession(session, accountService),
+    subAdminCapabilityPass:TXT_READER_MULTI_SUBADMIN_CAPABILITY_ALLOWLIST_PASS,
     libraryAccessAllowed,
     metadataAccessAllowed
   };

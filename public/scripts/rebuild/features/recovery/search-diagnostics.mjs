@@ -1,3 +1,4 @@
+import {getUiLocale} from '../../core/ui-locale.mjs';
 import { CURRENT_BUILD_ID } from '../../version.mjs';
 import { MAX_SEARCH_TEXT_CACHE, buildSearchCoveragePreview } from '../search/matcher.mjs';
 
@@ -7,7 +8,7 @@ export const RECOVERY_SEARCH_DIAGNOSTICS_EXTRACTION_PASS = 'v157-recovery-search
 function formatRecoverySearchTs(ts) {
   const value = Number(ts) || 0;
   if (!value) return '-';
-  try { return new Date(value).toLocaleString(); } catch { return String(ts || '-'); }
+  try { return new Date(value).toLocaleString(getUiLocale()); } catch { return String(ts || '-'); }
 }
 
 export function getSearchTextCacheDiagnostics(app, coverage = null) {

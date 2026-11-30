@@ -1,7 +1,9 @@
+const { createLibraryCleanupBulkService } = require('../services/library-cleanup-bulk-service');
 const { createAsyncSafeRouter, getPublicApiError } = require('../utils/async-route');
 const { getSessionTokenFromReq } = require('../middleware/auth');
-const { OWNER_SESSION_KIND, TXT_READER_MULTI_OWNER_CONSOLE_PASS, TXT_READER_MULTI_FOLDER_MUTATION_ACCESS_PASS, TXT_READER_MULTI_FULL_SEARCH_PERMISSION_PASS, TXT_READER_MULTI_METADATA_ACCESS_PERMISSION_PASS } = require('../services/account-service');
+const { OWNER_SESSION_KIND, TXT_READER_MULTI_OWNER_CONSOLE_PASS, TXT_READER_MULTI_FOLDER_MUTATION_ACCESS_PASS, TXT_READER_MULTI_FULL_SEARCH_PERMISSION_PASS, TXT_READER_MULTI_METADATA_ACCESS_PERMISSION_PASS, TXT_READER_MULTI_SUBADMIN_PERMISSION_PASS } = require('../services/account-service');
 const { filterLibraryByAccess, normalizeLibraryAccess } = require('../services/library-access-service');
+const { readLibraryForRequest, hasLibraryRequestReader } = require('../services/library-request-access');
 const { buildAdminLibraryTreeFromNovels } = require('../services/admin-library-tree-service');
 const {
   LIBRARY_CLEANUP_PLAN_PASS,
@@ -96,6 +98,7 @@ function createAdminUsersRouter(options = {}) {
     fingerprintService:libraryContentFingerprintService,
     preferenceService:libraryVariantPreferenceService
   }) : null;
+  const bulkCleanup = libraryService ? createLibraryCleanupBulkService({ libraryService, cleanupService:libraryCleanupService, getFileopsService:options.getFileopsService, journalPath:options.cleanupJournalPath, preferenceService:libraryVariantPreferenceService, onComplete:result=>appendAudit(auditLogService, null, 'admin.library_cleanup.bulk_complete', {}, {jobId:result.id,status:result.status,movedCount:result.movedCount,skippedCount:result.skippedCount}) }) : null;
   const libraryOrganizationService = libraryService ? createLibraryOrganizationService({ libraryService, metadataService }) : null;
 
   router.get('/admin/users/status', ownerOnly, (req, res) => {
@@ -110,21 +113,25 @@ function createAdminUsersRouter(options = {}) {
       userCount: accountService.listUsers().length,
       libraryAccess: { modes: ['none', 'all', 'folders'], folderModeIncludesChildren: true, folderTreeEndpoint: '/api/admin/library-tree' },
       folderMutationAccess: { fields: ['moveFolders', 'deleteFolders'], mustBeSubsetOfLibraryAccess: true, sourceFolderIncludesChildren: true, sourceMustBeInsideLibraryAccess: true, moveTargetMustBeInsideLibraryAccess: true, userDeleteConfirmPattern: 'DELETE:<categoryPath>', fileopsPass: TXT_READER_MULTI_FOLDER_MUTATION_ACCESS_PASS },
-      appPermissions: { fields: ['fullSearch', 'metadataAccess'], fullSearchDefault: true, metadataAccessDefault: false, pass: TXT_READER_MULTI_FULL_SEARCH_PERMISSION_PASS, metadataPass: TXT_READER_MULTI_METADATA_ACCESS_PERMISSION_PASS },
+      appPermissions: { fields: ['fullSearch', 'metadataAccess', 'subAdmin', 'features'], featureGroups:require('../services/feature-permissions').GROUPS, fullSearchDefault: true, metadataAccessDefault: false, subAdminDefault:false, pass: TXT_READER_MULTI_FULL_SEARCH_PERMISSION_PASS, metadataPass: TXT_READER_MULTI_METADATA_ACCESS_PERMISSION_PASS, subAdminPass:TXT_READER_MULTI_SUBADMIN_PERMISSION_PASS },
       userStateManagement: { exportEndpoint: '/api/admin/users/:userId/state/export', resetEndpoint: '/api/admin/users/:userId/state/reset', resetConfirmText: 'RESET' },
       userStateSnapshots: { listEndpoint: '/api/admin/users/:userId/state/snapshots', downloadEndpoint: '/api/admin/users/:userId/state/snapshots/:snapshotId', restoreEndpoint: '/api/admin/users/:userId/state/snapshots/:snapshotId/restore', restoreConfirmText: 'RESTORE', pass: TXT_READER_MULTI_USER_STATE_SNAPSHOT_ROUTE_PASS },
       userDeletion: { endpoint: '/api/admin/users/:userId', method: 'DELETE', confirmPattern: 'DELETE:<username>', stateActions: ['preserve', 'reset'], pass: TXT_READER_MULTI_ACCOUNT_DELETE_ROUTE_PASS },
       userSessionManagement: { revokeEndpoint: '/api/admin/users/:userId/sessions/revoke', method: 'POST', confirmText: 'REVOKE', pass: TXT_READER_MULTI_USER_SESSION_REVOKE_ROUTE_PASS },
-      auditLog: { pass: 'v395-audit-log-service-pass', events: ['admin.user.create','admin.user.update','admin.user.password_reset','admin.user.state_export','admin.user.state_reset','admin.user.state_snapshot_create','admin.user.state_snapshot_download','admin.user.state_snapshot_restore','admin.user.delete','admin.user.sessions_revoke','admin.user.library_preview_compare','admin.library_cleanup.script_generate','admin.library_organization.script_generate','admin.signup_code.create','admin.signup_code.update','admin.signup_code.delete','auth.register.success','auth.register.failed','auth.password_change.success','auth.password_change.failed','font.upload','font.delete','library.folder.move','library.folder.delete'] },
+      auditLog: { pass: 'v395-audit-log-service-pass', events: ['admin.user.create','admin.user.update','admin.user.password_reset','admin.user.state_export','admin.user.state_reset','admin.user.state_snapshot_create','admin.user.state_snapshot_download','admin.user.state_snapshot_restore','admin.user.delete','admin.user.sessions_revoke','admin.user.library_preview_compare','admin.library_cleanup.script_generate','admin.library_cleanup.bulk_preview','admin.library_cleanup.bulk_apply','admin.library_cleanup.bulk_cancel','admin.library_cleanup.bulk_complete','admin.library_organization.script_generate','admin.signup_code.create','admin.signup_code.update','admin.signup_code.delete','auth.register.success','auth.register.failed','auth.password_change.success','auth.password_change.failed','font.upload','font.delete','library.folder.move','library.folder.delete'] },
       diagnostics: { endpoint: '/api/admin/diagnostics', method: 'GET', pass: 'v395-admin-diagnostics-pass' },
       accessPreviewCompare: { endpoint: '/api/admin/users/:userId/library-preview/compare', method: 'POST', pass: TXT_READER_MULTI_ACCESS_PREVIEW_COMPARE_PASS },
-      signupCodes: { endpoint: '/api/admin/signup-codes', registerEndpoint: '/api/register', pass: TXT_READER_MULTI_SIGNUP_CODE_ADMIN_PASS, storesRawCode: false, defaultMaxUses: 1, appPermissions: { fields: ['fullSearch', 'metadataAccess'], fullSearchDefault: true, metadataAccessDefault: false, pass: TXT_READER_MULTI_FULL_SEARCH_PERMISSION_PASS, metadataPass: TXT_READER_MULTI_METADATA_ACCESS_PERMISSION_PASS } },
+      signupCodes: { endpoint: '/api/admin/signup-codes', registerEndpoint: '/api/register', pass: TXT_READER_MULTI_SIGNUP_CODE_ADMIN_PASS, storesRawCode: false, defaultMaxUses: 1, appPermissions: { fields: ['fullSearch', 'metadataAccess'], fullSearchDefault: true, metadataAccessDefault: false, subAdminAssignable:false, pass: TXT_READER_MULTI_FULL_SEARCH_PERMISSION_PASS, metadataPass: TXT_READER_MULTI_METADATA_ACCESS_PERMISSION_PASS, subAdminPass:TXT_READER_MULTI_SUBADMIN_PERMISSION_PASS } },
       passwordOperations: { ownerResetEndpoint: '/api/admin/users/:userId/password', selfChangeEndpoint: '/api/account/password', pass: TXT_READER_MULTI_PASSWORD_OPERATIONS_ROUTE_PASS, ownerTemporaryPasswordSupported: true, selfChangePolicy: { currentSessionKept: true, otherSessionsRevoked: true } },
       libraryCleanup: {
         planEndpoint:'/api/admin/library-cleanup/plan',
         scriptEndpoint:'/api/admin/library-cleanup/script',
         relations:['duplicate-copy', 'superseded', 'alternate-edition', 'suspected-match'],
         preferenceEndpoint:'/api/admin/library-cleanup/preferences',
+        bulkTrashEndpoint:'/api/admin/library-cleanup/bulk/apply',
+        bulkPreviewEndpoint:'/api/admin/library-cleanup/bulk/preview',
+        bulkStatusEndpoint:'/api/admin/library-cleanup/bulk/status',
+        permanentDeletion:false,
         destructiveInBrowser:false,
         pass:LIBRARY_CLEANUP_SCRIPT_PASS
       },
@@ -188,7 +195,7 @@ function createAdminUsersRouter(options = {}) {
     try {
       const user = accountService.findUserById(req.params.userId);
       if (!user) return res.status(404).json({ ok:false, error:'USER_NOT_FOUND', message:'사용자를 찾을 수 없습니다.' });
-      const library = typeof libraryService.getLibraryCachedForRequestAsync === 'function' ? await libraryService.getLibraryCachedForRequestAsync() : typeof libraryService.getLibraryCachedAsync === 'function' ? await libraryService.getLibraryCachedAsync() : libraryService.getLibraryCached();
+      const library = await readLibraryForRequest(libraryService);
       const accessible = filterLibraryByAccess(library, user.libraryAccess || { mode:'none', folders:[] });
       return res.json({
         ok:true,
@@ -211,7 +218,7 @@ function createAdminUsersRouter(options = {}) {
     try {
       const user = requireUserExists(accountService, req.params.userId, res);
       if (!user) return;
-      const library = typeof libraryService.getLibraryCachedForRequestAsync === 'function' ? await libraryService.getLibraryCachedForRequestAsync() : typeof libraryService.getLibraryCachedAsync === 'function' ? await libraryService.getLibraryCachedAsync() : libraryService.getLibraryCached();
+      const library = await readLibraryForRequest(libraryService);
       const currentAccess = summarizeAccess(user.libraryAccess || { mode:'none', folders:[] });
       const proposedAccess = summarizeAccess(req.body && req.body.libraryAccess || user.libraryAccess || { mode:'none', folders:[] });
       const currentAccessible = filterLibraryByAccess(library, currentAccess);
@@ -323,9 +330,9 @@ function createAdminUsersRouter(options = {}) {
 
   router.get('/admin/library-tree', ownerOnly, async (req, res) => {
     setNoStore(res);
-    if (!libraryService || typeof libraryService.getLibraryCached !== 'function') return res.status(503).json({ ok: false, error: 'library_tree_unavailable' });
+    if (!hasLibraryRequestReader(libraryService)) return res.status(503).json({ ok: false, error: 'library_tree_unavailable' });
     try {
-      const novels = typeof libraryService.getLibraryCachedForRequestAsync === 'function' ? await libraryService.getLibraryCachedForRequestAsync() : typeof libraryService.getLibraryCachedAsync === 'function' ? await libraryService.getLibraryCachedAsync() : libraryService.getLibraryCached();
+      const novels = await readLibraryForRequest(libraryService);
       return res.json({ ok: true, libraryTree: buildAdminLibraryTreeFromNovels(novels) });
     } catch (err) {
       return sendAdminError(res, err, 'library tree request failed');
@@ -380,6 +387,20 @@ function createAdminUsersRouter(options = {}) {
       return sendAdminError(res, error, 'library cleanup plan failed');
     }
   });
+
+  for (const action of ['preview','apply','cancel','resume']) {
+    router.post('/admin/library-cleanup/bulk/' + action, ownerOnly, requireSameOrigin, requireCsrf, async (req,res) => {
+      setNoStore(res);
+      if (!bulkCleanup) return res.status(503).json({ok:false,error:'library_cleanup_unavailable'});
+      try {
+        const result = await bulkCleanup[action](req.body || {});
+        appendAudit(auditLogService, req, 'admin.library_cleanup.bulk_' + action, {}, {jobId:result.id,status:result.status,total:result.total});
+        return res.status(action === 'cancel' ? 200 : 202).json({ok:true,...result});
+      } catch(error) {return sendAdminError(res,error,'library cleanup failed');}
+    });
+  }
+  router.get('/admin/library-cleanup/bulk/status', ownerOnly, async (req,res) => {setNoStore(res);await bulkCleanup?.ready;return res.json({ok:true,...(bulkCleanup ? bulkCleanup.status() : {status:'idle'})});});
+  router.get('/admin/library-cleanup/bulk/report', ownerOnly, async (req,res) => {setNoStore(res);await bulkCleanup?.ready;return res.json({ok:true,...(bulkCleanup ? bulkCleanup.report() : {status:'idle'})});});
 
   router.get('/admin/library-cleanup/status', ownerOnly, async (req, res) => {
     setNoStore(res);
@@ -529,6 +550,7 @@ function createAdminUsersRouter(options = {}) {
     return accountService.resetPassword(req.params.userId, req.body && req.body.password, done);
   });
 
+  router.stopLibraryCleanup=()=>bulkCleanup?.stop();
   return router;
 }
 

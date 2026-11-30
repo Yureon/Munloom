@@ -2,10 +2,10 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { NORMALIZATION_ALGORITHM_VERSION, CHUNK_INDEX_ALGORITHM_VERSION } = require('./normalized-content-cache');
-const { atomicWriteFileAsync, atomicWriteFileSync } = require('../repositories/json-file-store');
+const { splitContentBlocks, CONTENT_BLOCK_SEGMENTATION_VERSION } = require('./content-block-segmentation');
+const { atomicWriteFileAsync } = require('../repositories/json-file-store');
+const { readLibraryForRequest } = require('./library-request-access');
 
-const MAX_BLOCK_CHARS = 1200;
-const MIN_BLOCK_CHARS = 420;
 const DEFAULT_MANIFEST_CACHE_MAX = 48;
 const BLOCK_MANIFEST_CACHE_STATUS_PASS = 'v436-block-manifest-cache-status-pass';
 const BLOCK_MANIFEST_CACHE_STRATEGY_PASS = 'v439-block-manifest-cache-strategy-pass';
@@ -19,6 +19,7 @@ const BLOCK_MANIFEST_BLOCK_CHAR_RANGES_PASS = 'v482-block-manifest-block-char-ra
 const BLOCK_MANIFEST_COORDINATE_VERSION = 2;
 const BLOCK_MANIFEST_FOLDER_BUILD_THROTTLE_PASS = 'v540-block-manifest-folder-build-throttle-pass';
 const BLOCK_MANIFEST_ASYNC_IO_PASS = 'v591-block-manifest-async-io-pass';
+const BLOCK_MANIFEST_INDEXED_BLOCK_RANGES_PASS = 'v818-block-manifest-indexed-block-ranges-pass';
 const FOLDER_BLOCK_MANIFEST_WINDOW_PASS = 'v544-folder-block-manifest-window-cache-pass';
 const DEFAULT_FOLDER_SIGNATURE_CACHE_TTL_MS = 0;
 const DEFAULT_FOLDER_MANIFEST_HOT_CACHE_TTL_MS = 0;
@@ -26,51 +27,7 @@ const DEFAULT_FOLDER_BUILD_YIELD_EVERY = 25;
 const DEFAULT_FOLDER_RUNTIME_CACHE_MAX = 24;
 const DEFAULT_FOLDER_BLOCK_MANIFEST_RADIUS = 5;
 const MAX_FOLDER_BLOCK_MANIFEST_RADIUS = 200;
-
-function splitContentBlocks(content, signal = null) {
-  assertNotAborted(signal);
-  const text = String(content || '').replace(/\r\n?/g, '\n');
-  if (!text.trim()) return [{ index: 0, start: 0, end: 0, text: '(빈 블럭)' }];
-  const blocks = [];
-  const re = /\n{2,}/g;
-  let last = 0;
-  let match;
-  let blockIndex = 0;
-  const pushParagraph = (paragraph, offset) => {
-    assertNotAborted(signal);
-    if (!paragraph.trim()) return;
-    let pos = 0;
-    while (pos < paragraph.length) {
-      assertNotAborted(signal);
-      const remaining = paragraph.length - pos;
-      let cut = remaining <= MAX_BLOCK_CHARS ? remaining : findSplitPoint(paragraph, pos, Math.min(paragraph.length, pos + MAX_BLOCK_CHARS));
-      if (cut < MIN_BLOCK_CHARS && remaining > MAX_BLOCK_CHARS) cut = Math.min(MAX_BLOCK_CHARS, remaining);
-      const part = paragraph.slice(pos, pos + cut);
-      blocks.push({ index: blockIndex++, start: offset + pos, end: offset + pos + part.length, text: part });
-      pos += cut;
-      while (paragraph[pos] === '\n') pos += 1;
-    }
-  };
-  while ((match = re.exec(text))) {
-    assertNotAborted(signal);
-    pushParagraph(text.slice(last, match.index), last);
-    last = re.lastIndex;
-  }
-  pushParagraph(text.slice(last), last);
-  return blocks.length ? blocks : [{ index: 0, start: 0, end: text.length, text }];
-}
-
-function findSplitPoint(text, start, hardEnd) {
-  const slice = text.slice(start, hardEnd);
-  const candidates = ['\n', '다.', '요.', '까.', '죠.', '!”', '!"', '?"', '. ', '! ', '? ', ' '];
-  let best = -1;
-  for (const token of candidates) {
-    const idx = slice.lastIndexOf(token);
-    if (idx > best) best = idx + token.length;
-    if (best >= MIN_BLOCK_CHARS) break;
-  }
-  return best >= MIN_BLOCK_CHARS ? best : hardEnd - start;
-}
+const MISSING_FILE_STAT_SIGNATURE = '0:0:0:0';
 
 function sha1(value) {
   return crypto.createHash('sha1').update(String(value || '')).digest('hex');
@@ -114,6 +71,27 @@ function waitForPromiseWithAbort(promise, signal) {
   });
 }
 
+function startManifestTask(inflight, key, build) {
+  const controller = new AbortController();
+  const task = { controller, waiters:0, settled:false };
+  task.promise = Promise.resolve().then(() => build(controller.signal, task)).finally(() => {
+    task.settled = true;
+    if (key && inflight.get(key) === task) inflight.delete(key);
+  });
+  if (key) inflight.set(key, task);
+  return task;
+}
+
+async function waitForManifestTask(task, signal) {
+  task.waiters++;
+  try {
+    return await waitForPromiseWithAbort(task.promise, signal);
+  } finally {
+    task.waiters--;
+    if (!task.waiters && !task.settled) task.controller.abort();
+  }
+}
+
 function createBlockManifestService(options = {}) {
   const libraryPath = options.libraryPath;
   const libraryService = options.libraryService;
@@ -123,6 +101,7 @@ function createBlockManifestService(options = {}) {
   const folderSignatureCache = new Map();
   const folderManifestInflight = new Map();
   const episodeManifestInflight = new Map();
+  const persistedEpisodeManifests = new WeakSet();
   const manifestCacheMetrics = {
     manifestCacheHits: 0,
     manifestCacheMisses: 0,
@@ -163,7 +142,11 @@ function createBlockManifestService(options = {}) {
     asyncStatSignatureCalls: 0,
     asyncDiskReadCalls: 0,
     asyncDiskWriteCalls: 0,
-    asyncSignatureConcurrencyPeak: 0
+    asyncSignatureConcurrencyPeak: 0,
+    indexedBlockRangeManifestBuilds: 0,
+    indexedBlockRangeChunks: 0,
+    indexedBlockRangeChunkReadsAvoided: 0,
+    indexedBlockRangeFallbackBuilds: 0
   };
   const manifestDiskCacheDir = options.manifestDiskCacheDir || null;
   const manifestCacheMax = Math.max(0, Number(options.manifestCacheMax) || DEFAULT_MANIFEST_CACHE_MAX);
@@ -182,13 +165,12 @@ function createBlockManifestService(options = {}) {
   function findNovelById(novelId, libraryInput = null) {
     const id = String(novelId || '').trim();
     if (!id) return null;
-    const library = Array.isArray(libraryInput) ? libraryInput : libraryService.getLibraryCached();
+    const library = Array.isArray(libraryInput) ? libraryInput : [];
     if (typeof libraryService.getNovelByIdCached === 'function') return libraryService.getNovelByIdCached(id, library);
     return library.find(novel => novel && String(novel.id || '') === id) || null;
   }
 
-  function resolveSingleFileNovel(novelId, libraryInput = null) {
-    const novel = findNovelById(novelId, libraryInput);
+  function resolveSingleFileNovel(novel) {
     if (!novel) return { status: 404, body: { error: 'Not found' } };
     if (novel.isMultiFile) return { status: 400, body: { error: 'Use episode endpoint' } };
     if (!novel.singlePath) return { status: 404, body: { error: 'Path not found' } };
@@ -201,11 +183,10 @@ function createBlockManifestService(options = {}) {
     };
   }
 
-  function resolveEpisode(novelId, episodeId, libraryInput = null) {
-    const novel = findNovelById(novelId, libraryInput);
+  function resolveEpisode(novel, episodeId, authorizedEpisode) {
     if (!novel) return { status: 404, body: { error: 'Novel not found' } };
 
-    const episode = (novel.episodes || []).find(e => e && e.id === episodeId);
+    const episode = authorizedEpisode || (novel.episodes || []).find(e => e && e.id === episodeId);
     if (!episode) return { status: 404, body: { error: 'Episode not found' } };
     if (!episode.path) return { status: 404, body: { error: 'Path not found' } };
 
@@ -224,44 +205,31 @@ function createBlockManifestService(options = {}) {
     return path.join(libraryPath, relPath);
   }
 
-  function resolveNovel(novelId, libraryInput = null) {
-    const novel = findNovelById(novelId, libraryInput);
-    if (!novel) return { status: 404, body: { error: 'Not found' } };
-    return { novel };
-  }
-
   async function getSingleManifest(novelId, query = {}, requestOptions = {}) {
-    const library = typeof libraryService.getLibraryCachedForRequestAsync === 'function'
-      ? await libraryService.getLibraryCachedForRequestAsync()
-      : typeof libraryService.getLibraryCachedAsync === 'function'
-        ? await libraryService.getLibraryCachedAsync()
-        : libraryService.getLibraryCached();
-    const base = resolveNovel(novelId, library);
-    if (base.status) return base;
+    assertNotAborted(requestOptions.signal);
+    // Use the same catalog record the HTTP route authorized.
+    const novel = requestOptions.novel || findNovelById(novelId, await readLibraryForRequest(libraryService, requestOptions));
+    if (!novel) return { status: 404, body: { error: 'Not found' } };
     const preprocessOptions = contentService.parsePreprocessOptionsFromQuery(query);
-    if (base.novel && base.novel.isMultiFile) {
-      const body = await buildMultiFileManifest(base.novel, preprocessOptions, { query, signal: requestOptions.signal });
-      return { status: 200, body };
+    if (novel.isMultiFile) {
+      const body = await buildMultiFileManifest(novel, preprocessOptions, { query, signal: requestOptions.signal });
+      return { status: 200, body:Object.freeze(body) };
     }
 
-    const resolved = resolveSingleFileNovel(novelId, library);
+    const resolved = resolveSingleFileNovel(novel);
     if (resolved.status) return resolved;
     const body = await buildManifest(resolved, preprocessOptions, null, { signal: requestOptions.signal });
-    return { status: 200, body };
+    return { status: 200, body:Object.freeze(body) };
   }
 
   async function getEpisodeManifest(novelId, episodeId, query = {}, requestOptions = {}) {
     assertNotAborted(requestOptions.signal);
-    const library = typeof libraryService.getLibraryCachedForRequestAsync === 'function'
-      ? await libraryService.getLibraryCachedForRequestAsync()
-      : typeof libraryService.getLibraryCachedAsync === 'function'
-        ? await libraryService.getLibraryCachedAsync()
-        : libraryService.getLibraryCached();
-    const resolved = resolveEpisode(novelId, episodeId, library);
+    const novel = requestOptions.novel || findNovelById(novelId, await readLibraryForRequest(libraryService, requestOptions));
+    const resolved = resolveEpisode(novel, episodeId, requestOptions.episode);
     if (resolved.status) return resolved;
     const preprocessOptions = contentService.parsePreprocessOptionsFromQuery(query);
     const body = await buildManifestWithEpisodeDiskCache(resolved, preprocessOptions, -1, { signal: requestOptions.signal });
-    return { status: 200, body };
+    return { status: 200, body:Object.freeze(body) };
   }
 
   async function buildMultiFileManifest(novel, preprocessOptions, options = {}) {
@@ -274,17 +242,14 @@ function createBlockManifestService(options = {}) {
     const hotManifest = getHotFolderManifest(structuralKey);
     if (hotManifest) return hotManifest;
     const inflight = folderManifestInflight.get(structuralKey);
-    if (inflight) {
+    if (inflight && !inflight.controller.signal.aborted) {
       manifestCacheMetrics.folderManifestInflightJoins += 1;
-      return waitForPromiseWithAbort(inflight, signal);
+      return waitForManifestTask(inflight, signal);
     }
     manifestCacheMetrics.folderManifestInflightLoads += 1;
-    const task = buildMultiFileManifestFresh(novel, episodes, preprocessOptions, preprocessSignature, structuralKey, folderOptions, signal)
-      .finally(() => {
-        if (folderManifestInflight.get(structuralKey) === task) folderManifestInflight.delete(structuralKey);
-      });
-    folderManifestInflight.set(structuralKey, task);
-    return task;
+    const task = startManifestTask(folderManifestInflight, structuralKey, buildSignal =>
+      buildMultiFileManifestFresh(novel, episodes, preprocessOptions, preprocessSignature, structuralKey, folderOptions, buildSignal));
+    return waitForManifestTask(task, signal);
   }
 
   async function buildMultiFileManifestFresh(novel, episodes, preprocessOptions, preprocessSignature, structuralKey, folderOptions, signal = null) {
@@ -409,32 +374,45 @@ function createBlockManifestService(options = {}) {
     assertNotAborted(signal);
     const preprocessSignature = contentService.serializePreprocessOptions(preprocessOptions);
     const signature = await buildEpisodeManifestSignatureAsync(resolved, preprocessSignature, episodeIndex);
-    const writeDisk = cacheOptions.writeDisk !== false;
-    const cached = await readEpisodeManifestFromDiskAsync(signature);
-    if (cached) {
-      const cacheKey = getManifestCacheKeyFromManifest(resolved, cached, preprocessSignature);
-      if (cacheKey) setCachedManifest(cacheKey, cached);
-      return cached;
-    }
+    assertNotAborted(signal);
+    const writeDisk = cacheOptions.writeDisk !== false && !!manifestDiskCacheDir;
+    if (cacheOptions.writeDisk === false) manifestCacheMetrics.episodeManifestDiskWriteSkippedForFolderBuild += 1;
     const inflightKey = signature?.hash || '';
-    const inflight = inflightKey ? episodeManifestInflight.get(inflightKey) : null;
-    if (inflight) {
-      manifestCacheMetrics.episodeManifestInflightJoins += 1;
-      const joinedManifest = await waitForPromiseWithAbort(inflight, signal);
-      if (writeDisk) await writeEpisodeManifestToDiskAsync(signature, joinedManifest);
-      else manifestCacheMetrics.episodeManifestDiskWriteSkippedForFolderBuild += 1;
-      return joinedManifest;
+    const cacheKey = inflightKey && signature.payload.statSignature !== MISSING_FILE_STAT_SIGNATURE ? 'episode:' + inflightKey : '';
+    const cached = getCachedManifest(cacheKey);
+    if (cached) {
+      if (!writeDisk) return cached;
+      if (persistedEpisodeManifests.has(cached)) {
+        manifestCacheMetrics.episodeManifestDiskWriteSkippedFresh += 1;
+        return cached;
+      }
     }
-    manifestCacheMetrics.episodeManifestInflightLoads += 1;
-    const task = buildManifest(resolved, preprocessOptions, signature, { signal })
-      .finally(() => {
-        if (inflightKey && episodeManifestInflight.get(inflightKey) === task) episodeManifestInflight.delete(inflightKey);
+
+    let task = inflightKey ? episodeManifestInflight.get(inflightKey) : null;
+    // A direct request can still ask to persist a folder build, until that
+    // build has already decided to return without writing.
+    if (task && !task.controller.signal.aborted && (!writeDisk || !task.skippedDisk)) {
+      manifestCacheMetrics.episodeManifestInflightJoins += 1;
+    } else {
+      manifestCacheMetrics.episodeManifestInflightLoads += 1;
+      task = startManifestTask(episodeManifestInflight, inflightKey, async (buildSignal, shared) => {
+        const disk = cached ? null : await readEpisodeManifestFromDiskAsync(signature);
+        assertNotAborted(buildSignal);
+        const manifest = cached || disk || await buildManifest(resolved, preprocessOptions, signature, { signal:buildSignal });
+        assertNotAborted(buildSignal);
+        if (disk) {
+          persistedEpisodeManifests.add(manifest);
+        } else if (shared.writeDisk) {
+          if (await writeEpisodeManifestToDiskAsync(signature, manifest)) persistedEpisodeManifests.add(manifest);
+        } else {
+          shared.skippedDisk = true;
+        }
+        setCachedManifest(cacheKey, manifest);
+        return manifest;
       });
-    if (inflightKey) episodeManifestInflight.set(inflightKey, task);
-    const manifest = await waitForPromiseWithAbort(task, signal);
-    if (writeDisk) await writeEpisodeManifestToDiskAsync(signature, manifest);
-    else manifestCacheMetrics.episodeManifestDiskWriteSkippedForFolderBuild += 1;
-    return manifest;
+    }
+    if (writeDisk) task.writeDisk = true;
+    return waitForManifestTask(task, signal);
   }
 
   async function buildManifest(resolved, preprocessOptions, episodeDiskSignature = null, requestOptions = {}) {
@@ -442,48 +420,111 @@ function createBlockManifestService(options = {}) {
     assertNotAborted(signal);
     const entry = await contentService.getCachedFileEntryAsync(resolved.filePath, preprocessOptions, { signal });
     assertNotAborted(signal);
-    const preprocessSignature = contentService.serializePreprocessOptions(preprocessOptions);
-    const cacheKey = getManifestCacheKey(resolved, entry, preprocessSignature);
+    const preprocessSignature = episodeDiskSignature?.payload.preprocessSignature ?? contentService.serializePreprocessOptions(preprocessOptions);
+    const cacheKey = episodeDiskSignature ? '' : getManifestCacheKey(resolved, entry, preprocessSignature);
     const cached = getCachedManifest(cacheKey);
     if (cached) return cached;
 
     const totalChunks = contentService.getTotalChunks(entry);
-    const chunks = [];
+    let chunks = [];
     let blockStart = 0;
-    if (typeof contentService.getChunkByLineAsync !== 'function') {
-      throw Object.assign(new Error('async content chunk reader is required'), { code:'ASYNC_CONTENT_READER_REQUIRED' });
-    }
-    const readChunk = (chunk, fileHandle) => contentService.getChunkByLineAsync(entry, chunk, { signal, fileHandle });
-    const withFileHandle = typeof contentService.withCachedFileHandle === 'function'
-      ? (callback) => contentService.withCachedFileHandle(entry, callback)
-      : (callback) => callback(null);
-
-    await withFileHandle(async (fileHandle) => {
-      for (let chunk = 1; chunk <= totalChunks; chunk += 1) {
-        assertNotAborted(signal);
-        const range = await readChunk(chunk, fileHandle);
-        const blocks = splitContentBlocks(range.content, signal);
-        const blockCount = Math.max(1, blocks.length || 1);
-        const chunkCharStart = Number(range.start) || 0;
-        const blockRanges = blocks.map(block => ({
-          index: Math.max(0, Number(block.index) || 0),
-          localCharStart: Math.max(0, Number(block.start) || 0),
-          localCharEnd: Math.max(0, Number(block.end) || 0),
-          charStart: chunkCharStart + Math.max(0, Number(block.start) || 0),
-          charEnd: chunkCharStart + Math.max(0, Number(block.end) || 0)
-        }));
-        chunks.push({
-          chunk,
-          blockStart,
-          blockCount,
+    let usedIndexedBlockRanges = false;
+    const chunkBounds = Array.isArray(entry && entry.chunkBounds) ? entry.chunkBounds : [];
+    const indexedBlockRanges = Array.isArray(entry && entry.chunkBlockRanges) ? entry.chunkBlockRanges : [];
+    if (entry && entry.blockSegmentationVersion === CONTENT_BLOCK_SEGMENTATION_VERSION
+      && chunkBounds.length === totalChunks && indexedBlockRanges.length === totalChunks) {
+      const indexedChunks = [];
+      let indexedBlockStart = 0;
+      let indexedValid = true;
+      for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex += 1) {
+        const chunkRange = chunkBounds[chunkIndex];
+        const localRanges = indexedBlockRanges[chunkIndex];
+        const chunkCharStart = Math.max(0, Number(chunkRange && chunkRange[0]) || 0);
+        const chunkCharEnd = Math.max(chunkCharStart, Number(chunkRange && chunkRange[1]) || 0);
+        const chunkLength = chunkCharEnd - chunkCharStart;
+        if (!Array.isArray(localRanges) || !localRanges.length) {
+          indexedValid = false;
+          break;
+        }
+        const blockRanges = [];
+        let previousEnd = 0;
+        for (let blockIndex = 0; blockIndex < localRanges.length; blockIndex += 1) {
+          const pair = localRanges[blockIndex];
+          const localStart = Number(pair && pair[0]);
+          const localEnd = Number(pair && pair[1]);
+          if (!Number.isSafeInteger(localStart) || !Number.isSafeInteger(localEnd)
+            || localStart < previousEnd || localStart < 0 || localEnd < localStart || localEnd > chunkLength) {
+            indexedValid = false;
+            break;
+          }
+          blockRanges.push({
+            index: blockIndex,
+            localCharStart: localStart,
+            localCharEnd: localEnd,
+            charStart: chunkCharStart + localStart,
+            charEnd: chunkCharStart + localEnd
+          });
+          previousEnd = localEnd;
+        }
+        if (!indexedValid) break;
+        indexedChunks.push({
+          chunk: chunkIndex + 1,
+          blockStart: indexedBlockStart,
+          blockCount: Math.max(1, blockRanges.length || 1),
           charStart: chunkCharStart,
-          charEnd: Number(range.end) || 0,
+          charEnd: chunkCharEnd,
           blockCharRangesPass: BLOCK_MANIFEST_BLOCK_CHAR_RANGES_PASS,
           blocks: blockRanges
         });
-        blockStart += blockCount;
+        indexedBlockStart += Math.max(1, blockRanges.length || 1);
       }
-    });
+      if (indexedValid && indexedChunks.length === totalChunks) {
+        chunks = indexedChunks;
+        blockStart = indexedBlockStart;
+        usedIndexedBlockRanges = true;
+        manifestCacheMetrics.indexedBlockRangeManifestBuilds += 1;
+        manifestCacheMetrics.indexedBlockRangeChunks += totalChunks;
+        manifestCacheMetrics.indexedBlockRangeChunkReadsAvoided += totalChunks;
+      }
+    }
+
+    if (!usedIndexedBlockRanges) {
+      manifestCacheMetrics.indexedBlockRangeFallbackBuilds += 1;
+      if (typeof contentService.getChunkByLineAsync !== 'function') {
+        throw Object.assign(new Error('async content chunk reader is required'), { code:'ASYNC_CONTENT_READER_REQUIRED' });
+      }
+      const readChunk = (chunk, fileHandle) => contentService.getChunkByLineAsync(entry, chunk, { signal, fileHandle });
+      const withFileHandle = typeof contentService.withCachedFileHandle === 'function'
+        ? (callback) => contentService.withCachedFileHandle(entry, callback)
+        : (callback) => callback(null);
+
+      await withFileHandle(async (fileHandle) => {
+        for (let chunk = 1; chunk <= totalChunks; chunk += 1) {
+          assertNotAborted(signal);
+          const range = await readChunk(chunk, fileHandle);
+          const blocks = splitContentBlocks(range.content, signal);
+          const blockCount = Math.max(1, blocks.length || 1);
+          const chunkCharStart = Number(range.start) || 0;
+          const blockRanges = blocks.map(block => ({
+            index: Math.max(0, Number(block.index) || 0),
+            localCharStart: Math.max(0, Number(block.start) || 0),
+            localCharEnd: Math.max(0, Number(block.end) || 0),
+            charStart: chunkCharStart + Math.max(0, Number(block.start) || 0),
+            charEnd: chunkCharStart + Math.max(0, Number(block.end) || 0)
+          }));
+          chunks.push({
+            chunk,
+            blockStart,
+            blockCount,
+            charStart: chunkCharStart,
+            charEnd: Number(range.end) || 0,
+            blockCharRangesPass: BLOCK_MANIFEST_BLOCK_CHAR_RANGES_PASS,
+            blocks: blockRanges
+          });
+          blockStart += blockCount;
+        }
+      });
+    }
 
     const text = String(entry && entry.text || '');
     const totalChars = typeof contentService.getTotalChars === 'function' ? contentService.getTotalChars(entry) : text.length;
@@ -513,6 +554,7 @@ function createBlockManifestService(options = {}) {
       blockManifestStableEtagPass: episodeDiskSignature ? BLOCK_MANIFEST_STABLE_ETAG_PASS : '',
       blockManifestAsyncIoPass: BLOCK_MANIFEST_ASYNC_IO_PASS,
       blockManifestBlockCharRangesPass: BLOCK_MANIFEST_BLOCK_CHAR_RANGES_PASS,
+      blockManifestIndexedBlockRangesPass: usedIndexedBlockRanges ? BLOCK_MANIFEST_INDEXED_BLOCK_RANGES_PASS : '',
       episodeSignatureHash: episodeDiskSignature?.hash || '',
       chunks
     };
@@ -532,32 +574,6 @@ function createBlockManifestService(options = {}) {
   }
 
 
-  function getManifestCacheKeyFromManifest(resolved, manifest, preprocessSignature) {
-    if (!manifest) return '';
-    return [resolved.filePath || '', manifest.statSignature || '', manifest.contentHash || '', preprocessSignature || '', resolved.sourceType || '', resolved.episode && resolved.episode.id || 'single'].join('::');
-  }
-
-  function buildEpisodeManifestSignature(resolved, preprocessSignature, episodeIndex = -1) {
-    if (!resolved || !resolved.filePath || resolved.sourceType !== 'episode') return null;
-    const episode = resolved.episode || {};
-    const novel = resolved.novel || {};
-    const payload = {
-      schema: EPISODE_MANIFEST_DISK_SCHEMA,
-      pass: BLOCK_MANIFEST_EPISODE_DISK_CACHE_PASS,
-      novelId: String(novel.id || ''),
-      episodeId: String(episode.id || ''),
-      title: String(episode.title || ''),
-      path: String(episode.path || ''),
-      sourceType: String(resolved.sourceType || ''),
-      preprocessSignature: String(preprocessSignature || ''),
-      canonicalPath: canonicalFilePath(resolved.filePath),
-      statSignature: statFileSignature(resolved.filePath),
-      normalizationVersion: NORMALIZATION_ALGORITHM_VERSION,
-      chunkIndexVersion: CHUNK_INDEX_ALGORITHM_VERSION
-    };
-    return { payload, hash: sha1(JSON.stringify(payload)) };
-  }
-
   async function buildEpisodeManifestSignatureAsync(resolved, preprocessSignature, episodeIndex = -1) {
     if (!resolved || !resolved.filePath || resolved.sourceType !== 'episode') return null;
     const episode = resolved.episode || {};
@@ -575,7 +591,8 @@ function createBlockManifestService(options = {}) {
       canonicalPath: canonicalFilePath(resolved.filePath),
       statSignature: await statFileSignatureAsync(resolved.filePath),
       normalizationVersion: NORMALIZATION_ALGORITHM_VERSION,
-      chunkIndexVersion: CHUNK_INDEX_ALGORITHM_VERSION
+      chunkIndexVersion: CHUNK_INDEX_ALGORITHM_VERSION,
+      blockSegmentationVersion: CONTENT_BLOCK_SEGMENTATION_VERSION
     };
     return { payload, hash: sha1(JSON.stringify(payload)) };
   }
@@ -632,10 +649,6 @@ function createBlockManifestService(options = {}) {
       return false;
     }
     try {
-      if (await readEpisodeManifestFromDiskAsync(signature)) {
-        manifestCacheMetrics.episodeManifestDiskWriteSkippedFresh += 1;
-        return true;
-      }
       const body = JSON.stringify({
         schema: EPISODE_MANIFEST_DISK_SCHEMA,
         pass: BLOCK_MANIFEST_EPISODE_DISK_CACHE_PASS,
@@ -663,71 +676,8 @@ function createBlockManifestService(options = {}) {
     }
   }
 
-  function readEpisodeManifestFromDisk(signature) {
-    if (!signature) return null;
-    const cachePath = getEpisodeManifestDiskPath(signature);
-    if (!cachePath) { manifestCacheMetrics.episodeManifestDiskBypasses += 1; manifestCacheMetrics.lastEpisodeManifestDiskBypassReason = 'episode manifest disk cache dir unavailable'; return null; }
-    try {
-      if (!fs.existsSync(cachePath)) { manifestCacheMetrics.episodeManifestDiskMisses += 1; return null; }
-      const raw = JSON.parse(fs.readFileSync(cachePath, 'utf-8'));
-      if (!raw || raw.schema !== EPISODE_MANIFEST_DISK_SCHEMA || raw.signatureHash !== signature.hash || JSON.stringify(raw.signature || {}) !== JSON.stringify(signature.payload || {}) || !raw.manifest || typeof raw.manifest !== 'object') { manifestCacheMetrics.episodeManifestDiskMisses += 1; return null; }
-      manifestCacheMetrics.episodeManifestDiskHits += 1;
-      return {
-        ...raw.manifest,
-        episodeManifestDiskCachePass: BLOCK_MANIFEST_EPISODE_DISK_CACHE_PASS,
-        episodeManifestDiskCacheV469Pass: BLOCK_MANIFEST_EPISODE_DISK_CACHE_V469_PASS,
-        blockManifestStableEtagPass: BLOCK_MANIFEST_STABLE_ETAG_PASS,
-        episodeSignatureHash: signature.hash
-      };
-    } catch (e) { manifestCacheMetrics.episodeManifestDiskMisses += 1; return null; }
-  }
-
-  function writeEpisodeManifestToDisk(signature, manifest) {
-    if (!signature || !manifest) return false;
-    const cachePath = getEpisodeManifestDiskPath(signature);
-    manifestCacheMetrics.episodeManifestDiskWriteAttempts += 1;
-    if (!cachePath) { manifestCacheMetrics.episodeManifestDiskBypasses += 1; manifestCacheMetrics.lastEpisodeManifestDiskBypassReason = 'episode manifest disk cache dir unavailable'; return false; }
-    try {
-      if (fs.existsSync(cachePath) && readEpisodeManifestFromDisk(signature)) {
-        manifestCacheMetrics.episodeManifestDiskWriteSkippedFresh += 1;
-        return true;
-      }
-      atomicWriteFileSync(cachePath, JSON.stringify({
-        schema: EPISODE_MANIFEST_DISK_SCHEMA,
-        pass: BLOCK_MANIFEST_EPISODE_DISK_CACHE_PASS,
-        v469Pass: BLOCK_MANIFEST_EPISODE_DISK_CACHE_V469_PASS,
-        stableEtagPass: BLOCK_MANIFEST_STABLE_ETAG_PASS,
-        signatureHash: signature.hash,
-        signature: signature.payload,
-        manifest: {
-          ...manifest,
-          episodeManifestDiskCachePass: BLOCK_MANIFEST_EPISODE_DISK_CACHE_PASS,
-          episodeManifestDiskCacheV469Pass: BLOCK_MANIFEST_EPISODE_DISK_CACHE_V469_PASS,
-          blockManifestStableEtagPass: BLOCK_MANIFEST_STABLE_ETAG_PASS,
-          episodeSignatureHash: signature.hash
-        }
-      }), { encoding:'utf8', mode:0o600 });
-      manifestCacheMetrics.episodeManifestDiskWriteStored += 1;
-      return true;
-    } catch (e) { manifestCacheMetrics.lastEpisodeManifestDiskBypassReason = 'episode manifest disk write failed'; return false; }
-  }
-
   function canonicalFilePath(filePath) {
     return path.resolve(String(filePath || ''));
-  }
-
-  function statFileSignature(filePath) {
-    try {
-      const st = fs.statSync(filePath);
-      return [
-        Math.max(0, Number(st.size) || 0),
-        Math.floor(Number(st.mtimeMs) || 0),
-        Number.isFinite(Number(st.ino)) ? Number(st.ino) : 0,
-        Number.isFinite(Number(st.dev)) ? Number(st.dev) : 0
-      ].join(':');
-    } catch (e) {
-      return '0:0:0:0';
-    }
   }
 
   async function statFileSignatureAsync(filePath) {
@@ -741,7 +691,7 @@ function createBlockManifestService(options = {}) {
         Number.isFinite(Number(st.dev)) ? Number(st.dev) : 0
       ].join(':');
     } catch (e) {
-      return '0:0:0:0';
+      return MISSING_FILE_STAT_SIGNATURE;
     }
   }
 
@@ -766,45 +716,6 @@ function createBlockManifestService(options = {}) {
       }
     }));
     return results;
-  }
-
-  function buildFolderManifestSignature(novel, episodes, preprocessSignature, folderOptions) {
-    const options = folderOptions || resolveFolderManifestRequestOptions(novel, episodes, {});
-    const payload = {
-      schema: FOLDER_MANIFEST_DISK_SCHEMA,
-      pass: BLOCK_MANIFEST_DISK_CACHE_PASS,
-      windowPass: FOLDER_BLOCK_MANIFEST_WINDOW_PASS,
-      novelId: String(novel?.id || ''),
-      title: String(novel?.title || ''),
-      preprocessSignature: String(preprocessSignature || ''),
-      normalizationVersion: NORMALIZATION_ALGORITHM_VERSION,
-      chunkIndexVersion: CHUNK_INDEX_ALGORITHM_VERSION,
-      scope: options.scope,
-      partial: options.partial,
-      totalEpisodes: options.totalEpisodes,
-      manifestedRange: {
-        start: options.windowStartIndex,
-        end: options.windowEndIndex,
-        center: options.centerEpisodeIndex,
-        centerEpisodeId: options.centerEpisodeId,
-        radius: options.radius
-      },
-      episodes: (Array.isArray(options.entries) ? options.entries : []).map(entry => {
-        const episode = entry && entry.episode || {};
-        const index = Math.max(0, Number(entry && entry.index) || 0);
-        const relPath = String(episode?.path || '');
-        const filePath = relPath ? resolveLibraryFilePath(relPath) : '';
-        return {
-          index,
-          episodeId: String(episode?.id || ''),
-          title: String(episode?.title || ''),
-          path: relPath,
-          canonicalPath: filePath ? canonicalFilePath(filePath) : '',
-          statSignature: filePath ? statFileSignature(filePath) : '0:0:0:0'
-        };
-      })
-    };
-    return { payload, hash: sha1(JSON.stringify(payload)) };
   }
 
   function buildFolderManifestStructuralPayload(novel, episodes, preprocessSignature, folderOptions) {
@@ -969,6 +880,7 @@ function createBlockManifestService(options = {}) {
       preprocessSignature: String(preprocessSignature || ''),
       normalizationVersion: NORMALIZATION_ALGORITHM_VERSION,
       chunkIndexVersion: CHUNK_INDEX_ALGORITHM_VERSION,
+      blockSegmentationVersion: CONTENT_BLOCK_SEGMENTATION_VERSION,
       scope: options.scope,
       partial: options.partial,
       totalEpisodes: options.totalEpisodes,
@@ -999,28 +911,6 @@ function createBlockManifestService(options = {}) {
     }
     manifestCacheMetrics.folderSignatureCacheMisses += 1;
     const signature = await buildFolderManifestSignatureAsync(novel, episodes, preprocessSignature, folderOptions);
-    if (key && folderSignatureCacheTtlMs && folderRuntimeCacheMax) {
-      folderSignatureCache.set(key, { expiresAt: now + folderSignatureCacheTtlMs, signature });
-      trimMapToLimit(folderSignatureCache, folderRuntimeCacheMax);
-    }
-    return signature;
-  }
-
-  function resolveFolderManifestSignature(novel, episodes, preprocessSignature, structuralKey, folderOptions) {
-    const key = structuralKey || getFolderManifestStructuralKey(novel, episodes, preprocessSignature, folderOptions);
-    const now = Date.now();
-    if (key && folderSignatureCacheTtlMs && folderRuntimeCacheMax) {
-      const hit = folderSignatureCache.get(key);
-      if (hit && hit.expiresAt > now && hit.signature) {
-        manifestCacheMetrics.folderSignatureCacheHits += 1;
-        folderSignatureCache.delete(key);
-        folderSignatureCache.set(key, hit);
-        return hit.signature;
-      }
-      if (hit) folderSignatureCache.delete(key);
-    }
-    manifestCacheMetrics.folderSignatureCacheMisses += 1;
-    const signature = buildFolderManifestSignature(novel, episodes, preprocessSignature, folderOptions);
     if (key && folderSignatureCacheTtlMs && folderRuntimeCacheMax) {
       folderSignatureCache.set(key, { expiresAt: now + folderSignatureCacheTtlMs, signature });
       trimMapToLimit(folderSignatureCache, folderRuntimeCacheMax);
@@ -1106,68 +996,6 @@ function createBlockManifestService(options = {}) {
     }
   }
 
-  function readFolderManifestFromDisk(signature) {
-    const cachePath = getFolderManifestDiskPath(signature);
-    if (!cachePath) {
-      manifestCacheMetrics.manifestDiskBypasses += 1;
-      manifestCacheMetrics.lastManifestDiskBypassReason = 'manifest disk cache dir unavailable';
-      return null;
-    }
-    try {
-      if (!fs.existsSync(cachePath)) {
-        manifestCacheMetrics.manifestDiskMisses += 1;
-        return null;
-      }
-      const raw = JSON.parse(fs.readFileSync(cachePath, 'utf-8'));
-      if (!raw || raw.schema !== FOLDER_MANIFEST_DISK_SCHEMA || raw.signatureHash !== signature.hash || JSON.stringify(raw.signature || {}) !== JSON.stringify(signature.payload || {}) || !raw.manifest || typeof raw.manifest !== 'object') {
-        manifestCacheMetrics.manifestDiskMisses += 1;
-        return null;
-      }
-      manifestCacheMetrics.manifestDiskHits += 1;
-      return {
-        ...raw.manifest,
-        folderManifestDiskCachePass: BLOCK_MANIFEST_DISK_CACHE_PASS,
-        folderManifestEpisodeDiskCachePass: BLOCK_MANIFEST_EPISODE_DISK_CACHE_V469_PASS,
-        blockManifestStableEtagPass: BLOCK_MANIFEST_STABLE_ETAG_PASS,
-        folderSignatureHash: signature.hash
-      };
-    } catch (e) {
-      manifestCacheMetrics.manifestDiskMisses += 1;
-      return null;
-    }
-  }
-
-  function writeFolderManifestToDisk(signature, manifest) {
-    const cachePath = getFolderManifestDiskPath(signature);
-    manifestCacheMetrics.manifestDiskWriteAttempts += 1;
-    if (!cachePath) {
-      manifestCacheMetrics.manifestDiskBypasses += 1;
-      manifestCacheMetrics.lastManifestDiskBypassReason = 'manifest disk cache dir unavailable';
-      return false;
-    }
-    try {
-      if (fs.existsSync(cachePath) && readFolderManifestFromDisk(signature)) {
-        manifestCacheMetrics.manifestDiskWriteSkippedFresh += 1;
-        return true;
-      }
-      const payload = {
-        schema: FOLDER_MANIFEST_DISK_SCHEMA,
-        pass: BLOCK_MANIFEST_DISK_CACHE_PASS,
-        v469Pass: BLOCK_MANIFEST_EPISODE_DISK_CACHE_V469_PASS,
-        stableEtagPass: BLOCK_MANIFEST_STABLE_ETAG_PASS,
-        signatureHash: signature.hash,
-        signature: signature.payload,
-        manifest
-      };
-      atomicWriteFileSync(cachePath, JSON.stringify(payload), { encoding:'utf8', mode:0o600 });
-      manifestCacheMetrics.manifestDiskWriteStored += 1;
-      return true;
-    } catch (e) {
-      manifestCacheMetrics.lastManifestDiskBypassReason = 'manifest disk write failed';
-      return false;
-    }
-  }
-
   function getCachedManifest(cacheKey) {
     if (!cacheKey || !manifestCacheMax) return null;
     const hit = manifestCache.get(cacheKey);
@@ -1214,6 +1042,7 @@ function createBlockManifestService(options = {}) {
       stableEtagMarker: BLOCK_MANIFEST_STABLE_ETAG_PASS,
       folderBuildThrottleMarker: BLOCK_MANIFEST_FOLDER_BUILD_THROTTLE_PASS,
       asyncIoMarker: BLOCK_MANIFEST_ASYNC_IO_PASS,
+      indexedBlockRangesMarker: BLOCK_MANIFEST_INDEXED_BLOCK_RANGES_PASS,
       folderBlockManifestWindowMarker: FOLDER_BLOCK_MANIFEST_WINDOW_PASS,
       episodeDiskCacheSchema: EPISODE_MANIFEST_DISK_SCHEMA,
       folderBuildConfig: {
@@ -1244,4 +1073,4 @@ function createBlockManifestService(options = {}) {
   };
 }
 
-module.exports = { createBlockManifestService, splitContentBlocks, BLOCK_MANIFEST_CACHE_STATUS_PASS, BLOCK_MANIFEST_CACHE_STRATEGY_PASS, BLOCK_MANIFEST_DISK_CACHE_PASS, BLOCK_MANIFEST_EPISODE_DISK_CACHE_PASS, BLOCK_MANIFEST_EPISODE_DISK_CACHE_V469_PASS, BLOCK_MANIFEST_STABLE_ETAG_PASS, BLOCK_MANIFEST_FOLDER_BUILD_THROTTLE_PASS, BLOCK_MANIFEST_ASYNC_IO_PASS, FOLDER_BLOCK_MANIFEST_WINDOW_PASS };
+module.exports = { createBlockManifestService, splitContentBlocks, BLOCK_MANIFEST_CACHE_STATUS_PASS, BLOCK_MANIFEST_CACHE_STRATEGY_PASS, BLOCK_MANIFEST_DISK_CACHE_PASS, BLOCK_MANIFEST_EPISODE_DISK_CACHE_PASS, BLOCK_MANIFEST_EPISODE_DISK_CACHE_V469_PASS, BLOCK_MANIFEST_STABLE_ETAG_PASS, BLOCK_MANIFEST_FOLDER_BUILD_THROTTLE_PASS, BLOCK_MANIFEST_ASYNC_IO_PASS, BLOCK_MANIFEST_INDEXED_BLOCK_RANGES_PASS, FOLDER_BLOCK_MANIFEST_WINDOW_PASS };

@@ -26,11 +26,13 @@ export function normalizeLibraryCatalog(payload = [], options = {}) {
         // tens of thousands of focused rows.
         const compact = {
           id,
+          ...(item.workKey ? {workKey:String(item.workKey)} : {}),
           title:String(item.title || item.fileName || id || 'Untitled'),
           fileName:String(item.fileName || item.title || id || ''),
           categoryPath:String(item.categoryPath || ''),
           isMultiFile:!!item.isMultiFile,
           episodeCount:Number(item.episodeCount || episodes.length || (item.isMultiFile ? 0 : 1)) || 0,
+          ...(item.extent ? {extent:item.extent} : {}),
           episodesLoaded:item.episodesLoaded === true || !item.isMultiFile
         };
         // Avoid per-row empty arrays/strings on huge focused folders. All consumers
@@ -142,6 +144,7 @@ export function applyLibraryNovelPatch(state = {}, patch = {}) {
       if (matches(novel) && touched.has(novel)) state.novelById.set(key, novel);
     }
   }
+  state.libraryShelfCardRevision=null;
   resetLibraryDerivedCaches(state);
   state.libraryMetadataPatchSerial = Math.max(0, Number(state.libraryMetadataPatchSerial) || 0) + 1;
   return { updated:touched.size, ids:Array.from(ids), pass:'v648-library-metadata-item-patch-pass' };

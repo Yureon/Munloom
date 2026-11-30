@@ -1,5 +1,5 @@
 const OWNER_STYLE_ID = 'owner-tools-css';
-const OWNER_STYLE_HREF = '/styles/owner.css?v=rebuild-v769';
+const OWNER_STYLE_HREF = '/styles/owner.css?v=rebuild-v1222';
 export const OWNER_CSS_SPLIT_PASS = 'v503-owner-css-split-pass';
 
 let ownerStyleLoadPromise = null;

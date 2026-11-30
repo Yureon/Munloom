@@ -56,11 +56,12 @@ export function buildReaderManualDiagnosticsTrendBundle(history = []) {
   const recent = (Array.isArray(history) ? history : []).slice(-8).map(normalizeManualDiagnosticsEntry);
   const verification = summarizeReaderManualBrowserVerification(recent);
   const latest = recent.at?.(-1) || null;
-  const bySource = recent.reduce((acc, item) => {
+  const sourceCounts = new Map();
+  for (const item of recent) {
     const key = String(item.source || 'manual-browser-check');
-    acc[key] = (acc[key] || 0) + 1;
-    return acc;
-  }, {});
+    sourceCounts.set(key, (sourceCounts.get(key) || 0) + 1);
+  }
+  const bySource = Object.fromEntries(sourceCounts);
   return {
     pass: READER_MANUAL_DIAGNOSTICS_TREND_BUNDLE_PASS,
     browserVerificationPass: READER_MANUAL_DIAGNOSTICS_BROWSER_VERIFICATION_PASS,
@@ -132,7 +133,9 @@ export function buildReaderManualDiagnosticsHistorySummary(app = null) {
   const history = Array.isArray(app?.state?.readerManualDiagnosticsHistory)
     ? app.state.readerManualDiagnosticsHistory
     : [];
-  const recent = history.slice(-5).map(normalizeManualDiagnosticsEntry);
+  const normalized = history.slice(-8).map(normalizeManualDiagnosticsEntry);
+  const recent = normalized.slice(-5);
+  const recoverySummary = buildReaderManualDiagnosticsRecoverySummary(normalized);
   const smoothCount = recent.filter(item => item.pcDragSmooth === true || item.mobileScrollSmooth === true).length;
   const issueCount = recent.filter(item => item.pcDragSmooth === false || item.mobileScrollSmooth === false || item.searchJumpOk === false).length;
   return {
@@ -142,9 +145,9 @@ export function buildReaderManualDiagnosticsHistorySummary(app = null) {
     recent,
     smoothCount,
     issueCount,
-    verification: summarizeReaderManualBrowserVerification(history),
-    recoverySummary: buildReaderManualDiagnosticsRecoverySummary(history),
-    trendBundle: buildReaderManualDiagnosticsTrendBundle(history),
+    verification: summarizeReaderManualBrowserVerification(normalized),
+    recoverySummary,
+    trendBundle: recoverySummary.trendBundle,
     label: history.length ? `manual checks ${history.length} · issues ${issueCount}` : 'manual checks none'
   };
 }

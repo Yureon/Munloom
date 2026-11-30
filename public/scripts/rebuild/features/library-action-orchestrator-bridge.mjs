@@ -1,3 +1,5 @@
+import {hasLibraryManagementPermissionSnapshot} from './library-list-actions.mjs';
+import {captureSyncContext} from './sync/sync-context.mjs';
 import { persistLibraryUi } from '../state/app-state.mjs';
 import { actionToast, showLoading, status, toast } from './ui.mjs';
 import { confirmLibraryDelete, confirmLibraryMove, promptLibraryRename } from './library-action-prompts.mjs';
@@ -12,6 +14,7 @@ import { createLibraryActionOrchestratorDeps, createLibraryNavigationDeps } from
 import { closeSidebarAfterLibraryOpenRuntime, openEpisodeFromElementRuntime, openNovelFromElementRuntime } from './library-navigation-actions.mjs';
 import { toggleLibraryFavoriteRuntime } from './library-favorites-runtime.mjs';
 import { applyLibraryNovelPatch } from './library-load-state.mjs';
+import { verifiedShelfDisplayPatch, applyVerifiedShelfDisplayPatch } from './library-shelf-display-patch.mjs';
 
 export const LIBRARY_ACTION_ORCHESTRATOR_BRIDGE_PASS = 'v301-library-action-orchestrator-bridge-pass';
 
@@ -89,6 +92,20 @@ export function createLibraryActionOrchestratorBridge(baseDeps = {}) {
   });
 
   async function runListAction(app, action) {
+    if(action==='download'){
+      const target=app.state.libraryActionTarget;closeListActionSheet(app);
+      if(!target||!['novel','episode'].includes(target.type))return;
+      const context=captureSyncContext(app);
+      const module=await import('./txt-download.mjs');
+      if(context.isCurrent())return module.openTxtDownload(app,target);
+      return;
+    }
+    if (action === 'hide') {
+      const target=app?.state?.libraryActionTarget;closeListActionSheet(app);
+      if (!target || !['novel','folder'].includes(target.type)) return;
+      const runtime=await import('./library-personal-trash.mjs');
+      return runtime.hidePersonalWorks(app,target.type==='folder'?{folderKey:target.folderKey}:{novelIds:[String(target.novel.id)]});
+    }
     if (action === 'multi-select') {
       const target = app?.state?.libraryActionTarget;
       closeListActionSheet(app);
@@ -99,7 +116,7 @@ export function createLibraryActionOrchestratorBridge(baseDeps = {}) {
     if (['variant-merge','variant-candidates','variant-separate'].includes(action)) {
       const target = app?.state?.libraryActionTarget;
       const snapshot = app?.state?.userAccessSnapshot;
-      const allowed = !!(snapshot?.userId && snapshot.libraryAccess?.mode === 'all');
+      const allowed = action === 'variant-candidates' ? snapshot?.libraryAccess?.mode === 'all' : hasLibraryManagementPermissionSnapshot(snapshot) && snapshot.libraryAccess?.mode === 'all';
       const returnFocus = () => {
         const novelId = String(target?.novel?.id || '');
         const card = Array.from(app.els?.novelList?.querySelectorAll?.('[data-novel-id]') || []).find(item => String(item.dataset.novelId || '') === novelId);
@@ -107,7 +124,7 @@ export function createLibraryActionOrchestratorBridge(baseDeps = {}) {
       };
       closeListActionSheet(app);
       if (!allowed) {
-        toast(app, 'warn', '서재 묶음', '중복 묶음 편집은 전체 라이브러리 접근 권한이 있는 사용자만 사용할 수 있습니다.');
+        toast(app, 'warn', '서재 묶음', hasLibraryManagementPermissionSnapshot(snapshot) ? '중복 묶음 편집은 전체 라이브러리 접근 권한이 있는 사용자만 사용할 수 있습니다.' : '부관리자 권한이 필요합니다.');
         return null;
       }
       if (!target || target.type !== 'novel' || app?.state?.libraryViewMode !== 'shelf') return null;
@@ -132,12 +149,26 @@ export function createLibraryActionOrchestratorBridge(baseDeps = {}) {
       closeListActionSheet(app);
       if (!target || target.type !== 'novel' || app?.state?.libraryViewMode !== 'shelf') return null;
       const snapshot = app?.state?.userAccessSnapshot;
-      if (!snapshot?.userId || snapshot.libraryAccess?.mode !== 'all') {
-        toast(app, 'warn', '대표작 설정', '대표작 변경은 전체 라이브러리 접근 권한이 있는 사용자만 사용할 수 있습니다.');
+      if (!hasLibraryManagementPermissionSnapshot(snapshot) || snapshot.libraryAccess?.mode !== 'all') {
+        toast(app, 'warn', '대표작 설정', hasLibraryManagementPermissionSnapshot(snapshot) ? '대표작 변경은 전체 라이브러리 접근 권한이 있는 사용자만 사용할 수 있습니다.' : '부관리자 권한이 필요합니다.');
         return null;
       }
+      const context=captureSyncContext(app);
+      const stillAllowed=()=>{const access=app.state.userAccessSnapshot;return context.isCurrent()&&app.state.libraryViewMode==='shelf'&&hasLibraryManagementPermissionSnapshot(access)&&access.libraryAccess?.mode==='all'&&access.featurePermissions?.variantEdit!==false;};
+      if(!stillAllowed())return null;
+      let novel=target.novel;
+      if(novel.variantMembersDeferred===true){
+        try{
+          const payload=await app.api.novelVariantMembers(novel.id);
+          if(!stillAllowed())return null;
+          const fresh=payload?.novel;
+          if(!fresh?.isVariantGroup||!Array.isArray(fresh.variants)||fresh.variants.length<2||!fresh.variantMemberIds?.includes(String(novel.id)))throw new Error('library_variant_group_not_found');
+          novel={...novel,...fresh,variantMembersDeferred:false,variantDetailsDeferred:false};
+        }catch(error){if(context.isCurrent())toast(app,'error','대표작 설정',error.message);return null;}
+      }
       const runtime = await import('./library-variant-representative-dialog.mjs');
-      return runtime.openLibraryVariantRepresentativeDialog(app, target.novel, { returnFocus, toast });
+      if(!stillAllowed())return null;
+      return runtime.openLibraryVariantRepresentativeDialog(app, novel, { returnFocus, toast });
     }
     if (action === 'metadata') {
       const target = app?.state?.libraryActionTarget;
@@ -157,6 +188,26 @@ export function createLibraryActionOrchestratorBridge(baseDeps = {}) {
           return card?.querySelector?.('.library-shelf-menu-btn,.library-action-btn,.library-shelf-open-btn') || card || null;
         },
         refreshLibraryNovel: async patch => {
+          const safe = verifiedShelfDisplayPatch(app.state,patch);
+          if (app.state.libraryViewMode === 'shelf' && !safe) {
+            // An alias, title, filter, ACL or grouping change cannot be inferred
+            // from the mutation's source record. Revalidate the bounded window.
+            app.state.libraryShelfCardRevision = null;
+            app.state.libraryShelfFacetsLoaded = false;
+            app.state.libraryShelfFacetPatchPending = true;
+            // A pre-mutation request must not be joined as the refresh.
+            const pending = app.state.libraryShelfRequestPromise;
+            app.state.libraryShelfAbortController?.abort?.();
+            if (pending) await Promise.resolve(pending).catch(()=>{});
+            if(app.state.libraryViewMode!=='shelf') return null;
+            return app.library?.loadShelf?.({ reset:true, preserveScroll:true, preserveLoadedWindow:true, source:'metadata-updated' });
+          }
+          if (safe) {
+            const result=applyVerifiedShelfDisplayPatch(app.state,safe);
+            // These fields are not rendered on the shelf card. No page or DOM refresh.
+            app.state.libraryShelfFacetsLoaded=false;
+            return result;
+          }
           const scrollAnchor = baseDeps.getLibraryScrollAnchor?.(app) || null;
           const result = applyLibraryNovelPatch(app.state, patch);
           app.state.libraryShelfFacetsLoaded = false;
@@ -167,6 +218,11 @@ export function createLibraryActionOrchestratorBridge(baseDeps = {}) {
         refreshLibrary: async () => {
           app.state.libraryShelfFacetsLoaded = false;
           if (app.state.libraryViewMode === 'shelf') {
+            app.state.libraryShelfCardRevision=null;
+            const pending=app.state.libraryShelfRequestPromise;
+            app.state.libraryShelfAbortController?.abort?.();
+            if(pending) await Promise.resolve(pending).catch(()=>{});
+            if(app.state.libraryViewMode!=='shelf') return null;
             await app.library?.loadShelf?.({ reset:true, preserveScroll:true, preserveLoadedWindow:true, source:'metadata-updated' });
             return;
           }

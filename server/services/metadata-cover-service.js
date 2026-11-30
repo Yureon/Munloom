@@ -1,9 +1,12 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { createMetadataCoverThumbnailService } = require('./metadata-cover-thumbnail-service');
+const { createFileCacheIndex } = require('./file-cache-index');
 
 const METADATA_COVER_CACHE_PASS = 'v665-metadata-cover-recognition-pass';
 const METADATA_COVER_NOFOLLOW_READ_PASS = 'v677-metadata-cover-nofollow-read-pass';
+const METADATA_COVER_ASSET_INDEX_PASS = 'v845-metadata-cover-asset-index-pass';
 const DEFAULT_CACHE_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 const DEFAULT_ORPHAN_MIN_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -11,6 +14,7 @@ const DEFAULT_MAX_DELETE_PER_RUN = 200;
 const DEFAULT_POST_WRITE_PRUNE_MIN_INTERVAL_MS = 5 * 60 * 1000;
 const DEFAULT_MANUAL_UPLOAD_MAX_BYTES = 5 * 1024 * 1024;
 const DEFAULT_PENDING_ASSET_LEASE_MS = 10 * 60 * 1000;
+const DEFAULT_ASSET_INDEX_MAX_ENTRIES = 4096;
 const PENDING_ASSET_LEASE_FILE = '.pending-cover-leases.json';
 const SUPPORTED_EXTENSIONS = new Set(['jpg', 'png', 'webp', 'gif', 'avif', 'bmp']);
 
@@ -141,9 +145,28 @@ function createMetadataCoverService(options = {}) {
   const maxDeletePerRun = clampInteger(options.maxDeletePerRun, DEFAULT_MAX_DELETE_PER_RUN, 1, 10000);
   const manualUploadMaxBytes = clampInteger(options.manualUploadMaxBytes, DEFAULT_MANUAL_UPLOAD_MAX_BYTES, 64 * 1024, 20 * 1024 * 1024);
   const pendingAssetLeaseMs = clampInteger(options.pendingAssetLeaseMs, DEFAULT_PENDING_ASSET_LEASE_MS, 30 * 1000, 60 * 60 * 1000);
+  const assetIndexMaxEntries = clampInteger(options.assetIndexMaxEntries, DEFAULT_ASSET_INDEX_MAX_ENTRIES, 128, 65536);
   if (!coverDir || !transport) throw new Error('metadata cover service requires coverDir and transport');
   const playwrightService = options.playwrightService || null;
   fs.mkdirSync(coverDir, { recursive:true });
+  const thumbnailService = createMetadataCoverThumbnailService({
+    resourceScheduler:options.resourceScheduler,
+    coverDir,
+    enabled:options.thumbnailEnabled === true,
+    width:options.thumbnailWidth,
+    quality:options.thumbnailQuality,
+    concurrency:options.thumbnailConcurrency,
+    backgroundConcurrency:options.thumbnailBackgroundConcurrency,
+    maxPending:options.thumbnailMaxPending,
+    timeoutMs:options.thumbnailTimeoutMs,
+    maxCacheBytes:options.thumbnailMaxCacheBytes,
+    executable:options.thumbnailExecutable,
+    memoryLimitMiB:options.thumbnailMemoryLimitMiB,
+    mapLimitMiB:options.thumbnailMapLimitMiB,
+    diskLimitMiB:options.thumbnailDiskLimitMiB,
+    threadLimit:options.thumbnailThreadLimit,
+    logger
+  });
 
   let pruneInflight = null;
   let stopped = false;
@@ -152,6 +175,15 @@ function createMetadataCoverService(options = {}) {
   const postWritePruneMinIntervalMs = Math.min(DEFAULT_POST_WRITE_PRUNE_MIN_INTERVAL_MS, pruneIntervalMs);
   const assetLeases = new Map();
   const leaseStatePath = path.join(coverDir, PENDING_ASSET_LEASE_FILE);
+  const assetIndex = new Map();
+  const shelfThumbnailWarmScheduled = new Set();
+  const cacheIndex = createFileCacheIndex({
+    dir:coverDir,
+    indexName:'.cover-cache-index-v854.json',
+    parseName:name => parseCoverFileName(name),
+    logger
+  });
+  let coverDirRealPromise = null;
   let leaseWriteTail = Promise.resolve();
   let leaseWriteError = '';
 
@@ -276,6 +308,50 @@ function createMetadataCoverService(options = {}) {
     return (assetLeases.get(String(assetId || '').toLowerCase()) || 0) > now;
   }
 
+  function assetStatFingerprint(stat) {
+    if (!stat) return '';
+    return [
+      Number(stat.dev) || 0,
+      Number(stat.ino) || 0,
+      Number(stat.size) || 0,
+      Math.trunc(Number(stat.mtimeMs) || 0),
+      Math.trunc(Number(stat.ctimeMs) || 0)
+    ].join(':');
+  }
+
+  function getIndexedAsset(assetId) {
+    const id = String(assetId || '').toLowerCase();
+    const asset = assetIndex.get(id);
+    if (!asset) return null;
+    assetIndex.delete(id);
+    assetIndex.set(id, asset);
+    return asset;
+  }
+
+  function indexAsset(asset) {
+    const id = String(asset?.assetId || '').toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(id) || !asset?.filePath) return null;
+    const entry = { ...asset, assetId:id, pass:METADATA_COVER_ASSET_INDEX_PASS };
+    assetIndex.delete(id);
+    assetIndex.set(id, entry);
+    while (assetIndex.size > assetIndexMaxEntries) assetIndex.delete(assetIndex.keys().next().value);
+    return entry;
+  }
+
+  function evictIndexedAsset(assetId) {
+    assetIndex.delete(String(assetId || '').toLowerCase());
+  }
+
+  async function getCoverDirReal() {
+    if (!coverDirRealPromise) {
+      coverDirRealPromise = fs.promises.realpath(coverDir).catch(error => {
+        coverDirRealPromise = null;
+        throw error;
+      });
+    }
+    return coverDirRealPromise;
+  }
+
   loadLeaseState();
 
   async function syncCoverDirectory() {
@@ -291,24 +367,8 @@ function createMetadataCoverService(options = {}) {
   }
 
   async function listCacheEntries() {
-    const names = await fs.promises.readdir(coverDir).catch(error => {
-      if (error && error.code === 'ENOENT') return [];
-      throw error;
-    });
-    const entries = [];
-    for (const name of names) {
-      const parsed = parseCoverFileName(name);
-      if (!parsed) continue;
-      const filePath = path.join(coverDir, name);
-      try {
-        const stat = await fs.promises.stat(filePath);
-        if (!stat.isFile()) continue;
-        entries.push({ ...parsed, name, filePath, bytes:Number(stat.size) || 0, mtimeMs:Number(stat.mtimeMs) || 0 });
-      } catch (error) {
-        if (!error || error.code !== 'ENOENT') logger?.warn?.('metadata cover cache stat failed:', name, error?.message || error);
-      }
-    }
-    return entries;
+    const indexed = await cacheIndex.list();
+    return indexed.map(entry => ({ ...entry, filePath:path.join(coverDir, entry.name) }));
   }
 
   async function pruneCache(reason = 'scheduled') {
@@ -323,8 +383,11 @@ function createMetadataCoverService(options = {}) {
       const failures = [];
       const expiredLeaseChanged = cleanupExpiredLeases(now, false);
       if (expiredLeaseChanged) await persistLeaseState().catch(error => logger?.warn?.('metadata cover expired lease persist failed:', error?.message || error));
+      // Below quota the total can only decrease in this run. Fresh entries
+      // cannot be deleted, so avoid reference checks and sorting them.
+      const initiallyOverQuota = totalBytes > maxCacheBytes;
       const candidates = entries
-        .filter(entry => !isAssetReferenced(entry.assetId) && !isAssetLeased(entry.assetId, now))
+        .filter(entry => (initiallyOverQuota || now - entry.mtimeMs >= minOrphanAgeMs) && !isAssetReferenced(entry.assetId) && !isAssetLeased(entry.assetId, now))
         .sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
       for (const entry of candidates) {
         if (deleted.length >= maxDeletePerRun) break;
@@ -332,10 +395,15 @@ function createMetadataCoverService(options = {}) {
         const overQuota = totalBytes > maxCacheBytes;
         if (!oldEnough && !overQuota) continue;
         try {
+          const current=await fs.promises.lstat(entry.filePath);
+          if (!current.isFile() || current.isSymbolicLink() || Number(current.mtimeMs)!==Number(entry.mtimeMs) || isAssetReferenced(entry.assetId) || isAssetLeased(entry.assetId)) continue;
           await fs.promises.rm(entry.filePath, { force:true });
           totalBytes = Math.max(0, totalBytes - entry.bytes);
           deletedBytes += entry.bytes;
           deleted.push(entry.name);
+          evictIndexedAsset(entry.assetId);
+          await cacheIndex.remove(entry.name);
+          await thumbnailService.removeThumbnail(entry.assetId).catch(error => logger?.warn?.('metadata cover thumbnail cleanup failed:', error?.message || error));
         } catch (error) {
           failures.push({ file:entry.name, error:String(error?.message || error) });
         }
@@ -343,6 +411,7 @@ function createMetadataCoverService(options = {}) {
       lastPrune = {
         reason,
         scanned:entries.length,
+        eligibleCandidates:candidates.length,
         deleted:deleted.length,
         deletedBytes,
         totalBytes,
@@ -397,7 +466,15 @@ function createMetadataCoverService(options = {}) {
         throw error;
       }
     }
+    evictIndexedAsset(assetId);
+    try {
+      const stat = await fs.promises.stat(filePath);
+      await cacheIndex.upsert(path.basename(filePath), { bytes:Number(stat.size) || buffer.length, mtimeMs:Number(stat.mtimeMs) || Date.now(), lastAccessMs:Date.now() });
+    } catch (error) {
+      logger?.warn?.('metadata cover cache index update failed:', error?.message || error);
+    }
     await leaseAssetDurably(assetId);
+    scheduleShelfThumbnailWarm(assetId);
     if (!stopped && Date.now() - lastPruneStartedAt >= postWritePruneMinIntervalMs) {
       void pruneCache('post-write').catch(error => logger?.warn?.('metadata cover post-write prune failed:', error?.message || error));
     }
@@ -405,6 +482,10 @@ function createMetadataCoverService(options = {}) {
   }
 
   async function cacheRemoteCover(provider, remoteUrl, requestOptions = {}) {
+    const checkAbort = () => {
+      if (requestOptions.signal?.aborted) throw requestOptions.signal.reason || Object.assign(new Error('metadata cover request aborted'), {name:'AbortError',code:'ABORT_ERR'});
+    };
+    checkAbort();
     if (!remoteUrl) return null;
     const fetchOptions = {
       kind:'cover',
@@ -416,7 +497,8 @@ function createMetadataCoverService(options = {}) {
     let response = null;
     let transportError = null;
     try { response = await transport.fetchProvider(provider, remoteUrl, fetchOptions); }
-    catch (error) { transportError = error; }
+    catch (error) { checkAbort(); transportError = error; }
+    checkAbort();
     // NovelPia 19+ covers can be served from a .file URL that requires the
     // authenticated browser cookie/referrer state even after the detail HTML
     // itself rendered successfully. Reuse the saved profile before giving up.
@@ -424,19 +506,23 @@ function createMetadataCoverService(options = {}) {
       try {
         response = await playwrightService.fetchProviderBinary(provider, remoteUrl, fetchOptions);
       } catch (browserError) {
+        checkAbort();
         if (transportError) browserError.transportError = { code:String(transportError.code || ''), message:String(transportError.message || transportError) };
         throw browserError;
       }
     }
+    checkAbort();
     if (!response) throw transportError || Object.assign(new Error('metadata cover fetch failed'), { code:'METADATA_COVER_FETCH_FAILED' });
     try {
       return await persistCoverBuffer(response.body, response.contentType);
     } catch (error) {
+      checkAbort();
       // A CDN may return a branded/login payload with HTTP 200 to a plain HTTP
       // fetch. Retry through the authenticated NovelPia profile once before
       // surfacing the invalid-image error.
       if (provider?.id === 'builtin-novelpia' && playwrightService?.canFetch?.(provider.id) && typeof playwrightService.fetchProviderBinary === 'function' && response?.pass !== 'v749-novelpia-authenticated-cover-fetch-pass') {
         const browserResponse = await playwrightService.fetchProviderBinary(provider, remoteUrl, fetchOptions);
+        checkAbort();
         return persistCoverBuffer(browserResponse.body, browserResponse.contentType);
       }
       throw error;
@@ -450,6 +536,14 @@ function createMetadataCoverService(options = {}) {
   function findAsset(assetId) {
     const id = String(assetId || '').toLowerCase();
     if (!/^[a-f0-9]{64}$/.test(id)) return null;
+    const cached = getIndexedAsset(id);
+    if (cached) {
+      try {
+        const stat = fs.lstatSync(cached.filePath);
+        if (stat.isFile() && !stat.isSymbolicLink()) return cached;
+      } catch {}
+      evictIndexedAsset(id);
+    }
     for (const ext of SUPPORTED_EXTENSIONS) {
       const filePath = path.join(coverDir, `${id}.${ext}`);
       try {
@@ -457,7 +551,7 @@ function createMetadataCoverService(options = {}) {
         if (!stat.isFile() || stat.isSymbolicLink()) continue;
       } catch { continue; }
       const mime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
-      return { assetId:id, filePath, mime, ext };
+      return indexAsset({ assetId:id, filePath, mime, ext, verifiedFingerprint:'' });
     }
     return null;
   }
@@ -465,6 +559,14 @@ function createMetadataCoverService(options = {}) {
   async function findAssetAsync(assetId) {
     const id = String(assetId || '').toLowerCase();
     if (!/^[a-f0-9]{64}$/.test(id)) return null;
+    const cached = getIndexedAsset(id);
+    if (cached) {
+      try {
+        const stat = await fs.promises.lstat(cached.filePath);
+        if (stat.isFile() && !stat.isSymbolicLink()) return cached;
+      } catch {}
+      evictIndexedAsset(id);
+    }
     for (const ext of SUPPORTED_EXTENSIONS) {
       const filePath = path.join(coverDir, `${id}.${ext}`);
       try {
@@ -472,33 +574,46 @@ function createMetadataCoverService(options = {}) {
         if (!stat.isFile() || stat.isSymbolicLink()) continue;
       } catch { continue; }
       const mime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
-      return { assetId:id, filePath, mime, ext };
+      return indexAsset({ assetId:id, filePath, mime, ext, verifiedFingerprint:'' });
     }
     return null;
   }
 
   async function openAssetForRead(assetId) {
-    const asset = await findAssetAsync(assetId);
+    const id = String(assetId || '').toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(id)) return null;
+    let asset = getIndexedAsset(id);
+    if (!asset) asset = await findAssetAsync(id);
     if (!asset) return null;
     const noFollow = Number(fs.constants.O_NOFOLLOW) || 0;
     let handle = null;
     try {
-      const [rootReal, fileReal] = await Promise.all([
-        fs.promises.realpath(coverDir),
-        fs.promises.realpath(asset.filePath)
-      ]);
-      const relative = path.relative(rootReal, fileReal);
-      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
-      handle = await fs.promises.open(asset.filePath, fs.constants.O_RDONLY | noFollow);
+      try {
+        handle = await fs.promises.open(asset.filePath, fs.constants.O_RDONLY | noFollow);
+      } catch (error) {
+        if (!error || !['ELOOP','ENOENT','ENOTDIR'].includes(error.code)) throw error;
+        evictIndexedAsset(id);
+        asset = await findAssetAsync(id);
+        if (!asset) return null;
+        handle = await fs.promises.open(asset.filePath, fs.constants.O_RDONLY | noFollow);
+      }
       const stat = await handle.stat();
-      if (!stat.isFile()) { await handle.close().catch(() => {}); return null; }
-      const buffer = Buffer.alloc(512);
-      const result = await handle.read(buffer, 0, buffer.length, 0);
-      const detected = detectImage(buffer.subarray(0, result.bytesRead), asset.mime);
-      if (!detected || detected.ext !== asset.ext) { await handle.close().catch(() => {}); return null; }
+      if (!stat.isFile()) { await handle.close().catch(() => {}); evictIndexedAsset(id); await cacheIndex.remove(path.basename(asset.filePath)); return null; }
+      const fingerprint = assetStatFingerprint(stat);
+      let detected = null;
+      if (!asset.verifiedFingerprint || asset.verifiedFingerprint !== fingerprint) {
+        const [rootReal, fileReal] = await Promise.all([getCoverDirReal(), fs.promises.realpath(asset.filePath)]);
+        const relative = path.relative(rootReal, fileReal);
+        if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) { await handle.close().catch(() => {}); evictIndexedAsset(id); await cacheIndex.remove(path.basename(asset.filePath)); return null; }
+        const buffer = Buffer.alloc(512);
+        const result = await handle.read(buffer, 0, buffer.length, 0);
+        detected = detectImage(buffer.subarray(0, result.bytesRead), asset.mime);
+        if (!detected || detected.ext !== asset.ext) { await handle.close().catch(() => {}); evictIndexedAsset(id); await cacheIndex.remove(path.basename(asset.filePath)); return null; }
+        asset = indexAsset({ ...asset, mime:detected.mime, verifiedFingerprint:fingerprint });
+      }
+      await cacheIndex.upsert(path.basename(asset.filePath), { bytes:Number(stat.size) || 0, mtimeMs:Number(stat.mtimeMs) || 0, lastAccessMs:Date.now() });
       return {
         ...asset,
-        mime:detected.mime,
         stat,
         handle,
         pass:METADATA_COVER_NOFOLLOW_READ_PASS,
@@ -506,9 +621,60 @@ function createMetadataCoverService(options = {}) {
       };
     } catch (error) {
       if (handle) await handle.close().catch(() => {});
-      if (error && ['ELOOP','ENOENT','ENOTDIR'].includes(error.code)) return null;
+      if (error && ['ELOOP','ENOENT','ENOTDIR'].includes(error.code)) { evictIndexedAsset(id); if (asset?.filePath) await cacheIndex.remove(path.basename(asset.filePath)); return null; }
       throw error;
     }
+  }
+
+  function scheduleShelfThumbnailWarm(assetId) {
+    const id = String(assetId || '').toLowerCase();
+    if (!thumbnailService.enabled || !/^[a-f0-9]{64}$/.test(id) || shelfThumbnailWarmScheduled.has(id)) return false;
+    shelfThumbnailWarmScheduled.add(id);
+    setImmediate(() => {
+      Promise.resolve(warmShelfThumbnail(id))
+        .catch(error => logger?.warn?.('metadata cover thumbnail warm failed:', error?.message || error))
+        .finally(() => shelfThumbnailWarmScheduled.delete(id));
+    });
+    return true;
+  }
+
+  async function warmShelfThumbnail(assetId) {
+    if (!thumbnailService.enabled) return null;
+    const opened = await openAssetForRead(assetId);
+    if (!opened) return null;
+    try {
+      return await thumbnailService.ensureThumbnail(opened.assetId, opened, { priority:'background' });
+    } finally {
+      await opened.close().catch(() => {});
+    }
+  }
+
+  async function openShelfThumbnailForRead(assetId, options = {}) {
+    if (!thumbnailService.enabled) return null;
+    const thumbnail = await thumbnailService.openThumbnailForRead(assetId);
+    if (thumbnail) return thumbnail;
+    const waitMs = Math.max(0, Math.min(160, Number(options.waitMs) || 0));
+    if (waitMs > 0) {
+      // LCP candidates get a tiny, bounded head start: if ImageMagick can finish
+      // quickly, serving a small WebP is faster than transferring a multi-MB
+      // original. Slow conversions continue in the background and never block
+      // the response beyond this budget.
+      const warm = Promise.resolve(warmShelfThumbnail(assetId)).catch(() => null);
+      const completed = await Promise.race([
+        warm.then(result => !!result),
+        new Promise(resolve => setTimeout(() => resolve(false), waitMs))
+      ]);
+      if (completed) {
+        const warmed = await thumbnailService.openThumbnailForRead(assetId);
+        if (warmed) return warmed;
+      }
+      return null;
+    }
+    // Never put ImageMagick on the cover response critical path without a hard budget.
+    // Non-LCP covers immediately stream the original while a
+    // bounded background job prepares the shelf rendition for the next request.
+    scheduleShelfThumbnailWarm(assetId);
+    return null;
   }
 
   function canonicalAssetUrl(assetId) {
@@ -543,6 +709,11 @@ function createMetadataCoverService(options = {}) {
       maxDeletePerRun,
       manualUploadMaxBytes,
       pendingAssetLeaseMs,
+      assetIndexMaxEntries,
+      indexedAssets:assetIndex.size,
+      cacheIndex:cacheIndex.getStatus(),
+      thumbnail:thumbnailService.getStatus(),
+      shelfThumbnailWarmScheduled:shelfThumbnailWarmScheduled.size,
       leaseStatePath,
       leaseWriteError,
       leasedAssets:(cleanupExpiredLeases(), assetLeases.size),
@@ -559,16 +730,35 @@ function createMetadataCoverService(options = {}) {
   }, pruneIntervalMs);
   pruneTimer.unref?.();
   void pruneCache('startup').catch(error => logger?.warn?.('metadata cover startup prune failed:', error?.message || error));
+  void thumbnailService.pruneCache('startup').catch(error => logger?.warn?.('metadata cover thumbnail startup prune failed:', error?.message || error));
 
   async function stop() {
     stopped = true;
     clearInterval(pruneTimer);
     if (pruneInflight) await pruneInflight;
+    await thumbnailService.stop().catch(() => {});
+    await cacheIndex.stop().catch(() => {});
     await leaseWriteTail.catch(() => {});
     return { ok:true, pass:METADATA_COVER_CACHE_PASS };
   }
 
-  return { cacheRemoteCover, cacheUploadedCover, leaseAsset, leaseAssetDurably, releaseAssetLease, releaseAssetLeaseDurably, isAssetLeased, findAsset, findAssetAsync, openAssetForRead, verifyAssetAsync, canonicalAssetUrl, pruneCache, getStatus, stop, pass:METADATA_COVER_CACHE_PASS };
+  async function isThumbnailOrphan(assetId) {
+    if (!/^[a-f0-9]{64}$/.test(assetId) || isAssetReferenced(assetId) || isAssetLeased(assetId) || thumbnailService.isRendering(assetId)) return false;
+    for (const ext of SUPPORTED_EXTENSIONS) {
+      try { await fs.promises.lstat(path.join(coverDir,`${assetId}.${ext}`));return false; }
+      catch(error) { if(error.code!=='ENOENT') throw error; }
+    }
+    return !isAssetReferenced(assetId) && !isAssetLeased(assetId) && !thumbnailService.isRendering(assetId);
+  }
+  function isMaintenancePathProtected(candidate) {
+    const id=path.basename(candidate).match(/^([a-f0-9]{64})\./)?.[1];
+    return !!id && (Boolean(pruneInflight) || isAssetReferenced(id) || isAssetLeased(id) || thumbnailService.isRendering(id));
+  }
+  async function forgetRemovedCover(name) {
+    evictIndexedAsset(name.slice(0,64));
+    await cacheIndex.remove(name);
+  }
+  return { cacheRemoteCover, cacheUploadedCover, leaseAsset, leaseAssetDurably, releaseAssetLease, releaseAssetLeaseDurably, isAssetLeased, findAsset, findAssetAsync, openAssetForRead, openShelfThumbnailForRead, warmShelfThumbnail, verifyAssetAsync, canonicalAssetUrl, pruneCache, getStatus, stop, isThumbnailOrphan, isMaintenancePathProtected, forgetRemovedCover, isCoverOrphan:id => !isAssetReferenced(id) && !isAssetLeased(id), forgetRemovedThumbnail:thumbnailService.forgetRemovedThumbnail, pass:METADATA_COVER_CACHE_PASS };
 }
 
-module.exports = { METADATA_COVER_CACHE_PASS, METADATA_COVER_NOFOLLOW_READ_PASS, createMetadataCoverService, detectImage, detectAvif, detectBmp, detectHeifFamily, parseCoverFileName };
+module.exports = { METADATA_COVER_CACHE_PASS, METADATA_COVER_NOFOLLOW_READ_PASS, METADATA_COVER_ASSET_INDEX_PASS, createMetadataCoverService, detectImage, detectAvif, detectBmp, detectHeifFamily, parseCoverFileName };

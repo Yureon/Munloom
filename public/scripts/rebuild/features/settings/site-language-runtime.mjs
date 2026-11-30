@@ -1,3 +1,4 @@
+import {translateMessage} from './site-language-messages.mjs';
 export const SITE_LANGUAGE_PASS = 'v560-shared-site-language-packs-pass';
 export const SITE_LANGUAGE_RUNTIME_SPLIT_PASS = 'v595-site-language-runtime-split-pass';
 
@@ -5,31 +6,66 @@ export const SUPPORTED_SITE_LANGUAGES = ['auto', 'ko', 'en'];
 export const CUSTOM_SITE_LANGUAGE_PREFIX = 'custom:';
 export const SITE_LANGUAGE_PACK_PREFIX = 'site:';
 
+export const SITE_LANGUAGE_CHANGED_EVENT='txt-reader:site-language-changed';
+export const SITE_LANGUAGE_CATALOG_EVENT='txt-reader:site-language-catalog-ready';
+let notifiedCatalog=[];
+
 const STORAGE_KEY = 'txtReaderSiteLanguageResolved';
 const TEXT_ORIGINALS = new WeakMap();
 const ATTR_ORIGINALS = new WeakMap();
+const TEXT_RENDERED = new WeakMap();
+const ATTR_RENDERED = new WeakMap();
 const MAX_CUSTOM_LANGUAGES = 12;
 const MAX_CUSTOM_LANGUAGE_ENTRIES = 600;
+// Includes a bounded owner dictionary merged with bundled defaults.
+const MAX_SHARED_LANGUAGE_ENTRIES = 12800;
 let observer = null;
 let observerApp = null;
 let applying = false;
 let activeCustomLanguageMap = null;
 let activeCustomLanguageLabel = '';
 let activeSiteLanguageMap = null;
+let activeTranslationMap = null;
 let activeSiteLanguageLabel = '';
-let siteLanguageLoadPromise = null;
+const siteLanguageRequests = new Map();
+const localLanguageRequests = new WeakMap();
+const failedLanguageRequests = new Set();
+const recentLanguageIds = [];
+// Catalog writers replace the snapshot. Keep validation at that boundary rather
+// than copying thousands of translations on every unrelated preference change.
+const sharedCatalogSnapshots = new WeakMap();
+const customCatalogSnapshots = new WeakMap();
+const EMPTY_CATALOG = Object.freeze([]);
+const themedLanguageLists = new WeakMap();
+let translatedCatalog = [];
+
+function readCatalogSnapshot(input, cache, normalize) {
+  if (!Array.isArray(input)) return EMPTY_CATALOG;
+  if (!cache.has(input)) {
+    const normalized = normalize(input);
+    cache.set(input, normalized);
+    cache.set(normalized, normalized);
+  }
+  return cache.get(input);
+}
+
+const sharedCatalog = input => readCatalogSnapshot(input, sharedCatalogSnapshots, normalizeSiteLanguagePacks);
+const customCatalog = input => readCatalogSnapshot(input, customCatalogSnapshots, normalizeSiteCustomLanguages);
+function touchLanguageDictionary(id) {
+  if (!id) return;
+  const index = recentLanguageIds.indexOf(id);
+  if (index >= 0) recentLanguageIds.splice(index, 1);
+  recentLanguageIds.push(id);
+  while (recentLanguageIds.length > 3) recentLanguageIds.shift();
+}
 let translationFrame = 0;
 let lastAppliedLanguage = 'ko';
 const pendingTranslationRoots = new Set();
-const LANGUAGE_OBSERVER_OPTIONS = { childList: true, subtree: true, characterData: true };
+const LANGUAGE_OBSERVER_OPTIONS = { childList: true, subtree: true, characterData: true, attributes:true, attributeFilter:['placeholder','title','aria-label','aria-valuetext','alt','label'] };
 export const SITE_LANGUAGE_OBSERVER_OPTIMIZATION_PASS = 'v761-site-language-observer-optimization-pass';
 
 const EXCLUDED_TRANSLATION_SELECTOR = [
   '#content',
-  '#novel-list',
-  '#library-quick-list',
-  '#bookmark-list',
-  '#read-data-modal',
   '#devdbg-output',
   '#custom-css-editor',
   '#site-custom-language-map',
@@ -38,8 +74,17 @@ const EXCLUDED_TRANSLATION_SELECTOR = [
   '#preprocess-preview-stats',
   'textarea',
   'code',
-  'pre',
-  '[data-i18n-skip]'
+  'pre:not(.status):not([data-i18n-ui])',
+  '[data-i18n-skip]',
+  '.novel-title', '.ep-title', '.folder-title', '.shelf-card-title', '.shelf-card-author',
+  '#login-site-notice', '.metadata-synopsis',
+  '.library-title-track', '.library-shelf-card-title > span:not(.library-adult-badge)',
+  '.library-shelf-card-description', '.library-shelf-card-tag', '.library-shelf-cover-letter',
+  '.library-variant-representative-title', '.library-variant-representative-path',
+  '.metadata-copy > p', '.metadata-detail-copy > p', '.metadata-tag-list',
+  '.metadata-field-option small', '.metadata-candidate-fields small',
+  '.rdm-note-text', '.rdm-detail-note', '.bm-title', '.bm-note', '.user-title', '.device-name', '.device-card-name',
+  '[data-user-content]', 'script', 'style', 'noscript'
 ].join(',');
 
 export function normalizeCustomLanguageId(value = '') {
@@ -80,18 +125,27 @@ export function normalizeSiteLanguage(value = 'auto') {
   return 'auto';
 }
 
-export function normalizeCustomLanguageMap(input = {}) {
+export function isSafeCustomLanguageMapKey(value = '') {
+  const key = String(value ?? '');
+  return !!key && key !== '__proto__' && key !== 'prototype' && key !== 'constructor';
+}
+
+function normalizeLanguageMap(input = {},limit=MAX_CUSTOM_LANGUAGE_ENTRIES) {
   const out = {};
   if (!input || typeof input !== 'object' || Array.isArray(input)) return out;
+  let count=0;
   for (const [rawKey, rawValue] of Object.entries(input)) {
-    if (Object.keys(out).length >= MAX_CUSTOM_LANGUAGE_ENTRIES) break;
+    if (count >= limit) break;
     const key = String(rawKey || '').trim().replace(/\s+/g, ' ').slice(0, 260);
     const value = String(rawValue ?? '').trim().replace(/\r\n/g, '\n').slice(0, 800);
-    if (!key || !value) continue;
+    if (!isSafeCustomLanguageMapKey(key) || !value) continue;
+    if(!Object.prototype.hasOwnProperty.call(out,key))count++;
     out[key] = value;
   }
   return out;
 }
+
+export function normalizeCustomLanguageMap(input={}) {return normalizeLanguageMap(input,MAX_CUSTOM_LANGUAGE_ENTRIES);}
 
 export function normalizeSiteLanguagePacks(input = []) {
   const list = Array.isArray(input) ? input : [];
@@ -101,8 +155,8 @@ export function normalizeSiteLanguagePacks(input = []) {
     if (!item || typeof item !== 'object') continue;
     const id = normalizeCustomLanguageId(item.id || item.code || item.value || '');
     if (!id || seen.has(id)) continue;
-    const map = normalizeCustomLanguageMap(item.map || item.translations || item.entries || {});
-    if (!Object.keys(map).length) continue;
+    const map = normalizeLanguageMap(item.map || item.translations || item.entries || {},MAX_SHARED_LANGUAGE_ENTRIES);
+    if (!Object.keys(map).length && item.dictionaryPending !== true) continue;
     const rawName = String(item.name || item.label || id).trim().slice(0, 60);
     seen.add(id);
     out.push({
@@ -111,6 +165,7 @@ export function normalizeSiteLanguagePacks(input = []) {
       description: String(item.description || '').trim().slice(0, 240),
       enabled: item.enabled !== false,
       map,
+      dictionaryPending: item.dictionaryPending === true && !Object.keys(map).length,
       updatedAt: String(item.updatedAt || '')
     });
     if (out.length >= 80) break;
@@ -134,7 +189,7 @@ export function normalizeSiteCustomLanguages(input = []) {
       id,
       name: rawName || id,
       map,
-      updatedAt: Math.max(0, Number(item.updatedAt) || Date.now())
+      updatedAt: Math.max(0, Number(item.updatedAt) || 0)
     });
     if (out.length >= MAX_CUSTOM_LANGUAGES) break;
   }
@@ -157,19 +212,19 @@ export function languageLabel(value = 'auto', customLanguages = []) {
   if (normalized === 'en') return 'English';
   if (isCustomSiteLanguage(normalized)) {
     const id = normalized.slice(CUSTOM_SITE_LANGUAGE_PREFIX.length);
-    const found = normalizeSiteCustomLanguages(customLanguages).find(lang => lang.id === id);
+    const found = customCatalog(customLanguages).find(lang => lang.id === id);
     return found?.name || id;
   }
   if (isSiteLanguagePack(normalized)) {
     const id = normalized.slice(SITE_LANGUAGE_PACK_PREFIX.length);
-    const found = normalizeSiteLanguagePacks(globalThis.__txtReaderSiteLanguages || []).find(lang => lang.id === id);
+    const found = sharedCatalog(globalThis.__txtReaderSiteLanguages).find(lang => lang.id === id);
     return found?.name || id;
   }
   return '시스템 기본';
 }
 
 function getSiteLanguagePacks(app) {
-  const packs = normalizeSiteLanguagePacks(app?.state?.siteLanguages || globalThis.__txtReaderSiteLanguages || []);
+  const packs = sharedCatalog(app?.state?.siteLanguages || globalThis.__txtReaderSiteLanguages);
   globalThis.__txtReaderSiteLanguages = packs;
   return packs;
 }
@@ -180,7 +235,7 @@ function getCustomLanguage(app, value = '') {
   if (isCustomSiteLanguage(normalized)) id = normalized.slice(CUSTOM_SITE_LANGUAGE_PREFIX.length);
   else if (isSiteLanguagePack(normalized)) id = normalized.slice(SITE_LANGUAGE_PACK_PREFIX.length);
   if (!id) return null;
-  return normalizeSiteCustomLanguages(app?.state?.prefs?.siteCustomLanguages || []).find(lang => lang.id === id) || null;
+  return customCatalog(app?.state?.prefs?.siteCustomLanguages).find(lang => lang.id === id) || null;
 }
 
 function getSiteLanguagePack(app, value = '') {
@@ -200,8 +255,12 @@ function resolveLanguageForApp(app) {
 export function applySiteLanguage(app) {
   const rawPref = normalizeSiteLanguage(app?.state?.prefs?.siteLanguage || 'auto');
   const sitePack = getSiteLanguagePack(app, rawPref);
-  const custom = getCustomLanguage(app, rawPref);
   const sitePacksLoaded = !!(app?.state?.siteLanguagesLoaded || globalThis.__txtReaderSiteLanguagesLoaded);
+  if (sitePack && !sitePack.dictionaryPending) touchLanguageDictionary(sitePack.id);
+  if (isSiteLanguagePack(rawPref) && (sitePack?.dictionaryPending || (!sitePack && !sitePacksLoaded))) {
+    if (!failedLanguageRequests.has(rawPref.slice(SITE_LANGUAGE_PACK_PREFIX.length))) void loadSiteLanguagePacks(app);
+  }
+  const custom = getCustomLanguage(app, rawPref);
   const pref = (isCustomSiteLanguage(rawPref) && !custom) || (isSiteLanguagePack(rawPref) && !sitePack && sitePacksLoaded) ? 'auto' : rawPref;
   if (app?.state?.prefs && app.state.prefs.siteLanguage !== pref) app.state.prefs.siteLanguage = pref;
   const lang = resolveSiteLanguage(pref);
@@ -210,6 +269,7 @@ export function applySiteLanguage(app) {
   activeSiteLanguageLabel = sitePack?.name || '';
   activeCustomLanguageMap = custom?.map || null;
   activeCustomLanguageLabel = custom?.name || '';
+  rebuildActiveTranslationMap();
   document.documentElement.lang = lang === 'en' ? 'en' : lang === 'ko' ? 'ko' : (sitePack?.id || custom?.id || 'custom');
   document.documentElement.dataset.siteLanguage = lang;
   document.documentElement.dataset.siteLanguagePref = pref;
@@ -217,19 +277,36 @@ export function applySiteLanguage(app) {
   else delete document.documentElement.dataset.siteLanguagePack;
   if (custom) document.documentElement.dataset.siteLanguageCustom = custom.id;
   else delete document.documentElement.dataset.siteLanguageCustom;
-  try { localStorage.setItem(STORAGE_KEY, lang); } catch {}
+  try { localStorage.setItem(STORAGE_KEY, lang);
+    if (app?.state?.userAccessSnapshot?.userId && !app.isLocalLibrary) localStorage.setItem('txtReaderLastAccountLanguage',pref);
+  } catch {}
+  notifyOfflineLanguage(lang);
   syncSiteLanguageInput(app, pref);
-  if (lang !== 'ko' || lastAppliedLanguage !== 'ko') translateDocument(lang);
+  const catalog = [document.body, app, lang, EN, activeSiteLanguageMap, activeCustomLanguageMap];
+  const translationChanged = catalog.some((value, index) => value !== translatedCatalog[index]);
+  if (translationChanged) {
+    if (lang !== 'ko' || lastAppliedLanguage !== 'ko') translateDocument(lang);
+    translatedCatalog = catalog;
+    // Only a full pass has consumed all pending DOM mutations. On the fast
+    // path keep the observer records so newly mounted/changed UI is translated.
+    observer?.takeRecords();
+  }
+  const languageChanged=lastAppliedLanguage!==lang;
   lastAppliedLanguage = lang;
-  // These records were produced synchronously by our own controls/translation.
-  // A boolean guard alone cannot suppress an asynchronous MutationObserver.
-  observer?.takeRecords();
   syncLanguageObserver(app, lang);
+  // Language choice and dictionary arrival can be separate asynchronous steps.
+  // Owners of composed labels need the latter even if the language ID is equal.
+  const notification=[lang,EN,activeSiteLanguageMap,activeCustomLanguageMap];
+  if(notification.some((value,index)=>value!==notifiedCatalog[index])){
+    notifiedCatalog=notification;
+    globalThis.dispatchEvent?.(new CustomEvent(SITE_LANGUAGE_CATALOG_EVENT,{detail:{language:lang}}));
+  }
+  if(languageChanged)globalThis.dispatchEvent?.(new CustomEvent(SITE_LANGUAGE_CHANGED_EVENT,{detail:{language:lang}}));
 }
 
 export function syncSiteLanguageInput(app, pref = null) {
   const value = normalizeSiteLanguage(pref || app?.state?.prefs?.siteLanguage || 'auto');
-  const customLanguages = normalizeSiteCustomLanguages(app?.state?.prefs?.siteCustomLanguages || []);
+  const customLanguages = customCatalog(app?.state?.prefs?.siteCustomLanguages);
   const siteLanguages = getSiteLanguagePacks(app);
   const select = app?.els?.siteLanguageSelect || document.getElementById('site-language-select');
   if (select) {
@@ -244,24 +321,26 @@ export function syncSiteLanguageInput(app, pref = null) {
   if (status) {
     const resolved = resolveLanguageForApp(app);
     const label = value === 'auto'
-      ? `${t('시스템 기본', resolved)} · ${t(resolved === 'ko' ? '한국어' : resolved === 'en' ? '영어' : languageLabel(resolved, customLanguages), resolved)}`
-      : t(languageLabel(value, customLanguages), resolved);
-    status.textContent = resolved === 'ko'
+      ? `${t('시스템 기본', resolved)} · ${languageLabel(resolved, customLanguages)}`
+      : languageLabel(value, customLanguages);
+    status.setAttribute('data-i18n-skip', '');
+    const text = resolved === 'ko'
       ? `현재: ${label}`
       : resolved === 'en'
         ? `Current: ${label}`
         : `${t('현재', resolved)}: ${label}`;
+    if (status.textContent !== text) status.textContent = text;
   }
 }
 
 function renderSiteLanguageOptions(select, siteLanguages = [], customLanguages = [], selected = 'auto') {
   if (!select) return;
   const desired = [
-    ['auto', '시스템 기본'],
+    ['auto', t('시스템 기본')],
     ['ko', '한국어'],
     ['en', 'English'],
-    ...normalizeSiteLanguagePacks(siteLanguages).filter(lang => lang.enabled !== false).map(lang => [siteLanguagePackValue(lang.id), lang.name + ' · 공통']),
-    ...customLanguages.map(lang => [customLanguageValue(lang.id), lang.name + ' · 개인'])
+    ...sharedCatalog(siteLanguages).filter(lang => lang.enabled !== false).map(lang => [siteLanguagePackValue(lang.id), lang.name + ' · ' + t('공통')]),
+    ...customLanguages.map(lang => [customLanguageValue(lang.id), lang.name + ' · ' + t('개인')])
   ];
   const signature = desired.map(([value, label]) => `${value}:${label}`).join('|');
   if (select.dataset.siteLanguageOptionsSignature !== signature) {
@@ -270,6 +349,9 @@ function renderSiteLanguageOptions(select, siteLanguages = [], customLanguages =
     desired.forEach(([value, label]) => {
       const opt = document.createElement('option');
       opt.value = value;
+      // Language names are autonyms, including names supplied by the owner.
+      // Translate only the surrounding labels before protecting this text.
+      opt.setAttribute('data-i18n-skip', '');
       opt.textContent = label;
       select.append(opt);
     });
@@ -285,7 +367,13 @@ function syncThemedSiteLanguageList(select) {
   const label = document.getElementById('site-language-trigger-label');
   const list = document.getElementById('site-language-list');
   if (!root || !trigger || !label || !list || !select) return;
+  const signature = JSON.stringify([select.dataset.siteLanguageOptionsSignature, select.value]);
+  const previous = themedLanguageLists.get(list);
+  if (previous?.signature === signature && previous.select === select && previous.label === label) return;
+  themedLanguageLists.set(list, {signature, select, label});
+  const focusedValue = list.contains(document.activeElement) ? document.activeElement.dataset.siteLanguageValue : null;
   const selected = select.selectedOptions?.[0] || select.options?.[0] || null;
+  label.setAttribute('data-i18n-skip', '');
   label.textContent = selected?.textContent || '시스템 기본';
   list.innerHTML = '';
   Array.from(select.options || []).forEach(option => {
@@ -298,6 +386,7 @@ function syncThemedSiteLanguageList(select) {
     item.tabIndex = option.value === select.value ? 0 : -1;
     const text = document.createElement('span');
     text.className = 'site-language-option-label';
+    text.setAttribute('data-i18n-skip', '');
     text.textContent = option.textContent || option.value;
     item.append(text);
     if (option.value === select.value) {
@@ -310,35 +399,104 @@ function syncThemedSiteLanguageList(select) {
     list.append(item);
   });
   root.dataset.value = select.value || 'auto';
+  if (focusedValue) Array.from(list.children).find(item => item.dataset.siteLanguageValue === focusedValue)?.focus({preventScroll:true});
 }
 
 
+function publishLanguageCatalog(app, packs, applyAfterLoad) {
+  if (app?.state) {
+    app.state.siteLanguages = packs;
+    app.state.siteLanguagesLoaded = true;
+  }
+  globalThis.__txtReaderSiteLanguages = packs;
+  globalThis.__txtReaderSiteLanguagesLoaded = true;
+  if (applyAfterLoad) applySiteLanguage(app);
+  return packs;
+}
+
+function loadLocalLanguagePacks(app, selected, applyAfterLoad) {
+  let requests = localLanguageRequests.get(app);
+  if (!requests) localLanguageRequests.set(app, requests = new Map());
+  if (requests.has(selected)) return requests.get(selected);
+  if (app.state.localLanguageCatalogSelected === selected && app.state.siteLanguagesLoaded) {
+    return Promise.resolve(app.state.siteLanguages);
+  }
+  touchLanguageDictionary(selected);
+  const request = import('../../local/language-catalog.mjs').then(async ({LOCAL_LANGUAGE_CATALOG}) => {
+    let dictionary = null;
+    if (LOCAL_LANGUAGE_CATALOG.some(pack => pack.id === selected)) {
+      try {
+        const url = new URL(`../../../offline-language/${selected}.mjs`, import.meta.url);
+        dictionary = (await import(url.href)).default;
+      }
+      catch {} // A missing offline file must not prevent the local library opening.
+    }
+    const previous = new Map(getSiteLanguagePacks(app).map(pack => [pack.id, pack]));
+    const packs = LOCAL_LANGUAGE_CATALOG.map(pack => {
+      // Bound normalized application dictionaries just like the server library.
+      // Browser-owned imported modules are outside this cache's lifetime.
+      if (!recentLanguageIds.includes(pack.id)) return pack;
+      if (dictionary?.id === pack.id) return dictionary;
+      const cached = previous.get(pack.id);
+      return cached && !cached.dictionaryPending ? cached : pack;
+    });
+    app.state.localLanguageCatalogSelected = selected;
+    return publishLanguageCatalog(app, packs, applyAfterLoad);
+  }).finally(() => requests.delete(selected));
+  requests.set(selected, request);
+  return request;
+}
+
 export function loadSiteLanguagePacks(app, { applyAfterLoad = true } = {}) {
-  if (siteLanguageLoadPromise) return siteLanguageLoadPromise;
-  siteLanguageLoadPromise = fetch('/api/site-languages', { credentials: 'same-origin', cache: 'no-store' })
+  const preference = normalizeSiteLanguage(app?.state?.prefs?.siteLanguage || 'auto');
+  const selected = isSiteLanguagePack(preference) ? preference.slice(SITE_LANGUAGE_PACK_PREFIX.length) : '';
+  if (app?.isLocalLibrary) return loadLocalLanguagePacks(app, selected, applyAfterLoad);
+  if (siteLanguageRequests.has(selected)) return siteLanguageRequests.get(selected);
+  failedLanguageRequests.delete(selected);
+  touchLanguageDictionary(selected);
+  const request = fetch('/api/site-languages?selected='+encodeURIComponent(selected), { credentials: 'same-origin', cache: 'no-store' })
     .then(res => res.ok ? res.json() : Promise.reject(new Error('site language pack load failed: ' + res.status)))
     .then(data => {
-      const packs = normalizeSiteLanguagePacks(data?.languages || []);
-      if (app?.state) { app.state.siteLanguages = packs; app.state.siteLanguagesLoaded = true; }
-      globalThis.__txtReaderSiteLanguages = packs;
-      globalThis.__txtReaderSiteLanguagesLoaded = true;
-      if (applyAfterLoad) applySiteLanguage(app);
-      return packs;
+      const previous = new Map(getSiteLanguagePacks(app).map(pack=>[pack.id,pack]));
+      const packs = normalizeSiteLanguagePacks(data?.languages || []).map(pack=>{
+        if(!pack.dictionaryPending && !recentLanguageIds.includes(pack.id))return {...pack,map:{},dictionaryPending:true};
+        const cached=previous.get(pack.id);
+        return pack.dictionaryPending && cached && !cached.dictionaryPending && cached.updatedAt===pack.updatedAt && recentLanguageIds.includes(pack.id) ? {...pack,map:cached.map,dictionaryPending:false} : pack;
+      });
+      return publishLanguageCatalog(app, packs, applyAfterLoad);
     })
     .catch(err => {
+      failedLanguageRequests.add(selected);
       if (app?.state) { if (!Array.isArray(app.state.siteLanguages)) app.state.siteLanguages = []; app.state.siteLanguagesLoaded = true; }
       globalThis.__txtReaderSiteLanguagesLoaded = true;
       console.warn?.('[txt-reader] site language pack load failed', err);
       return [];
     })
-    .finally(() => { siteLanguageLoadPromise = null; });
-  return siteLanguageLoadPromise;
+    .finally(() => { siteLanguageRequests.delete(selected); });
+  siteLanguageRequests.set(selected,request);
+  return request;
 }
 
+
+let offlineLanguageController = null;
+let offlineLanguage = '';
+function notifyOfflineLanguage(language) {
+  const controller = globalThis.navigator?.serviceWorker?.controller;
+  const code = String(language).replace(/^(?:site|custom):/, '');
+  const supported = ["ko","ja","zh-cn","zh-tw","ar","cs","de","el","es","fr","hi","id","it","ms","nl","pl","pt-br","ro","ru","sv","th","tr","uk","vi"];
+  const next = supported.includes(code) ? code : 'en';
+  if (!controller || (controller === offlineLanguageController && next === offlineLanguage)) return;
+  try {
+    controller.postMessage({type:'TXT_READER_SITE_LANGUAGE', language:next});
+    offlineLanguageController = controller;
+    offlineLanguage = next;
+  } catch {}
+}
 
 export function installSiteLanguageRuntime(app) {
   loadSiteLanguagePacks(app, { applyAfterLoad: true });
   observerApp = app;
+  globalThis.navigator?.serviceWorker?.addEventListener?.('controllerchange',()=>notifyOfflineLanguage(currentSiteLanguage()),{once:true});
   syncLanguageObserver(app, resolveLanguageForApp(app));
 }
 
@@ -356,9 +514,16 @@ function syncLanguageObserver(app, lang = resolveLanguageForApp(app)) {
     for (const record of records) {
       if (record.type === 'characterData') {
         // Application updates to an existing text node replace its source text.
+        if (TEXT_RENDERED.get(record.target) === record.target.nodeValue) continue;
         TEXT_ORIGINALS.delete(record.target);
         queueTranslationRoot(record.target?.parentElement);
       } else {
+        if(record.type==='attributes'){
+          if (ATTR_RENDERED.get(record.target)?.[record.attributeName] === record.target.getAttribute(record.attributeName)) continue;
+          const originals=ATTR_ORIGINALS.get(record.target);
+          if(originals)delete originals[record.attributeName];
+          queueTranslationRoot(record.target);
+        }
         for (const node of record.addedNodes || []) {
           queueTranslationRoot(node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement);
         }
@@ -408,16 +573,44 @@ function queueTranslationRoot(root) {
   if (root && !isExcluded(root)) pendingTranslationRoots.add(root);
 }
 
-export function t(text, lang = resolveSiteLanguage()) {
+export function currentSiteLanguage(){return globalThis.document?.documentElement?.dataset?.siteLanguage || resolveSiteLanguage();}
+
+export function t(text, lang = currentSiteLanguage()) {
   const raw = String(text || '');
   const compact = raw.trim().replace(/\s+/g, ' ');
   if (lang === 'ko') return raw;
-  if (isCustomSiteLanguage(lang) || isSiteLanguagePack(lang)) return activeCustomLanguageMap?.[compact] || activeSiteLanguageMap?.[compact] || EN[compact] || raw;
-  return EN[compact] || raw;
+  if (isCustomSiteLanguage(lang) || isSiteLanguagePack(lang)) return translateMessage(compact,activeTranslationMap || EN,EN_UI_SLOTS) || raw;
+  return translateMessage(compact,EN,EN_UI_SLOTS) || raw;
+}
+
+// Frequent UI writers retain the Korean source for a later language switch,
+// while comparing the already translated value before mutating the DOM.
+export function setSiteLanguageText(element, value) {
+  if (!element) return false;
+  const source = String(value ?? ''), next = t(source);
+  const changed = element.textContent !== next;
+  if (changed) element.textContent = next;
+  const node = element.firstChild;
+  if (node?.nodeType === 3 && !node.nextSibling) {
+    TEXT_ORIGINALS.set(node, source); TEXT_RENDERED.set(node, next);
+  }
+  return changed;
+}
+
+export function setSiteLanguageAttribute(element, name, value) {
+  if (!element) return false;
+  const source = String(value ?? ''), next = t(source);
+  let originals = ATTR_ORIGINALS.get(element), rendered = ATTR_RENDERED.get(element);
+  if (!originals) { originals = {}; ATTR_ORIGINALS.set(element, originals); }
+  if (!rendered) { rendered = {}; ATTR_RENDERED.set(element, rendered); }
+  originals[name] = source; rendered[name] = next;
+  if (element.getAttribute?.(name) === next) return false;
+  element.setAttribute?.(name, next);
+  return true;
 }
 
 export const SITE_LANGUAGE_TEMPLATE_PASS = 'v768-site-language-template-pass';
-export function tf(text, values = {}, lang = resolveSiteLanguage()) {
+export function tf(text, values = {}, lang = currentSiteLanguage()) {
   const translated = t(text, lang);
   const vars = values && typeof values === 'object' ? values : {};
   return String(translated).replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key) =>
@@ -428,6 +621,7 @@ export function tf(text, values = {}, lang = resolveSiteLanguage()) {
 function translateDocument(lang = 'ko') {
   applying = true;
   try {
+    if(document.title){const title=document.querySelector('title');if(title)translateTextNodes(title,lang);}
     translateAttributes(document.body, lang);
     translateTextNodes(document.body, lang);
   } finally {
@@ -437,21 +631,25 @@ function translateDocument(lang = 'ko') {
 
 function translateAttributes(root, lang) {
   if (!root) return;
-  const attrs = ['placeholder', 'title', 'aria-label'];
+  const attrs = ['placeholder', 'title', 'aria-label', 'aria-valuetext', 'alt', 'label'];
   const nodes = [root, ...Array.from(root.querySelectorAll?.('*') || [])];
   nodes.forEach(el => {
     if (!el || el.nodeType !== Node.ELEMENT_NODE || isExcluded(el)) return;
     attrs.forEach(attr => {
       if (!el.hasAttribute?.(attr)) return;
+      if(attr==='title'&&el.matches('.library-shelf-card-title'))return;
       let originals = ATTR_ORIGINALS.get(el);
       if (!originals) {
         originals = {};
         ATTR_ORIGINALS.set(el, originals);
       }
-      if (!Object.prototype.hasOwnProperty.call(originals, attr)) originals[attr] = el.getAttribute(attr);
+      let rendered=ATTR_RENDERED.get(el);
+      if(!rendered){rendered={};ATTR_RENDERED.set(el,rendered);}
+      if (!Object.prototype.hasOwnProperty.call(originals, attr) || (Object.prototype.hasOwnProperty.call(rendered,attr)&&el.getAttribute(attr)!==rendered[attr])) originals[attr] = el.getAttribute(attr);
       const original = originals[attr];
-      const next = lang === 'ko' ? original : translatePreserveWhitespace(original, lang);
+      const next = lang === 'ko' ? original : translatePreserveWhitespace(original, lang, attr==='aria-label'&&el.matches('.library-row-open-btn,.library-shelf-open-btn'));
       if (el.getAttribute(attr) !== next) el.setAttribute(attr, next);
+      rendered[attr]=next;
     });
   });
 }
@@ -468,22 +666,23 @@ function translateTextNodes(root, lang) {
   const nodes = [];
   while (walker.nextNode()) nodes.push(walker.currentNode);
   nodes.forEach(node => {
-    if (!TEXT_ORIGINALS.has(node)) TEXT_ORIGINALS.set(node, node.nodeValue);
+    if (!TEXT_ORIGINALS.has(node) || (TEXT_RENDERED.has(node)&&TEXT_RENDERED.get(node)!==node.nodeValue)) TEXT_ORIGINALS.set(node, node.nodeValue);
     const original = TEXT_ORIGINALS.get(node);
     const next = lang === 'ko' ? original : translatePreserveWhitespace(original, lang);
     if (node.nodeValue !== next) node.nodeValue = next;
+    TEXT_RENDERED.set(node,next);
   });
 }
 
-function translatePreserveWhitespace(value, lang = 'en') {
+function translatePreserveWhitespace(value, lang = 'en', preferTemplate=false) {
   const raw = String(value ?? '');
   const compact = raw.trim().replace(/\s+/g, ' ');
   if (!compact) return raw;
   const translated = (isCustomSiteLanguage(lang) || isSiteLanguagePack(lang))
-    ? (activeCustomLanguageMap?.[compact] || activeSiteLanguageMap?.[compact] || EN[compact])
+    ? translateMessage(compact,activeTranslationMap || EN,EN_UI_SLOTS,0,preferTemplate)
     : lang === 'ko'
       ? compact
-      : EN[compact];
+      : translateMessage(compact,EN,EN_UI_SLOTS,0,preferTemplate);
   if (!translated) return raw;
   const lead = raw.match(/^\s*/)?.[0] || '';
   const trail = raw.match(/\s*$/)?.[0] || '';
@@ -497,21 +696,34 @@ function isExcluded(node) {
 
 
 let EN = Object.freeze({});
+let EN_UI_SLOTS=Object.freeze({});
+let translationSources = [];
+function rebuildActiveTranslationMap(){
+  const sources = [EN, activeSiteLanguageMap, activeCustomLanguageMap];
+  if (sources.every((value, index) => value === translationSources[index])) return;
+  translationSources = sources;
+  activeTranslationMap = activeSiteLanguageMap || activeCustomLanguageMap
+    ? Object.freeze({...EN,...(activeSiteLanguageMap || {}),...(activeCustomLanguageMap || {})})
+    : EN;
+}
 let englishMapLoaded = false;
 let englishMapPromise = null;
 
-function ensureEnglishMap(app) {
+export function ensureEnglishMap(app) {
   if (englishMapLoaded) return Promise.resolve(EN);
   if (englishMapPromise) return englishMapPromise;
   englishMapPromise = import('./site-language-en.mjs')
     .then(module => {
       EN = module.EN && typeof module.EN === 'object' ? module.EN : Object.freeze({});
+      EN_UI_SLOTS=module.EN_UI_SLOTS || Object.freeze({});
       englishMapLoaded = true;
+      rebuildActiveTranslationMap();
       if (app) applySiteLanguage(app);
+      else if(globalThis.document?.body)translateDocument(currentSiteLanguage());
       return EN;
     })
     .catch(error => {
-      englishMapLoaded = true;
+      englishMapLoaded = false;
       console.warn?.('[txt-reader] English language map load failed', error);
       return EN;
     })

@@ -1,3 +1,4 @@
+import {libraryFacetContext,libraryFacetContextKey} from './library-facet-context.mjs';
 import { createEl } from '../core/utils.mjs';
 import { normalizeLibraryShelfFilters, normalizeLibraryTagFacetMinCount, persistLibraryUi } from '../state/app-state.mjs';
 import { clearLibraryBulkSelectionState } from './library-bulk-selection.mjs';
@@ -9,6 +10,7 @@ export const LIBRARY_FILTER_BATCH_WAIT_MS = 220;
 export const LIBRARY_LARGE_FACET_BROWSER_PASS = 'v736-library-large-facet-browser-pass';
 export const LIBRARY_FILTER_MOBILE_COMMIT_PASS = 'v736-library-filter-mobile-commit-pass';
 export const LIBRARY_FACET_REQUEST_CONSISTENCY_PASS = 'v737-library-facet-request-consistency-pass';
+const activeFilterSignatures = new WeakMap();
 const FACET_PAGE_LIMIT = 120;
 const FACET_RENDER_STEP = 120;
 const FACET_RENDER_MAX = 360;
@@ -16,14 +18,9 @@ export const LIBRARY_TAG_FACET_THRESHOLD_PASS = 'v601-library-tag-facet-threshol
 const TAG_RENDER_LIMIT = 180;
 
 const FILTER_DEFS = Object.freeze([
-{ key:'publicationStatuses', label:'연재 상태', element:'libraryFilterStatusOptions', labels:{ complete:'완결', ongoing:'연재·미표기' } },
-{ key:'authors', label:'작가', element:'libraryFilterAuthorOptions', searchElement:'libraryAuthorFilterSearch', moreElement:'libraryAuthorLoadMore', remoteKind:'authors', renderLimit:FACET_RENDER_MAX },
-{ key:'categories', label:'분류', element:'libraryFilterCategoryOptions', searchElement:'libraryCategoryFilterSearch', moreElement:'libraryCategoryLoadMore', remoteKind:'categories', renderLimit:FACET_RENDER_MAX },
-{ key:'groupKinds', label:'구성', element:'libraryFilterGroupOptions', labels:{ single:'단일 파일', series:'다중 화', sequence:'연속 파일', variants:'판본 묶음' } },
-{ key:'metadataStatuses', label:'메타데이터', element:'libraryFilterMetadataStatusOptions', labels:{ applied:'적용됨', missing:'없음' } },
-{ key:'metadataProviderIds', label:'Provider', element:'libraryFilterProviderOptions', searchElement:'libraryProviderFilterSearch', moreElement:'libraryProviderLoadMore', remoteKind:'metadataProviderIds', renderLimit:FACET_RENDER_MAX },
-{ key:'folderPaths', label:'폴더', element:'libraryFilterFolderOptions', searchElement:'libraryFolderFilterSearch', moreElement:'libraryFolderLoadMore', remoteKind:'folderPaths', renderLimit:FACET_RENDER_MAX },
-{ key:'tags', label:'태그', element:'libraryFilterTagOptions' }
+{ key:'publicationStatuses', excludedKey:'excludedPublicationStatuses', label:'연재 상태 · 일러스트', element:'libraryFilterStatusOptions', labels:{ complete:'완결', ongoing:'미완결·미표기', illustrated:'일러스트' } },
+{ key:'tags', excludedKey:'excludedTags', label:'태그', element:'libraryFilterTagOptions' },
+{ key:'folderPaths', excludedKey:'excludedFolderPaths', label:'폴더', folder:true }
 ]);
 
 export function libraryShelfFilterCount(filters = {}) {
@@ -33,18 +30,25 @@ return Object.values(normalized).reduce((sum, values) => sum + values.length, 0)
 
 export function libraryShelfFilterSignature(filters = {}) {
 const normalized = normalizeLibraryShelfFilters(filters);
-return FILTER_DEFS.map(def => `${def.key}:${normalized[def.key].slice().sort((a,b) => a.localeCompare(b, 'ko')).join('|')}`).join('::');
+return FILTER_DEFS.flatMap(def => [def.key, def.excludedKey]).map(key => `${key}:${JSON.stringify(normalized[key].slice().sort((a,b) => a.localeCompare(b, 'ko')))}`).join('::');
 }
 
 export function toggleLibraryShelfFilterValue(filters = {}, key = '', value = '') {
 const normalized = normalizeLibraryShelfFilters(filters);
 if (!Object.prototype.hasOwnProperty.call(normalized, key)) return normalized;
-const text = String(value || '').trim();
+const def = FILTER_DEFS.find(item => item.key === key);
+if (!def) return normalized;
+const text = normalizeLibraryShelfFilters({ [key]:[value] })[key][0];
 if (!text) return normalized;
 const values = new Set(normalized[key]);
-if (values.has(text)) values.delete(text);
+const excluded = new Set(normalized[def.excludedKey]);
+if (values.has(text)) { values.delete(text); excluded.add(text); }
+else if (excluded.has(text)) excluded.delete(text);
 else values.add(text);
-return normalizeLibraryShelfFilters({ ...normalized, [key]:Array.from(values) });
+const next = normalizeLibraryShelfFilters({ ...normalized, [key]:Array.from(values), [def.excludedKey]:Array.from(excluded) });
+// If a target list is full, keep the previous state instead of losing the condition.
+if ((values.has(text) && !next[key].includes(text)) || (excluded.has(text) && !next[def.excludedKey].includes(text))) return normalized;
+return next;
 }
 
 function normalizedTagDistribution(items = [], distribution = null) {
@@ -187,10 +191,13 @@ browser.query = query;
 browser.loading = true;
 browser.error = '';
 if (reset) { browser.items = []; browser.total = 0; browser.nextOffset = 0; browser.hasMore = false; browser.visibleLimit = FACET_RENDER_STEP; }
-syncLibraryShelfFilterUi(app, { details:true, draft:!!app.state.libraryShelfFilterDraft });
+const contextKey = libraryFacetContextKey(app);
+const current = () => serial === browser.requestSerial && query === browser.query
+  && app.state.libraryShelfFacetBrowser?.[def.key] === browser && contextKey === libraryFacetContextKey(app);
+syncLibraryShelfFilterUi(app, { draft:!!app.state.libraryShelfFilterDraft });
 try {
-const payload = await app.api.novelShelfFilterFacets({ kind:def.remoteKind, query, offset, limit:FACET_PAGE_LIMIT }, controller ? { signal:controller.signal } : undefined);
-if (serial !== browser.requestSerial || query !== browser.query) return browser;
+const payload = await app.api.novelShelfFilterFacets({ context:libraryFacetContext(app),kind:def.remoteKind, query, offset, limit:FACET_PAGE_LIMIT }, controller ? { signal:controller.signal } : undefined);
+if (!current() || controller?.signal.aborted) return browser;
 const incoming = Array.isArray(payload?.items) ? payload.items : [];
 browser.items = reset ? incoming : mergeFacetItems(browser.items, incoming);
 browser.total = Math.max(browser.items.length, Number(payload?.total) || 0);
@@ -198,26 +205,33 @@ browser.nextOffset = payload?.nextOffset == null ? null : Math.max(0, Number(pay
 browser.hasMore = !!payload?.hasMore;
 return browser;
 } catch (error) {
-if (serial !== browser.requestSerial || error?.name === 'AbortError') return browser;
+if (!current() || controller?.signal.aborted || error?.name === 'AbortError') return browser;
 browser.error = error?.message || String(error);
 return browser;
 } finally {
 if (serial === browser.requestSerial) {
 if (browser.requestController === controller) browser.requestController = null;
 browser.loading = false;
-syncLibraryShelfFilterUi(app, { details:true, draft:!!app.state.libraryShelfFilterDraft });
+if (current()) syncLibraryShelfFilterUi(app, { draft:!!app.state.libraryShelfFilterDraft });
 }
 }
 }
 
 function facetValues(state, def, activeFilters = null) {
 const source = state?.libraryShelfFacets?.[def.key];
-const selected = new Set(normalizeLibraryShelfFilters(activeFilters ?? state?.libraryShelfFilters)[def.key]);
+const filters = normalizeLibraryShelfFilters(activeFilters ?? state?.libraryShelfFilters);
+const selected = new Set([...filters[def.key], ...filters[def.excludedKey]]);
 const values = Array.isArray(source) ? source.slice() : [];
 for (const value of selected) {
 if (!values.some(item => String(item?.value || '') === value)) values.push({ value, count:0 });
 }
-if (def.key !== 'tags') return { values, total:values.length, hidden:0, minCount:1 };
+if (def.key !== 'tags') {
+  if (def.key === 'publicationStatuses') {
+    const order = ['complete','ongoing','illustrated'];
+    values.sort((a,b) => order.indexOf(a.value) - order.indexOf(b.value));
+  }
+  return { values, total:values.length, hidden:0, minCount:1 };
+}
 
 const policy = automaticLibraryTagFacetPolicy(values, state?.libraryShelfTagDistribution);
 const minCount = normalizeLibraryTagFacetMinCount(state?.libraryTagFacetMinCount) === 'auto'
@@ -267,7 +281,9 @@ function renderFacetOptions(app, def, activeFilters = null) {
 const box = app?.els?.[def.element];
 if (!box) return { values:[], total:0, hidden:0, minCount:1 };
 const normalizedActiveFilters = normalizeLibraryShelfFilters(activeFilters ?? app.state.libraryShelfFilters);
-const selected = new Set(normalizedActiveFilters[def.key]);
+const included = new Set(normalizedActiveFilters[def.key]);
+const excluded = new Set(normalizedActiveFilters[def.excludedKey]);
+const selected = new Set([...included, ...excluded]);
 const stats = facetValues(app.state, def, normalizedActiveFilters);
 let values = stats.values;
 let matchingTotal = values.length;
@@ -326,23 +342,36 @@ const emptyText = app.state.libraryShelfFacetsLoading
 box.replaceChildren(createEl('span', { class:'library-filter-empty', text:emptyText }));
 return resultStats;
 }
+const focusedValue = box.contains(document.activeElement) ? document.activeElement?.dataset?.libraryFilterValue : null;
+// Retain row positions while cycling so a second click hits the same option.
+if (def.key === 'tags') {
+  const context = `${query}:${app.state.libraryTagRenderOffset || 0}`;
+  const previous = box.dataset.optionContext === context ? Array.from(box.querySelectorAll('[data-library-filter-value]'), node => node.dataset.libraryFilterValue) : [];
+  const order = new Map(previous.map((value,index) => [value,index]));
+  values.sort((a,b) => (order.get(String(a.value)) ?? Number.MAX_SAFE_INTEGER) - (order.get(String(b.value)) ?? Number.MAX_SAFE_INTEGER));
+  box.dataset.optionContext = context;
+}
+const scrollTop = box.scrollTop;
 const fragment = document.createDocumentFragment();
 values.forEach(item => {
 const value = String(item?.value || '').trim();
 if (!value) return;
-const active = selected.has(value);
+const active = included.has(value);
+const isExcluded = excluded.has(value);
 fragment.append(createEl('button', {
-class:`library-filter-option${active ? ' active' : ''}`,
+class:`library-filter-option${active ? ' active' : ''}${isExcluded ? ' excluded' : ''}`,
 type:'button',
-'aria-pressed':active ? 'true' : 'false',
+'aria-pressed':isExcluded ? 'mixed' : active ? 'true' : 'false',
 dataset:{ libraryFilterKey:def.key, libraryFilterValue:value },
-title:`${def.label}: ${labelFor(def, value)}`
+title:`${def.label}: ${labelFor(def, value)} · ${isExcluded ? '제외' : active ? '선택' : '해제'} (누르면 ${active ? '제외' : isExcluded ? '해제' : '선택'})`
 }, [
 createEl('span', { text:labelFor(def, value) }),
 createEl('span', { class:'library-filter-option-count', text:String(Math.max(0, Number(item?.count) || 0)) })
 ]));
 });
 box.replaceChildren(fragment);
+box.scrollTop = scrollTop;
+if (focusedValue != null) Array.from(box.querySelectorAll('button')).find(node => node.dataset.libraryFilterValue === focusedValue)?.focus({ preventScroll:true });
 return resultStats;
 }
 
@@ -391,7 +420,44 @@ app.els.libraryTagThresholdNote.textContent = [mode, hidden ? `희소 태그 ${h
 app.els.libraryTagThresholdNote.dataset.tagThresholdPass = LIBRARY_TAG_FACET_THRESHOLD_PASS;
 }
 
+function facetPanelActive(app) {
+return !!app?.els?.libraryFilterPopover?.open && !globalThis.document?.hidden
+  && !app.state.libraryLocalOpen && !['files','explorer'].includes(app.state.libraryViewMode);
+}
+
+function clearFacetRefreshTimer(state) {
+clearTimeout(state.libraryFacetRefreshTimer || 0);
+state.libraryFacetRefreshTimer = 0;
+state.libraryFacetRefreshKey = '';
+}
+
+function cancelFacetSummary(state) {
+clearFacetRefreshTimer(state);
+if (state.libraryShelfFacetsRequest && state.libraryShelfFacetsKey === state.libraryShelfFacetsRequestKey && state.libraryTagFilterQuery) {
+  // The summary was published before its tag query finished. Reload it when
+  // reopened so the visible query can get its matching tag results.
+  state.libraryShelfFacetsLoaded = false;
+}
+state.libraryShelfFacetsRequestSerial = (Number(state.libraryShelfFacetsRequestSerial) || 0) + 1;
+state.libraryShelfFacetsAbortController?.abort();
+state.libraryShelfFacetsAbortController = null;
+state.libraryShelfFacetsRequest = null;
+state.libraryShelfFacetsRequestKey = '';
+state.libraryShelfFacetsLoading = false;
+}
+
 export function syncLibraryShelfFilterUi(app, options = {}) {
+if(facetPanelActive(app)){
+ const key=libraryFacetContextKey(app);
+ if(key!==app.state.libraryShelfFacetsKey && key!==app.state.libraryShelfFacetsRequestKey && key!==app.state.libraryFacetRefreshKey){
+  app.state.libraryFacetRefreshKey=key;
+  clearTimeout(app.state.libraryFacetRefreshTimer || 0);
+  app.state.libraryFacetRefreshTimer=setTimeout(()=>{
+   app.state.libraryFacetRefreshTimer=0;app.state.libraryFacetRefreshKey='';
+   if(facetPanelActive(app))void loadLibraryShelfFacets(app).catch(()=>{});
+  },LIBRARY_FILTER_BATCH_WAIT_MS);
+ }
+}
 const implicitDraft = app?.els?.libraryFilterPopover?.open && app?.state?.libraryShelfFilterDraft ? app.state.libraryShelfFilterDraft : null;
 const filters = normalizeLibraryShelfFilters(options.filters ?? implicitDraft ?? app?.state?.libraryShelfFilters);
 if (app?.state && options.filters === undefined && !implicitDraft) app.state.libraryShelfFilters = filters;
@@ -405,10 +471,10 @@ app.els.libraryFilterTrigger.classList.toggle('active', count > 0);
 app.els.libraryFilterTrigger.setAttribute('aria-label', count ? `서재 필터 ${count}개 적용됨` : '서재 필터');
 }
 if (app.els.libraryFilterClear) app.els.libraryFilterClear.disabled = count < 1;
-let tagStats = { values:[], total:0, hidden:0, minCount:effectiveLibraryTagFacetMinCount(app?.state), policy:automaticLibraryTagFacetPolicy(app?.state?.libraryShelfFacets?.tags, app?.state?.libraryShelfTagDistribution) };
-const renderDetails = options.details !== false;
+let tagStats = null;
+const renderDetails = options.details !== false && app.els.libraryFilterPopover?.open !== false;
 if (renderDetails) {
-FILTER_DEFS.forEach(def => {
+FILTER_DEFS.filter(def => !def.folder).forEach(def => {
 const stats = renderFacetOptions(app, def, filters);
 if (def.key === 'tags') tagStats = stats;
 syncFacetBrowserUi(app, def, stats);
@@ -416,59 +482,67 @@ syncFacetBrowserUi(app, def, stats);
 syncTagThresholdUi(app, tagStats);
 }
 if (app.els.libraryActiveFilters) {
+const chipHost = app.els.libraryActiveFilters;
+const query = String(app.state.libraryFilter || '').trim();
+const signature = JSON.stringify([query, filters]);
+if (activeFilterSignatures.get(chipHost) !== signature) {
+const focusedChip = chipHost.contains(document.activeElement) ? document.activeElement.closest('button') : null;
+const previousIndex = focusedChip ? [...chipHost.children].indexOf(focusedChip) : -1;
+const chipKey = node => node ? JSON.stringify([node.dataset.librarySearchFilterClear !== undefined, node.dataset.libraryFilterRemoveKey, node.dataset.libraryFilterRemoveValue, node.dataset.libraryFolderFilterOpen !== undefined]) : '';
+const previousKey = chipKey(focusedChip);
 const fragment = document.createDocumentFragment();
-FILTER_DEFS.forEach(def => filters[def.key].forEach(value => {
+if (query) fragment.append(createEl('button', { class:'library-active-filter-chip library-search-filter-chip', type:'button', dataset:{ librarySearchFilterClear:'' }, title:'검색어 필터 해제' }, [createEl('span', { text:'⌕', 'aria-hidden':'true' }), createEl('span', { text:query, translate:'no', 'data-user-content':'' }), createEl('span', { 'aria-hidden':'true', text:'×' })]));
+FILTER_DEFS.filter(def => !def.folder).forEach(def => [def.key, def.excludedKey].forEach(key => filters[key].forEach(value => {
+const excluded = key === def.excludedKey;
 fragment.append(createEl('button', {
-class:'library-active-filter-chip',
+class:`library-active-filter-chip${excluded ? ' excluded' : ''}`,
 type:'button',
-dataset:{ libraryFilterRemoveKey:def.key, libraryFilterRemoveValue:value },
-title:`${labelFor(def, value)} 필터 해제`
-}, [createEl('span', { text:labelFor(def, value) }), createEl('span', { 'aria-hidden':'true', text:'×' })]));
-}));
-app.els.libraryActiveFilters.replaceChildren(fragment);
-app.els.libraryActiveFilters.hidden = count < 1;
+dataset:{ libraryFilterRemoveKey:key, libraryFilterRemoveValue:value },
+title:`${labelFor(def, value)} ${excluded ? '제외 ' : ''}필터 해제`
+}, [createEl('span', { text:`${excluded ? '제외: ' : ''}${labelFor(def, value)}` }), createEl('span', { 'aria-hidden':'true', text:'×' })]));
+})));
+const folderCount = filters.folderPaths.length + filters.excludedFolderPaths.length;
+if (folderCount) fragment.append(createEl('button', { class:'library-active-filter-chip', type:'button', dataset:{ libraryFolderFilterOpen:'' }, text:`폴더 ${folderCount}개 · 변경` }));
+const chips = [...fragment.children];
+for (const chip of chips) if (chip.title) chip.setAttribute('aria-label', chip.title);
+// Do not replace identical chips on unrelated shelf updates (keeps hardware focus).
+chipHost.replaceChildren(fragment);
+activeFilterSignatures.set(chipHost, signature);
+chipHost.hidden = count < 1 && !query;
+if (focusedChip) (chips.find(chip => chipKey(chip) === previousKey) || chips[Math.min(previousIndex, chips.length - 1)] || app.els.libraryFilterTrigger)?.focus({preventScroll:true});
+}
+chipHost.hidden = count < 1 && !query;
 }
 if (app.els.libraryFilterStatus) {
 const filterDraftChanged = (options.draft === true || !!implicitDraft) && libraryShelfFilterSignature(filters) !== libraryShelfFilterSignature(app.state.libraryShelfFilters);
-const sortDraftChanged = app.state.libraryShelfSortDraft != null && app.state.libraryShelfSortDraft !== app.state.libraryShelfSort;
-const densityDraftChanged = app.state.libraryShelfDensityDraft != null && app.state.libraryShelfDensityDraft !== app.state.libraryShelfDensity;
-const draftChanged = filterDraftChanged || sortDraftChanged || densityDraftChanged;
-const draftParts = [filterDraftChanged ? `${count}개 조건` : '', sortDraftChanged ? '정렬' : '', densityDraftChanged ? '카드 크기' : ''].filter(Boolean);
+const draftChanged = filterDraftChanged;
+const draftParts = [filterDraftChanged ? `${count}개 조건` : ''].filter(Boolean);
 app.els.libraryFilterStatus.textContent = app.state.libraryShelfFacetsError
 ? `필터 항목을 불러오지 못했습니다: ${app.state.libraryShelfFacetsError}`
 : draftChanged ? `${draftParts.join(' · ')} 변경 · 적용 버튼을 눌러 목록에 반영합니다.`
-: count ? `${count}개 필터 적용 중` : '같은 항목 안에서는 하나라도 일치, 다른 항목끼리는 모두 일치하는 작품을 표시합니다.';
+: count ? `${count}개 필터 적용 중` : '연재 상태·태그·폴더 조건을 조합해 작품을 표시합니다.';
 if (app.els.libraryFilterApply) app.els.libraryFilterApply.disabled = !draftChanged;
 if (app.els.libraryFilterApply) app.els.libraryFilterApply.dataset.mobileCommitPass = LIBRARY_FILTER_MOBILE_COMMIT_PASS;
 }
+const folderButton = app.els.libraryFilterPopover?.querySelector('[data-library-folder-filter-open]');
+if (folderButton) folderButton.textContent = `폴더 구조에서 선택${filters.folderPaths.length || filters.excludedFolderPaths.length ? ` (선택 ${filters.folderPaths.length} · 제외 ${filters.excludedFolderPaths.length})` : ''}`;
 return { count, filters, tagStats, pass:LIBRARY_SHELF_FILTER_UI_PASS };
 }
 
 let shelfFacetsRuntimePromise;
 export async function loadLibraryShelfFacets(app, options = {}) {
+if (!facetPanelActive(app)) return app.state.libraryShelfFacets;
+clearFacetRefreshTimer(app.state);
 shelfFacetsRuntimePromise ||= import('./library-shelf-facets-runtime.mjs');
 const runtime = await shelfFacetsRuntimePromise;
-return runtime.loadLibraryShelfFacetsRuntime(app, options, { syncLibraryShelfFilterUi });
+if (!facetPanelActive(app)) return app.state.libraryShelfFacets;
+return runtime.loadLibraryShelfFacetsRuntime(app, options, { syncLibraryShelfFilterUi, isCurrent:() => facetPanelActive(app) });
 }
 
 export function installLibraryShelfFilterControls(app, on, deps = {}) {
+let disposed = false;
+const facetTimers = new Map();
 const isMobileSheet = () => document.body?.dataset?.clientProfile === 'mobile' || window.matchMedia?.('(max-width: 640px)')?.matches === true || Number(window.innerWidth) <= 640;
-const sortSelect = app?.els?.librarySortSelect;
-if (sortSelect) {
-  sortSelect.value = app.state.libraryShelfSort === 'recent' ? 'recent' : 'title';
-  on(sortSelect, 'change', () => {
-    if (app.state.libraryBulkSelectionBusy && app.state.libraryBulkSelectionMode) return;
-    const nextSort = sortSelect.value === 'recent' ? 'recent' : 'title';
-    if (isMobileSheet() && app?.els?.libraryFilterPopover?.open) {
-      app.state.libraryShelfSortDraft = nextSort;
-      syncLibraryShelfFilterUi(app, { filters:app.state.libraryShelfFilterDraft ?? app.state.libraryShelfFilters, details:true, draft:true });
-      return;
-    }
-    app.state.libraryShelfSort = nextSort;
-    persistLibraryUi(app.state);
-    void deps.loadShelfPage?.(app, { reset:true, source:'shelf-sort-change' });
-  });
-}
 const commitFilters = async (next, source = 'facet-filter-change') => {
 if (app.state.libraryBulkSelectionBusy && app.state.libraryBulkSelectionMode) return;
 app.state.libraryNavigationPersistedUi = null;
@@ -489,7 +563,9 @@ syncLibraryShelfFilterUi(app);
 window.clearTimeout(app.state.libraryShelfFilterApplyTimer || 0);
 app.state.libraryShelfFilterApplyTimer = window.setTimeout(() => {
   app.state.libraryShelfFilterApplyTimer = 0;
-  void deps.loadShelfPage?.(app, { reset:true, source:'facet-filter-batched' });
+  if (!app.state.libraryLocalOpen && !['files','explorer'].includes(app.state.libraryViewMode)) {
+    void Promise.resolve(deps.loadShelfPage?.(app, { reset:true, reuseCurrent:true, source:'facet-filter-batched' })).catch(() => {});
+  }
 }, LIBRARY_FILTER_BATCH_WAIT_MS);
 };
 const updateDraft = next => {
@@ -500,10 +576,23 @@ const currentInteractiveFilters = () => isMobileSheet()
 ? normalizeLibraryShelfFilters(app.state.libraryShelfFilterDraft ?? app.state.libraryShelfFilters)
 : normalizeLibraryShelfFilters(app.state.libraryShelfFilters);
 const handleInteractiveChange = next => isMobileSheet() ? updateDraft(next) : scheduleDesktopCommit(next);
+let folderPickerPromise = null;
+const openFolderPicker = async () => {
+if (app.state.libraryBulkSelectionBusy && app.state.libraryBulkSelectionMode) return;
+folderPickerPromise ||= import('./library-folder-filter-picker.mjs');
+const runtime = await folderPickerPromise;
+if (disposed) return;
+const result = await runtime.chooseLibraryFilterFolders(app, currentInteractiveFilters(), { toggle:toggleLibraryShelfFilterValue });
+if (!disposed && result) {
+const next = { ...currentInteractiveFilters(), folderPaths:result.folderPaths, excludedFolderPaths:result.excludedFolderPaths };
+if (isMobileSheet() && !app.els.libraryFilterPopover?.open) await commitFilters(next, 'facet-folder-filter-apply');
+else handleInteractiveChange(next);
+}
+};
 let tagControlsPromise = null;
 const ensureTagControls = () => {
 if (!tagControlsPromise) tagControlsPromise = import('./library-tag-filter-controls.mjs').then(runtime => {
-runtime.installLibraryTagFilterControlsRuntime(app, on, {
+if (!disposed) runtime.installLibraryTagFilterControlsRuntime(app, on, {
 syncLibraryShelfFilterUi,
 effectiveLibraryTagFacetMinCount,
 loadLibraryShelfFacets
@@ -514,60 +603,55 @@ return tagControlsPromise;
 };
 const clearMobileSheetDraft = () => {
   app.state.libraryShelfFilterDraft = null;
-  app.state.libraryShelfSortDraft = null;
-  app.state.libraryShelfDensityDraft = null;
-  if (sortSelect) sortSelect.value = app.state.libraryShelfSort === 'recent' ? 'recent' : 'title';
-  if (app?.els?.libraryDensitySelect) app.els.libraryDensitySelect.value = ['compact','default','large'].includes(app.state.libraryShelfDensity) ? app.state.libraryShelfDensity : 'default';
 };
 
 const commitMobileSheet = async () => {
   if (app.state.libraryBulkSelectionBusy && app.state.libraryBulkSelectionMode) return;
   const nextFilters = normalizeLibraryShelfFilters(app.state.libraryShelfFilterDraft ?? app.state.libraryShelfFilters);
-  const nextSort = app.state.libraryShelfSortDraft === 'recent' ? 'recent' : 'title';
-  const nextDensity = ['compact','default','large'].includes(app.state.libraryShelfDensityDraft) ? app.state.libraryShelfDensityDraft : app.state.libraryShelfDensity;
   const filterChanged = libraryShelfFilterSignature(nextFilters) !== libraryShelfFilterSignature(app.state.libraryShelfFilters);
-  const sortChanged = nextSort !== app.state.libraryShelfSort;
-  const densityChanged = nextDensity !== app.state.libraryShelfDensity;
   app.state.libraryNavigationPersistedUi = null;
-  if (filterChanged || sortChanged) clearLibraryBulkSelectionState(app, { reason:'facet-filter-change' });
+  if (filterChanged) clearLibraryBulkSelectionState(app, { reason:'facet-filter-change' });
   app.state.libraryShelfFilters = nextFilters;
-  app.state.libraryShelfSort = nextSort;
-  app.state.libraryShelfDensity = nextDensity;
   clearMobileSheetDraft();
   persistLibraryUi(app.state);
-  deps.syncShelfChrome?.(app);
   syncLibraryShelfFilterUi(app);
-  if (filterChanged || sortChanged) await deps.loadShelfPage?.(app, { reset:true, source:'facet-filter-mobile-apply' });
-  return { filterChanged, sortChanged, densityChanged, pass:LIBRARY_FILTER_MOBILE_COMMIT_PASS };
+  if (filterChanged) await deps.loadShelfPage?.(app, { reset:true, source:'facet-filter-mobile-apply' });
+  return { filterChanged, pass:LIBRARY_FILTER_MOBILE_COMMIT_PASS };
 };
 
 on(app.els.libraryFilterTrigger, 'pointerdown', () => { ensureTagControls().catch(() => {}); });
 on(app.els.libraryFilterTrigger, 'focusin', () => { ensureTagControls().catch(() => {}); });
+on(document, 'visibilitychange', () => {
+if (document.hidden) cancelFacetSummary(app.state);
+else if (facetPanelActive(app)) void loadLibraryShelfFacets(app).catch(() => {});
+});
 on(app.els.libraryFilterPopover, 'toggle', () => {
 const open = !!app.els.libraryFilterPopover?.open;
 document.body?.classList.toggle('library-filter-open', open);
 if (!open) {
+  cancelFacetSummary(app.state);
   clearMobileSheetDraft();
   app.state.libraryFilterMobileSheetDeactivate?.();
   app.state.libraryFilterMobileSheetDeactivate = null;
   return;
 }
+if (app?.els?.libraryDisplayPopover?.open) app.els.libraryDisplayPopover.open = false;
 if (isMobileSheet()) {
   app.state.libraryShelfFilterDraft = normalizeLibraryShelfFilters(app.state.libraryShelfFilters);
-  app.state.libraryShelfSortDraft = app.state.libraryShelfSort;
-  app.state.libraryShelfDensityDraft = app.state.libraryShelfDensity;
-  if (sortSelect) sortSelect.value = app.state.libraryShelfSortDraft;
-  if (app?.els?.libraryDensitySelect) app.els.libraryDensitySelect.value = app.state.libraryShelfDensityDraft;
   app.state.libraryFilterMobileSheetDeactivate?.();
   app.state.libraryFilterMobileSheetDeactivate = activateMobileSheetState({
     dialog:app.els.libraryFilterPopover.querySelector?.('.library-filter-panel'),
     trigger:app.els.libraryFilterTrigger,
     onRequestClose:() => { if (app.els.libraryFilterPopover) app.els.libraryFilterPopover.open = false; },
-    className:'library-filter-sheet-backdrop'
+    className:'library-filter-sheet-backdrop',
+    // Keep the backdrop in the same stacking context as the fixed filter panel.
+    // The library sticky header is z-index:12; a body-level backdrop at z-index:84
+    // would otherwise sit above the panel and intercept mobile taps.
+    backdropHost:app.els.libraryFilterPopover
   });
 }
 syncLibraryShelfFilterUi(app, isMobileSheet() ? { filters:app.state.libraryShelfFilterDraft, details:true, draft:true } : {});
-ensureTagControls().then(() => loadLibraryShelfFacets(app)).catch(() => {});
+ensureTagControls().then(() => { if (!disposed) return loadLibraryShelfFacets(app); }).catch(() => {});
 });
 on(app.els.libraryFilterClear, 'click', () => handleInteractiveChange({}));
 on(app.els.libraryFilterApply, 'click', async () => {
@@ -582,6 +666,7 @@ if (app.els.libraryFilterPopover) app.els.libraryFilterPopover.open = false;
 });
 on(app.els.libraryFilterPopover, 'click', event => {
 const target = event.target instanceof Element ? event.target : null;
+if (target?.closest?.('[data-library-folder-filter-open]')) { event.preventDefault(); void openFolderPicker(); return; }
 const option = target?.closest?.('[data-library-filter-key][data-library-filter-value]');
 if (option) {
 event.preventDefault();
@@ -591,7 +676,6 @@ handleInteractiveChange(toggleLibraryShelfFilterValue(currentInteractiveFilters(
 FILTER_DEFS.filter(def => def.remoteKind).forEach(def => {
   const input = app?.els?.[def.searchElement];
   const more = app?.els?.[def.moreElement];
-  let timer = 0;
   on(input, 'input', () => {
     const browser = ensureFacetBrowserState(app, def);
     const nextQuery = String(input.value || '').trim().slice(0, 160);
@@ -602,10 +686,14 @@ FILTER_DEFS.filter(def => def.remoteKind).forEach(def => {
     browser.error = '';
     browser.query = nextQuery;
     browser.items = []; browser.total = 0; browser.nextOffset = 0; browser.hasMore = false; browser.visibleLimit = FACET_RENDER_STEP;
-    window.clearTimeout(timer);
+    window.clearTimeout(facetTimers.get(def.key));
+    facetTimers.delete(def.key);
     syncLibraryShelfFilterUi(app, { filters:currentInteractiveFilters(), details:true, draft:isMobileSheet() });
     if (!nextQuery) return;
-    timer = window.setTimeout(() => { void loadFacetBrowserPage(app, def, { reset:true, query:nextQuery }); }, LIBRARY_FILTER_BATCH_WAIT_MS);
+    facetTimers.set(def.key, window.setTimeout(() => {
+      facetTimers.delete(def.key);
+      void loadFacetBrowserPage(app, def, { reset:true, query:nextQuery });
+    }, LIBRARY_FILTER_BATCH_WAIT_MS));
   });
   on(more, 'click', () => {
     const browser = ensureFacetBrowserState(app, def);
@@ -623,9 +711,39 @@ FILTER_DEFS.filter(def => def.remoteKind).forEach(def => {
 
 on(app.els.libraryActiveFilters, 'click', event => {
 const target = event.target instanceof Element ? event.target : null;
+if (target?.closest?.('[data-library-search-filter-clear]')) {
+  if (app.state.libraryBulkSelectionBusy && app.state.libraryBulkSelectionMode) return;
+  app.library?.cancelPendingRender?.();
+  clearLibraryBulkSelectionState(app, { reason:'search-chip-clear' });
+  app.state.libraryFilter = '';
+  if (app.els.search) app.els.search.value = '';
+  syncLibraryShelfFilterUi(app, { details:false });
+  void deps.loadShelfPage?.(app, { reset:true, source:'search-chip-clear' });
+  return;
+}
+if (target?.closest?.('[data-library-folder-filter-open]')) { void openFolderPicker(); return; }
 const chip = target?.closest?.('[data-library-filter-remove-key][data-library-filter-remove-value]');
 if (!chip) return;
-void commitFilters(toggleLibraryShelfFilterValue(app.state.libraryShelfFilters, chip.dataset.libraryFilterRemoveKey, chip.dataset.libraryFilterRemoveValue), 'facet-filter-chip-remove');
+const key = chip.dataset.libraryFilterRemoveKey;
+const next = normalizeLibraryShelfFilters(app.state.libraryShelfFilters);
+next[key] = next[key].filter(value => value !== chip.dataset.libraryFilterRemoveValue);
+void commitFilters(next, 'facet-filter-chip-remove');
 });
 syncLibraryShelfFilterUi(app);
+return () => {
+  disposed = true;
+  cancelFacetSummary(app.state);
+  for (const timer of facetTimers.values()) window.clearTimeout(timer);
+  facetTimers.clear();
+  for (const browser of Object.values(app.state.libraryShelfFacetBrowser || {})) {
+    browser.requestSerial++;
+    browser.requestController?.abort();
+    browser.requestController = null;
+    browser.loading = false;
+  }
+  if (app.els.libraryFilterPopover?.open) app.els.libraryFilterPopover.open = false;
+  app.state.libraryFilterMobileSheetDeactivate?.();
+  app.state.libraryFilterMobileSheetDeactivate = null;
+  document.body?.classList.remove('library-filter-open');
+};
 }

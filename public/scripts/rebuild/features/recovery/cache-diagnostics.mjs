@@ -1,3 +1,4 @@
+import {getUiLocale} from '../../core/ui-locale.mjs';
 import { CURRENT_BUILD_ID } from '../../version.mjs';
 import { formatBytes, formatPercent } from '../../core/utils.mjs';
 import { getReaderCacheDefaultPruneLimits } from '../reader/cache-store.mjs';
@@ -145,11 +146,11 @@ export function shortCacheSignature(signature) {
 
 function formatRecoveryNumber(value) {
   const n = Number(value) || 0;
-  try { return n.toLocaleString('ko-KR'); } catch { return String(n); }
+  try { return n.toLocaleString(getUiLocale()); } catch { return String(n); }
 }
 
 function fallbackRelativeTime(ts) {
   const value = Number(ts) || 0;
   if (!value) return '-';
-  try { return new Date(value).toLocaleString(); } catch { return String(ts || '-'); }
+  try { return new Date(value).toLocaleString(getUiLocale()); } catch { return String(ts || '-'); }
 }

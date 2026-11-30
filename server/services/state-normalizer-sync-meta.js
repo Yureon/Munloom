@@ -22,6 +22,7 @@ function normalizeSyncMetaInput(input) {
   if (!src) return meta;
   meta.sharedUpdatedAt = safeSyncInteger(src.sharedUpdatedAt, 0);
   meta.sharedVersion = safeSyncInteger(src.sharedVersion, 0);
+  if(Array.isArray(src.bookMutationIds))meta.bookMutationIds=src.bookMutationIds.filter(id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{8,100}$/.test(id)).slice(-4096);
   if (src.deviceUpdatedAt && typeof src.deviceUpdatedAt === 'object' && !Array.isArray(src.deviceUpdatedAt)) {
     Object.keys(src.deviceUpdatedAt).forEach((deviceId) => {
       const cleanId = String(deviceId || '').trim().slice(0, 120);

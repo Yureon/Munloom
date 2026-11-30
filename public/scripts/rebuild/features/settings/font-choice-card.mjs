@@ -1,4 +1,5 @@
 import { createEl } from '../../core/utils.mjs';
+import { isPreferenceShared } from '../sync/settings-sync-toggle.mjs';
 import {
   displayFontName,
   ensureFontStylesheetForFamily,
@@ -14,6 +15,7 @@ export const SETTINGS_ACCOUNT_FONT_LABELS_PASS = 'v427-settings-account-font-lab
 
 export function createFontChoiceCard(app, options = {}) {
   const prefs = app.state.prefs || {};
+  const shareFont = !app.isLocalLibrary && isPreferenceShared('fontFamilyShared');
   const value = normalizeFontFamilyValue(options.value, options.defaultFont || 'var(--font-rd)');
   const sharedActive = resolveSharedFontFamily(prefs) === value;
   const deviceActive = resolveDeviceFontFamily(prefs) === value;
@@ -25,23 +27,23 @@ export function createFontChoiceCard(app, options = {}) {
 
   const title = createEl('div', { class: 'font-choice-title', text: options.name || displayFontName(value) });
   const badges = createEl('div', { class: 'font-choice-badges' }, [
-    sharedActive ? createEl('span', { class: 'font-badge shared', text: '계정' }) : null,
+    sharedActive ? createEl('span', { class: 'font-badge shared', text: shareFont ? '계정' : '로컬 기본' }) : null,
     deviceActive ? createEl('span', { class: 'font-badge device', text: '이 기기' }) : null
   ]);
   const top = createEl('div', { class: 'font-choice-top' }, [title, badges]);
   const meta = createEl('div', { class: 'font-choice-meta', text: options.meta || '' });
   const sample = createEl('div', { class: 'font-choice-sample', text: options.sample || '가나다라마바사 The quick brown fox.' });
-  sample.style.fontFamily = value;
+  sample.style.fontFamily = value === 'var(--font-ui)' ? '"Pretendard",sans-serif' : value;
   ensureFontStylesheetForFamily(value);
 
   const actions = createEl('div', { class: 'font-choice-actions' }, [
     createEl('button', {
       class: sharedActive && !isDeviceFontOverrideActive(prefs) ? 'font-choice-action primary' : 'font-choice-action',
       type: 'button',
-      text: sharedActive ? '계정 적용됨' : '내 계정 적용',
+      text: sharedActive ? (shareFont ? '계정 적용됨' : '로컬 기본 적용됨') : (shareFont ? '내 계정 적용' : '로컬 기본 적용'),
       onclick: options.onApplyShared
     }),
-    createEl('button', {
+    app.isLocalLibrary ? null : createEl('button', {
       class: deviceActive ? 'font-choice-action primary' : 'font-choice-action',
       type: 'button',
       text: deviceActive ? '기기 적용됨' : '이 기기 적용',

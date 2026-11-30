@@ -46,7 +46,7 @@ export function getEffectiveSafeViewportPrefs(app, p) {
   const activeId = String(app.state?.viewportFit?.activeSafeProfileId || '');
   const active = profiles.find(profile => profile.id === activeId && profile.contextKey === context.key);
   const match = selected || active || profiles.find(profile => profile.contextKey === context.key);
-  if (!match) return prefs;
+  if (!match || match.id === selectedId) return prefs;
   return {
     ...prefs,
     safeViewportAutoFit: !!match.safeViewportAutoFit,

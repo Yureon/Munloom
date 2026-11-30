@@ -60,8 +60,17 @@ export function isUserLibraryPathAllowed(app, targetPath) {
   return folderPermissionAllowed(access.folders, target);
 }
 
+export function hasLibraryManagementPermissionSnapshot(snapshot) {
+  return !!(snapshot?.userId && (snapshot.subAdminAllowed === true || snapshot.appPermissions?.subAdmin === true));
+}
+
 export function canUseLibraryAction(app, actionTarget, action) {
+  const features=app?.state?.userAccessSnapshot?.featurePermissions;
+  const feature=action==='hide'?'personalTrash':['rename','move','delete'].includes(action)?(actionTarget?.type==='folder'?'folder':'file')+action[0].toUpperCase()+action.slice(1):['representative','variant-merge','variant-separate'].includes(action)?'variantEdit':null;
+  if(feature&&features?.[feature]===false)return false;
+  if(app?.isLocalLibrary&&['rename','move','delete'].includes(action))return ['folder','novel'].includes(actionTarget?.type);
   if (action === 'open') return true;
+  if (action === 'hide') {if(app?.isLocalLibrary)return false;const access=app?.state?.userAccessSnapshot?.libraryAccess;return ['novel','folder'].includes(actionTarget?.type) && !!access && (access.mode==='all'||access.mode==='folders'&&access.folders?.length>0);}
   if (action === 'favorite' || action === 'tags') return actionTarget?.type === 'novel';
   if (action === 'multi-select') return actionTarget?.type === 'novel' && app?.state?.libraryViewMode === 'shelf';
   if (action === 'metadata') {
@@ -73,14 +82,15 @@ export function canUseLibraryAction(app, actionTarget, action) {
   if (action === 'representative') {
     if (actionTarget?.type !== 'novel' || app?.state?.libraryViewMode !== 'shelf') return false;
     const novel = actionTarget.novel || {};
-    if (!novel.isVariantGroup || Math.max(0, Number(novel.hiddenVariantCount) || 0) < 1 || !Array.isArray(novel.variants) || novel.variants.length < 2) return false;
+    if (!novel.isVariantGroup || Math.max(0, Number(novel.hiddenVariantCount) || 0) < 1 || !(novel.variantMembersDeferred===true ? Number(novel.variantCount)>=2 : Array.isArray(novel.variants) && novel.variants.length>=2)) return false;
     const snapshot = app?.state?.userAccessSnapshot;
-    return !!(snapshot?.userId && snapshot.libraryAccess?.mode === 'all');
+    return !!(hasLibraryManagementPermissionSnapshot(snapshot) && snapshot.libraryAccess?.mode === 'all');
   }
   if (['variant-merge','variant-candidates','variant-separate'].includes(action)) {
     if (actionTarget?.type !== 'novel' || app?.state?.libraryViewMode !== 'shelf') return false;
     const snapshot = app?.state?.userAccessSnapshot;
     if (!(snapshot?.userId && snapshot.libraryAccess?.mode === 'all')) return false;
+    if (action !== 'variant-candidates' && !hasLibraryManagementPermissionSnapshot(snapshot)) return false;
     if (action === 'variant-separate') return !!(actionTarget.novel?.isVariantGroup && Number(actionTarget.novel?.variantCount || 0) >= 2);
     if (action === 'variant-candidates') {
       return !!(actionTarget.novel?.isVariantGroup || Number(actionTarget.novel?.variantReviewCandidateCount || 0) > 0);
@@ -89,12 +99,12 @@ export function canUseLibraryAction(app, actionTarget, action) {
   }
   if (actionTarget?.type === 'novel' && actionTarget?.novel?.isVirtualEpisodeGroup) return false;
   const snapshot = app?.state?.userAccessSnapshot;
-  if (!snapshot || !snapshot.userId) return true;
+  if (!hasLibraryManagementPermissionSnapshot(snapshot)) return false;
   if (!['folder','novel','episode'].includes(actionTarget?.type)) return false;
   const targetPath = targetPermissionPath(actionTarget);
   if (action === 'move') return isUserLibraryPathAllowed(app, targetPath) && folderPermissionAllowed(snapshot.folderMutationAccess?.moveFolders, targetPath);
   if (action === 'delete') return isUserLibraryPathAllowed(app, targetPath) && folderPermissionAllowed(snapshot.folderMutationAccess?.deleteFolders, targetPath);
-  if (action === 'rename') return false;
+  if (action === 'rename') return isUserLibraryPathAllowed(app, targetPath) && folderPermissionAllowed(snapshot.folderMutationAccess?.moveFolders, targetPath);
   return false;
 }
 
@@ -158,7 +168,7 @@ function setVariantSubmenuOpen(app, open, { focus = true } = {}) {
     void submenu.getBoundingClientRect?.();
     requestAnimationFrame(() => {
       submenu.classList.add('open');
-      if (focus) Array.from(submenu.querySelectorAll?.('.las-btn:not([hidden])') || [])[0]?.focus?.({ preventScroll:true });
+      if (focus) Array.from(submenu.querySelectorAll?.('.las-btn:not([hidden]):not([data-control-hidden="true"])') || [])[0]?.focus?.({ preventScroll:true });
     });
   } else {
     submenu.classList.remove('open', 'is-in-sheet', 'is-side-panel', 'is-side-left', 'is-side-right');
@@ -183,6 +193,7 @@ export function installListActionSheet(app, on, { runAction } = {}) {
   });
   on(app?.els?.listActionCancel, 'click', () => closeListActionSheet(app));
   on(app?.els?.listActionOpen, 'click', () => invoke('open'));
+  on(app?.els?.listActionDownload,'click',()=>invoke('download'));
   on(app?.els?.listActionFavorite, 'click', () => invoke('favorite'));
   on(app?.els?.listActionTags, 'click', () => invoke('tags'));
   on(app?.els?.listActionMultiSelect, 'click', () => invoke('multi-select'));
@@ -201,6 +212,7 @@ export function installListActionSheet(app, on, { runAction } = {}) {
   on(app?.els?.listActionRepresentative, 'click', () => invoke('representative'));
   on(app?.els?.listActionRename, 'click', () => invoke('rename'));
   on(app?.els?.listActionMove, 'click', () => invoke('move'));
+  on(app?.els?.listActionHide, 'click', () => invoke('hide'));
   on(app?.els?.listActionDelete, 'click', () => invoke('delete'));
   on(window, 'resize', () => {
     if (app?.els?.listActionVariantSubmenu?.classList?.contains('open')) positionVariantSubmenu(app);
@@ -249,6 +261,12 @@ export function openListActionSheet(app, actionTarget) {
   app.state.libraryActionTarget = actionTarget;
   if (app.els.listActionTitle) app.els.listActionTitle.textContent = actionTarget.title || '항목';
   if (app.els.listActionSub) app.els.listActionSub.textContent = actionTarget.subtitle || targetTypeLabel(actionTarget.type);
+  if(app.els.listActionDownload){
+    app.els.listActionDownload.hidden=!['novel','episode'].includes(actionTarget.type);
+    app.els.listActionDownload.textContent=actionTarget.novel?.isComic||actionTarget.novel?.sourceExtension&&!app.isLocalLibrary?'다운로드':'TXT 다운로드';
+  }
+  const epubExport = document.getElementById('list-action-export-epub');
+  if (epubExport) epubExport.hidden = !app.isLocalLibrary || actionTarget.type !== 'novel' || actionTarget.novel?.isComic === true;
   if (app.els.listActionOpen) app.els.listActionOpen.textContent = actionTarget.type === 'folder' ? '펼치기/접기' : '열기';
   if (app.els.listActionFavorite) {
     app.els.listActionFavorite.hidden = !canUseLibraryAction(app, actionTarget, 'favorite');
@@ -268,6 +286,7 @@ export function openListActionSheet(app, actionTarget) {
   setVariantSubmenuOpen(app, false, { focus:false });
   if (app.els.listActionRename) app.els.listActionRename.hidden = !canUseLibraryAction(app, actionTarget, 'rename');
   if (app.els.listActionMove) app.els.listActionMove.hidden = !canUseLibraryAction(app, actionTarget, 'move');
+  if (app.els.listActionHide) app.els.listActionHide.hidden = !canUseLibraryAction(app, actionTarget, 'hide');
   if (app.els.listActionDelete) app.els.listActionDelete.hidden = !canUseLibraryAction(app, actionTarget, 'delete');
   app.els.listActionOverlay.classList.add('open');
   if (app.els.listActionSheet) app.els.listActionSheet.dataset.libraryListActionDialogPass = LIBRARY_LIST_ACTION_DIALOG_PASS;
@@ -275,7 +294,7 @@ export function openListActionSheet(app, actionTarget) {
   app.state.libraryListActionDeactivateFocus = activateModalFocus({
     overlay:app.els.listActionOverlay,
     dialog:app.els.listActionSheet,
-    initialFocus:() => Array.from(app.els.listActionSheet?.querySelectorAll?.('.las-btn:not([hidden]):not([disabled])') || [])[0] || app.els.listActionSheet,
+    initialFocus:() => Array.from(app.els.listActionSheet?.querySelectorAll?.('.las-btn:not([hidden]):not([disabled]):not([data-control-hidden="true"])') || [])[0] || app.els.listActionSheet,
     returnFocus:document.activeElement,
     onRequestClose:() => closeListActionSheet(app),
     accessibleName:actionTarget.title ? `${actionTarget.title} 작업` : '항목 작업'

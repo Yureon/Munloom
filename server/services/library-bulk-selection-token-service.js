@@ -1,6 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const readline = require('readline');
+const { once } = require('events');
 const {
   LIBRARY_BULK_SELECTIONS_PATH,
   LIBRARY_BULK_JOBS_PATH,
@@ -16,12 +18,16 @@ const LIBRARY_BULK_SERVER_JOB_PASS = 'v752-library-bulk-server-job-durable-recov
 const LIBRARY_BULK_FAILURE_REPORT_PASS = 'v748-library-bulk-failure-report-pass';
 const LIBRARY_BULK_DURABLE_JOURNAL_PASS = 'v752-library-bulk-split-async-journal-pass';
 const LIBRARY_BULK_JOURNAL_HEALTH_PASS = 'v752-library-bulk-journal-health-pass';
+const LIBRARY_BULK_FAILURE_JOURNAL_PASS = 'v802-library-bulk-failure-ndjson-pass';
+const LIBRARY_BULK_FAILURE_SPARSE_INDEX_PASS = 'v803-library-bulk-failure-sparse-index-pass';
+const LIBRARY_BULK_FAILURE_STREAM_PASS = 'v803-library-bulk-failure-stream-pass';
 const DEFAULT_SELECTION_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_JOB_RESULT_TTL_MS = 2 * 60 * 60 * 1000;
 const JOURNAL_COALESCE_MS = Math.max(250, Number(process.env.LIBRARY_BULK_JOURNAL_COALESCE_MS) || 1000);
 const MAX_SELECTIONS = 64;
 const MAX_JOBS = 96;
 const MAX_JOB_FAILURES = 100000;
+const FAILURE_SPARSE_INDEX_STRIDE = Math.max(100, Math.min(5000, Number(process.env.LIBRARY_BULK_FAILURE_INDEX_STRIDE) || 1000));
 const MAX_SELECTION_FILE_BYTES = Math.max(1024 * 1024, Number(process.env.LIBRARY_BULK_SELECTION_MAX_BYTES) || 32 * 1024 * 1024);
 const MAX_JOB_FILE_BYTES = Math.max(1024 * 1024, Number(process.env.LIBRARY_BULK_JOB_MAX_BYTES) || 64 * 1024 * 1024);
 const MAX_JOURNAL_BYTES = Math.max(16 * 1024 * 1024, Number(process.env.LIBRARY_BULK_JOURNAL_MAX_BYTES) || 256 * 1024 * 1024);
@@ -31,6 +37,7 @@ const jobs = new Map();
 const pendingWrites = new Map();
 const fileSizes = new Map();
 const reservedSizes = new Map();
+const failureSparseIndexes = new Map();
 let journalBytes = 0;
 let hydrating = true;
 let indexTimer = null;
@@ -70,6 +77,7 @@ function safeEntityId(value) {
 }
 function selectionPath(id) { return path.join(LIBRARY_BULK_SELECTIONS_DIR, `${safeEntityId(id)}.json`); }
 function jobPath(id) { return path.join(LIBRARY_BULK_JOBS_DIR, `${safeEntityId(id)}.json`); }
+function failurePath(id) { return path.join(LIBRARY_BULK_JOBS_DIR, `${safeEntityId(id)}.failures.ndjson`); }
 function jsonBytes(value) { return Buffer.byteLength(JSON.stringify(value), 'utf8'); }
 function serializeSelection(selection) {
   return {
@@ -80,10 +88,11 @@ function serializeSelection(selection) {
 }
 function serializeJob(job) {
   return {
-    version:2, id:String(job.id || ''), authKey:String(job.authKey || ''), selectionToken:String(job.selectionToken || ''), action:String(job.action || ''),
+    version:3, requestId:String(job.requestId||''), requestHash:String(job.requestHash||''), id:String(job.id || ''), authKey:String(job.authKey || ''), selectionToken:String(job.selectionToken || ''), action:String(job.action || ''),
     status:String(job.status || ''), total:Math.max(0, Number(job.total) || 0), completed:Math.max(0, Number(job.completed) || 0),
     succeeded:Math.max(0, Number(job.succeeded) || 0), skipped:Math.max(0, Number(job.skipped) || 0), failed:Math.max(0, Number(job.failed) || 0),
-    recentFailures:Array.isArray(job.recentFailures) ? job.recentFailures.slice(-50) : [], failures:Array.isArray(job.failures) ? job.failures.slice(-MAX_JOB_FAILURES) : [],
+    recentFailures:Array.isArray(job.recentFailures) ? job.recentFailures.slice(-50) : [], failureCount:Math.max(0, Number(job.failureCount) || 0),
+    cursor:Math.max(0, Number(job.cursor) || 0), failureJournalPass:LIBRARY_BULK_FAILURE_JOURNAL_PASS,
     watchAffected:!!job.watchAffected, cancelRequested:!!job.cancelRequested, message:String(job.message || ''),
     metadata:job.metadata && typeof job.metadata === 'object' ? job.metadata : {}, createdAt:String(job.createdAt || ''), updatedAt:String(job.updatedAt || ''),
     finishedAt:String(job.finishedAt || ''), expiresAt:Number(job.expiresAt) || 0, recoveryCount:Math.max(0, Number(job.recoveryCount) || 0),
@@ -268,9 +277,240 @@ function persistSelection(selection, options = {}) {
 function persistJob(job, options = {}) {
   return queueWrite('job', job.id, () => jobs.has(job.id) ? serializeJob(job) : null, { ...options, job }).catch(() => ({ ok:false }));
 }
-function removeEntity(kind, id) {
+async function removeEntity(kind, id) {
   const filePath = kind === 'selection' ? selectionPath(id) : jobPath(id);
-  return queueWrite(kind, id, () => null, { immediate:true }).catch(() => fs.promises.rm(filePath, { force:true }).catch(() => {}));
+  await queueWrite(kind, id, () => null, { immediate:true }).catch(() => fs.promises.rm(filePath, { force:true }).catch(() => {}));
+  if (kind === 'job') {
+    const failuresFile = failurePath(id);
+    await fs.promises.rm(failuresFile, { force:true }).catch(() => {});
+    removeFileSize(failuresFile);
+    failureSparseIndexes.delete(String(id));
+  }
+}
+
+function failureLine(result) {
+  return `${JSON.stringify(result && typeof result === 'object' ? result : {})}\n`;
+}
+
+async function migrateLegacyFailures(job) {
+  const legacy = Array.isArray(job?.legacyFailures) ? job.legacyFailures : [];
+  if (!job || !legacy.length) return false;
+  const filePath = failurePath(job.id);
+  let existingSize = 0;
+  try { existingSize = Math.max(0, Number((await fs.promises.stat(filePath)).size) || 0); } catch {}
+  if (!existingSize) {
+    const body = legacy.slice(0, MAX_JOB_FAILURES).map(failureLine).join('');
+    const bytes = Buffer.byteLength(body, 'utf8');
+    assertByteBudget(filePath, bytes, MAX_JOB_FILE_BYTES);
+    await fs.promises.writeFile(filePath, body, { encoding:'utf8', flag:'wx' }).catch(async error => {
+      if (error?.code !== 'EEXIST') throw error;
+    });
+    try { existingSize = Math.max(0, Number((await fs.promises.stat(filePath)).size) || bytes); } catch { existingSize = bytes; }
+    setFileSize(filePath, existingSize);
+  }
+  failureSparseIndexes.delete(String(job.id || ''));
+  job.failureCount = Math.max(Math.max(0, Number(job.failureCount) || 0), Math.min(MAX_JOB_FAILURES, legacy.length));
+  job.legacyFailures = [];
+  return true;
+}
+
+async function appendJobFailure(job, result) {
+  if (!job || !result) return false;
+  const item = { ...result };
+  job.recentFailures = [...(job.recentFailures || []), item].slice(-50);
+  if (Math.max(0, Number(job.failureCount) || 0) >= MAX_JOB_FAILURES) return false;
+  try {
+    if (Array.isArray(job.legacyFailures) && job.legacyFailures.length) await migrateLegacyFailures(job);
+    const filePath = failurePath(job.id);
+    let previous = Math.max(0, Number(fileSizes.get(filePath)) || 0);
+    if (!fileSizes.has(filePath)) {
+      try { previous = Math.max(0, Number((await fs.promises.stat(filePath)).size) || 0); setFileSize(filePath, previous); } catch {}
+    }
+    const line = failureLine(item);
+    const bytes = Buffer.byteLength(line, 'utf8');
+    assertByteBudget(filePath, previous + bytes, MAX_JOB_FILE_BYTES);
+    await fs.promises.appendFile(filePath, line, 'utf8');
+    setFileSize(filePath, previous + bytes);
+    const currentLine = Math.max(0, Number(job.failureCount) || 0);
+    const sparse = failureSparseIndexes.get(String(job.id || ''));
+    if (sparse) {
+      if (currentLine % FAILURE_SPARSE_INDEX_STRIDE === 0 && !sparse.entries.some(entry => entry.line === currentLine)) {
+        sparse.entries.push({ line:currentLine, offset:previous });
+      }
+      sparse.fileSize = previous + bytes;
+      sparse.lineCount = currentLine + 1;
+    }
+    job.failureCount = Math.min(MAX_JOB_FAILURES, currentLine + 1);
+    return true;
+  } catch (error) {
+    markJournalFailure(error, job);
+    return false;
+  }
+}
+
+async function buildFailureSparseIndex(job) {
+  if (!job) return { entries:[{ line:0, offset:0 }], lineCount:0, fileSize:0, pass:LIBRARY_BULK_FAILURE_SPARSE_INDEX_PASS };
+  const id = String(job.id || '');
+  const filePath = failurePath(id);
+  let stat;
+  try { stat = await fs.promises.stat(filePath); } catch { return { entries:[{ line:0, offset:0 }], lineCount:0, fileSize:0, pass:LIBRARY_BULK_FAILURE_SPARSE_INDEX_PASS }; }
+  const existing = failureSparseIndexes.get(id);
+  if (existing && Number(existing.ino || 0) === Number(stat.ino || 0) && Number(existing.fileSize || 0) <= Number(stat.size || 0)) return existing;
+  const entries = [{ line:0, offset:0 }];
+  let line = 0;
+  let baseOffset = 0;
+  const stream = fs.createReadStream(filePath);
+  try {
+    for await (const chunk of stream) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      for (let i = 0; i < buffer.length; i += 1) {
+        if (buffer[i] !== 10) continue;
+        line += 1;
+        const nextOffset = baseOffset + i + 1;
+        if (line % FAILURE_SPARSE_INDEX_STRIDE === 0) entries.push({ line, offset:nextOffset });
+      }
+      baseOffset += buffer.length;
+    }
+  } finally {
+    stream.destroy();
+  }
+  const value = {
+    entries,
+    lineCount:line,
+    fileSize:Math.max(0, Number(stat.size) || baseOffset),
+    ino:Number(stat.ino) || 0,
+    stride:FAILURE_SPARSE_INDEX_STRIDE,
+    pass:LIBRARY_BULK_FAILURE_SPARSE_INDEX_PASS
+  };
+  failureSparseIndexes.set(id, value);
+  return value;
+}
+
+function findFailureSparseStart(index, start) {
+  const entries = Array.isArray(index && index.entries) ? index.entries : [];
+  let low = 0;
+  let high = entries.length - 1;
+  let best = entries[0] || { line:0, offset:0 };
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const entry = entries[middle];
+    if (Number(entry && entry.line) <= start) { best = entry; low = middle + 1; }
+    else high = middle - 1;
+  }
+  return best;
+}
+
+async function readFailureJournalPage(job, start, size) {
+  const legacy = Array.isArray(job?.legacyFailures) ? job.legacyFailures : [];
+  if (legacy.length) return legacy.slice(start, start + size);
+  const filePath = failurePath(job.id);
+  const items = [];
+  let index = 0;
+  let startOffset = 0;
+  if (start >= FAILURE_SPARSE_INDEX_STRIDE) {
+    const sparse = await buildFailureSparseIndex(job);
+    const marker = findFailureSparseStart(sparse, start);
+    index = Math.max(0, Number(marker && marker.line) || 0);
+    startOffset = Math.max(0, Number(marker && marker.offset) || 0);
+  }
+  let stream;
+  try { stream = fs.createReadStream(filePath, { encoding:'utf8', start:startOffset }); }
+  catch { return items; }
+  stream.on('error', () => {});
+  const reader = readline.createInterface({ input:stream, crlfDelay:Infinity });
+  try {
+    for await (const line of reader) {
+      if (!line) continue;
+      if (index >= start && items.length < size) {
+        try { items.push(JSON.parse(line)); } catch {}
+      }
+      index += 1;
+      if (items.length >= size) break;
+    }
+  } catch {}
+  finally { reader.close(); stream.destroy(); }
+  return items;
+}
+
+async function writeWithBackpressure(writable, chunk) {
+  if (!writable || writable.destroyed || writable.writableEnded) {
+    const error = new Error('failure report stream closed');
+    error.code = 'BULK_FAILURE_STREAM_CLOSED';
+    throw error;
+  }
+  if (!writable.write(chunk)) await once(writable, 'drain');
+}
+
+async function streamJobFailureReport(jobId, authKey = '', writable) {
+  const job = getJob(jobId, authKey);
+  if (!job) return null;
+  const header = {
+    jobId:job.id,
+    action:job.action,
+    total:Math.max(0, Number(job.total) || 0),
+    failed:Math.max(0, Number(job.failed) || 0),
+    generatedAt:new Date().toISOString(),
+    pass:LIBRARY_BULK_FAILURE_STREAM_PASS
+  };
+  const prefix = `${JSON.stringify(header).slice(0, -1)},"failures":[`;
+  await writeWithBackpressure(writable, prefix);
+  let first = true;
+  let emitted = 0;
+  const legacy = Array.isArray(job.legacyFailures) ? job.legacyFailures : [];
+  if (legacy.length) {
+    for (const item of legacy.slice(0, MAX_JOB_FAILURES)) {
+      await writeWithBackpressure(writable, `${first ? '' : ','}${JSON.stringify(item && typeof item === 'object' ? item : {})}`);
+      first = false;
+      emitted += 1;
+    }
+  } else {
+    const filePath = failurePath(job.id);
+    let stream;
+    try { stream = fs.createReadStream(filePath, { encoding:'utf8' }); }
+    catch { stream = null; }
+    if (stream) {
+      stream.on('error', () => {});
+      const reader = readline.createInterface({ input:stream, crlfDelay:Infinity });
+      try {
+        for await (const line of reader) {
+          if (!line) continue;
+          await writeWithBackpressure(writable, `${first ? '' : ','}${line}`);
+          first = false;
+          emitted += 1;
+          if (emitted >= MAX_JOB_FAILURES) break;
+        }
+      } finally {
+        reader.close();
+        stream.destroy();
+      }
+    }
+  }
+  await writeWithBackpressure(writable, ']}');
+  return { job, emitted, total:Math.max(0, Number(job.failureCount) || 0), pass:LIBRARY_BULK_FAILURE_STREAM_PASS };
+}
+
+async function collectJobFailureNovelIds(job) {
+  if (!job) return [];
+  const legacy = Array.isArray(job.legacyFailures) ? job.legacyFailures : [];
+  if (legacy.length) return Array.from(new Set(legacy.map(item => String(item?.novelId || '')).filter(Boolean)));
+  const filePath = failurePath(job.id);
+  const ids = new Set();
+  let stream;
+  try { stream = fs.createReadStream(filePath, { encoding:'utf8' }); }
+  catch { return []; }
+  stream.on('error', () => {});
+  const reader = readline.createInterface({ input:stream, crlfDelay:Infinity });
+  try {
+    for await (const line of reader) {
+      if (!line) continue;
+      try {
+        const id = String(JSON.parse(line)?.novelId || '');
+        if (id) ids.add(id);
+      } catch {}
+    }
+  } catch {}
+  finally { reader.close(); stream.destroy(); }
+  return [...ids];
 }
 function indexDocument() {
   return {
@@ -294,7 +534,7 @@ function scheduleIndexWrite({ immediate = false } = {}) {
     } catch (error) { markJournalFailure(error); }
     finally { indexWritePromise = null; }
   };
-  if (immediate) queueMicrotask(run);
+  if (immediate) {indexWritePromise=Promise.resolve().then(run);}
   else {
     indexTimer = setTimeout(run, JOURNAL_COALESCE_MS);
     if (typeof indexTimer.unref === 'function') indexTimer.unref();
@@ -317,27 +557,31 @@ function hydrateSelection(raw) {
   const authKey = String(raw?.authKey || '').trim();
   if (!id || !authKey) return;
   const ids = Array.from(new Set((Array.isArray(raw.ids) ? raw.ids : []).map(value => String(value || '').trim()).filter(Boolean)));
-  selections.set(id, { token:id, authKey, ids, idSet:new Set(ids), total:ids.length, metadata:raw.metadata && typeof raw.metadata === 'object' ? { ...raw.metadata } : {}, createdAt:Math.max(0, Number(raw.createdAt) || now()), expiresAt:Math.max(0, Number(raw.expiresAt) || 0), durabilityStatus:'healthy', durabilityError:'', durabilityUpdatedAt:new Date().toISOString(), pass:LIBRARY_BULK_SELECTION_TOKEN_PASS });
+  selections.set(id, { token:id, authKey, ids, total:ids.length, metadata:raw.metadata && typeof raw.metadata === 'object' ? { ...raw.metadata } : {}, createdAt:Math.max(0, Number(raw.createdAt) || now()), expiresAt:Math.max(0, Number(raw.expiresAt) || 0), durabilityStatus:'healthy', durabilityError:'', durabilityUpdatedAt:new Date().toISOString(), pass:LIBRARY_BULK_SELECTION_TOKEN_PASS });
 }
 function hydrateJob(raw) {
   const id = String(raw?.id || '').trim();
   const authKey = String(raw?.authKey || '').trim();
   if (!id || !authKey) return;
   const previousStatus = String(raw.status || 'failed');
-  const wasActive = ['queued','running','recovering'].includes(previousStatus);
+  const wasRecoverable = ['queued','running','recovering','interrupted'].includes(previousStatus);
+  const cancelRequested = raw.cancelRequested === true;
+  const cancelledOnRecovery = wasRecoverable && cancelRequested;
+  const interruptedOnRecovery = wasRecoverable && !cancelledOnRecovery;
   const ts = now();
   const job = {
-    id, authKey, selectionToken:String(raw.selectionToken || ''), action:String(raw.action || ''), status:wasActive ? 'interrupted' : previousStatus,
+    id, authKey, requestId:String(raw.requestId||''),requestHash:String(raw.requestHash||''),selectionToken:String(raw.selectionToken || ''), action:String(raw.action || ''), status:cancelledOnRecovery ? 'cancelled' : (interruptedOnRecovery ? 'interrupted' : previousStatus),
     total:Math.max(0, Number(raw.total) || 0), completed:Math.max(0, Number(raw.completed) || 0), succeeded:Math.max(0, Number(raw.succeeded) || 0),
     skipped:Math.max(0, Number(raw.skipped) || 0), failed:Math.max(0, Number(raw.failed) || 0), recentFailures:Array.isArray(raw.recentFailures) ? raw.recentFailures.slice(-50) : [],
-    failures:Array.isArray(raw.failures) ? raw.failures.slice(-MAX_JOB_FAILURES) : [], watchAffected:!!raw.watchAffected, cancelRequested:false,
-    message:wasActive ? '서버 재시작 후 작업 복구 대기' : String(raw.message || ''), metadata:raw.metadata && typeof raw.metadata === 'object' ? { ...raw.metadata } : {},
-    createdAt:safeIso(raw.createdAt, new Date(ts).toISOString()), updatedAt:new Date(ts).toISOString(), finishedAt:wasActive ? '' : safeIso(raw.finishedAt, ''),
-    expiresAt:wasActive ? Number.MAX_SAFE_INTEGER : Math.max(0, Number(raw.expiresAt) || (ts + DEFAULT_JOB_RESULT_TTL_MS)), controller:null,
-    recoveryCount:Math.max(0, Number(raw.recoveryCount) || 0) + (wasActive ? 1 : 0), durabilityStatus:'healthy', durabilityError:'', durabilityUpdatedAt:new Date(ts).toISOString(), pass:LIBRARY_BULK_SERVER_JOB_PASS
+    failureCount:Math.max(0, Number(raw.failureCount) || (Array.isArray(raw.failures) ? raw.failures.length : 0)), legacyFailures:Array.isArray(raw.failures) ? raw.failures.slice(-MAX_JOB_FAILURES) : [],
+    cursor:Math.max(0, Number(raw.cursor) || Number(raw.completed) || 0), watchAffected:!!raw.watchAffected, cancelRequested,
+    message:cancelledOnRecovery ? '취소됨 · 서버 재시작 시 취소 요청 복구' : (interruptedOnRecovery ? '서버 재시작 후 작업 복구 대기' : String(raw.message || '')), metadata:raw.metadata && typeof raw.metadata === 'object' ? { ...raw.metadata } : {},
+    createdAt:safeIso(raw.createdAt, new Date(ts).toISOString()), updatedAt:new Date(ts).toISOString(), finishedAt:(cancelledOnRecovery ? new Date(ts).toISOString() : (interruptedOnRecovery ? '' : safeIso(raw.finishedAt, ''))),
+    expiresAt:interruptedOnRecovery ? Number.MAX_SAFE_INTEGER : Math.max(0, cancelledOnRecovery ? ts + DEFAULT_JOB_RESULT_TTL_MS : (Number(raw.expiresAt) || (ts + DEFAULT_JOB_RESULT_TTL_MS))), controller:null,
+    recoveryCount:Math.max(0, Number(raw.recoveryCount) || 0) + (interruptedOnRecovery ? 1 : 0), durabilityStatus:'healthy', durabilityError:'', durabilityUpdatedAt:new Date(ts).toISOString(), pass:LIBRARY_BULK_SERVER_JOB_PASS
   };
   jobs.set(id, job);
-  if (wasActive) {
+  if (interruptedOnRecovery) {
     const selection = selections.get(job.selectionToken);
     if (selection) selection.expiresAt = Math.max(selection.expiresAt, ts + DEFAULT_SELECTION_TTL_MS);
   }
@@ -352,6 +596,10 @@ function hydrateDurableState() {
   readEntityDirectory(LIBRARY_BULK_SELECTIONS_DIR, hydrateSelection);
   readEntityDirectory(LIBRARY_BULK_JOBS_DIR, hydrateJob);
   hydrateLegacyState();
+  for (const job of jobs.values()) {
+    const filePath = failurePath(job.id);
+    try { setFileSize(filePath, fs.statSync(filePath).size); } catch {}
+  }
 }
 function prune({ persist = true } = {}) {
   const ts = now();
@@ -368,6 +616,7 @@ function prune({ persist = true } = {}) {
     const removable=[...jobs.values()].filter(job=>!isActiveJob(job)).sort((a,b)=>Date.parse(a.updatedAt||0)-Date.parse(b.updatedAt||0));
     while (jobs.size > MAX_JOBS && removable.length) { const id=removable.shift().id; jobs.delete(id); removedJobs.push(id); }
   }
+  removedJobs.forEach(id => failureSparseIndexes.delete(String(id)));
   if (persist) {
     removedSelections.forEach(id => removeEntity('selection', id));
     removedJobs.forEach(id => removeEntity('job', id));
@@ -379,8 +628,21 @@ function createSelection({ authKey = '', ids = [], metadata = {}, ttlMs = DEFAUL
   const unique = Array.from(new Set((Array.isArray(ids) ? ids : []).map(value => String(value || '').trim()).filter(Boolean)));
   const id = token();
   const createdAt = now();
-  const selection = { token:id, authKey:String(authKey || ''), ids:unique, idSet:new Set(unique), total:unique.length, metadata:metadata && typeof metadata === 'object' ? { ...metadata } : {}, createdAt, expiresAt:createdAt + Math.max(60_000, Math.min(30 * 60_000, Number(ttlMs) || DEFAULT_SELECTION_TTL_MS)), durabilityStatus:'pending', durabilityError:'', durabilityUpdatedAt:'', pass:LIBRARY_BULK_SELECTION_TOKEN_PASS };
-  selections.set(id, selection); prune({ persist:false }); persistSelection(selection); scheduleIndexWrite(); return selection;
+  const selection = { token:id, authKey:String(authKey || ''), ids:unique, total:unique.length, metadata:metadata && typeof metadata === 'object' ? { ...metadata } : {}, createdAt, expiresAt:createdAt + Math.max(60_000, Math.min(30 * 60_000, Number(ttlMs) || DEFAULT_SELECTION_TTL_MS)), durabilityStatus:'pending', durabilityError:'', durabilityUpdatedAt:'', durableReadyPromise:null, pass:LIBRARY_BULK_SELECTION_TOKEN_PASS };
+  selections.set(id, selection);
+  prune({ persist:false });
+  selection.durableReadyPromise = persistSelection(selection, { immediate:true });
+  scheduleIndexWrite({ immediate:true });
+  return selection;
+}
+async function waitForSelectionDurability(selection) {
+  if (!selection) return { ok:false, error:new Error('selection missing') };
+  if (selection.durableReadyPromise) {
+    const result = await selection.durableReadyPromise;
+    if (result?.ok === false) return { ok:false, error:new Error(selection.durabilityError || 'selection journal degraded') };
+    return { ok:selection.durabilityStatus === 'healthy', error:selection.durabilityStatus === 'healthy' ? null : new Error(selection.durabilityError || 'selection journal degraded') };
+  }
+  return { ok:selection.durabilityStatus === 'healthy', error:selection.durabilityStatus === 'healthy' ? null : new Error(selection.durabilityError || 'selection journal degraded') };
 }
 function getSelection(selectionToken, authKey = '') {
   prune();
@@ -392,20 +654,31 @@ function getSelection(selectionToken, authKey = '') {
 function refreshSelection(selectionToken, authKey = '', ttlMs = DEFAULT_SELECTION_TTL_MS) {
   const selection=getSelection(selectionToken,authKey); if(!selection) return null;
   selection.expiresAt=now()+Math.max(60_000,Math.min(30*60_000,Number(ttlMs)||DEFAULT_SELECTION_TTL_MS));
-  persistSelection(selection); return selection;
+  selection.durabilityStatus='pending';
+  selection.durableReadyPromise=persistSelection(selection,{immediate:true});
+  return selection;
 }
-function releaseSelection(selectionToken, authKey = '') {
+async function releaseSelection(selectionToken, authKey = '') {
   const selection=selections.get(String(selectionToken || '')) || null;
   if(!selection || selection.authKey!==String(authKey||''))return false;
   if (selectionIsHeldByActiveJob(selection.token)) return false;
-  selections.delete(selection.token); removeEntity('selection', selection.token); return true;
+  selections.delete(selection.token);
+  await removeEntity('selection', selection.token);
+  return true;
 }
 function pageSelection(selectionToken, authKey, { offset = 0, limit = 500, excludeIds = [] } = {}) {
   const selection=getSelection(selectionToken,authKey); if(!selection)return null;
   const excluded=new Set((Array.isArray(excludeIds)?excludeIds:[]).map(value=>String(value||'')).filter(Boolean));
-  const filtered=excluded.size?selection.ids.filter(id=>!excluded.has(id)):selection.ids;
   const start=Math.max(0,Math.floor(Number(offset)||0)); const size=Math.max(1,Math.min(2000,Math.floor(Number(limit)||500)));
-  return {selection,ids:filtered.slice(start,start+size),total:filtered.length,nextOffset:start+size<filtered.length?start+size:null};
+  if (!excluded.size) return {selection,ids:selection.ids.slice(start,start+size),total:selection.ids.length,nextOffset:start+size<selection.ids.length?start+size:null};
+  const ids=[]; let visibleIndex=0; let total=0;
+  for (const id of selection.ids) {
+    if (excluded.has(id)) continue;
+    if (visibleIndex >= start && ids.length < size) ids.push(id);
+    visibleIndex += 1;
+    total += 1;
+  }
+  return {selection,ids,total,nextOffset:start+ids.length<total?start+ids.length:null};
 }
 function updateJob(job, patch, { immediate = false } = {}) {
   Object.assign(job, patch || {}, { updatedAt:new Date().toISOString() });
@@ -431,9 +704,27 @@ function startJobRunner(job, runner) {
   });
   return job;
 }
-function createJob({ authKey = '', selectionToken = '', action = '', total = 0, metadata = {}, runner } = {}) {
-  prune(); const id=token(); const ts=now();
-  const job={id,authKey:String(authKey||''),selectionToken:String(selectionToken||''),action:String(action||''),status:'queued',total:Math.max(0,Number(total)||0),completed:0,succeeded:0,skipped:0,failed:0,recentFailures:[],failures:[],watchAffected:false,cancelRequested:false,message:'복구 저널 저장 중',metadata:metadata&&typeof metadata==='object'?{...metadata}:{},createdAt:new Date(ts).toISOString(),updatedAt:new Date(ts).toISOString(),finishedAt:'',expiresAt:Number.MAX_SAFE_INTEGER,controller:null,recoveryCount:0,durabilityStatus:'pending',durabilityError:'',durabilityUpdatedAt:'',pass:LIBRARY_BULK_SERVER_JOB_PASS};
+function normalizeRequestId(value) {
+  const id=String(value||'');
+  if(id && !/^[a-zA-Z0-9_-]{16,96}$/.test(id))throw Object.assign(new Error('invalid request id'),{code:'LIBRARY_BULK_REQUEST_INVALID',statusCode:400});
+  return id;
+}
+function requestHash({selectionToken,action,metadata={}}){
+  return crypto.createHash('sha256').update(JSON.stringify([selectionToken,action,metadata.targetCategoryPath||'',[...new Set(metadata.excludedNovelIds||[])].sort(),metadata.watchNovelId||''])).digest('hex');
+}
+function getJobByRequest(requestId,authKey='') {
+  const id=normalizeRequestId(requestId);if(!id)return null;
+  return [...jobs.values()].find(job=>job.authKey===authKey && job.requestId===id)||null;
+}
+function findRequestJob(input) {
+  const existing=getJobByRequest(input.requestId,input.authKey);
+  if(existing && existing.requestHash!==requestHash(input))throw Object.assign(new Error('작업 결과를 먼저 확인해 주세요.'),{code:'LIBRARY_BULK_REQUEST_CONFLICT',statusCode:409});
+  return existing;
+}
+function createJob({ authKey = '', selectionToken = '', action = '', total = 0, metadata = {}, runner,requestId='' } = {}) {
+  prune();requestId=normalizeRequestId(requestId);const existing=findRequestJob({authKey,selectionToken,action,metadata,requestId});if(existing)return existing;
+  const id=token(); const ts=now();
+  const job={id,requestId,requestHash:requestHash({selectionToken,action,metadata}),authKey:String(authKey||''),selectionToken:String(selectionToken||''),action:String(action||''),status:'queued',total:Math.max(0,Number(total)||0),completed:0,succeeded:0,skipped:0,failed:0,recentFailures:[],failureCount:0,legacyFailures:[],cursor:0,watchAffected:false,cancelRequested:false,message:'복구 저널 저장 중',metadata:metadata&&typeof metadata==='object'?{...metadata}:{},createdAt:new Date(ts).toISOString(),updatedAt:new Date(ts).toISOString(),finishedAt:'',expiresAt:Number.MAX_SAFE_INTEGER,controller:null,recoveryCount:0,durabilityStatus:'pending',durabilityError:'',durabilityUpdatedAt:'',pass:LIBRARY_BULK_SERVER_JOB_PASS};
   jobs.set(id,job);
   const selection = selections.get(job.selectionToken) || null;
   job.durableReadyPromise = (async()=>{
@@ -472,9 +763,9 @@ function resumeJob(jobId, authKey='', runner) {
 function getJob(jobId,authKey=''){prune(); const job=jobs.get(String(jobId||''))||null; if(!job||job.authKey!==String(authKey||''))return null; return job;}
 function listJobs(authKey='', { activeOnly=false, limit=20 }={}) { prune(); const key=String(authKey||''); return [...jobs.values()].filter(job=>job.authKey===key&&(!activeOnly||isActiveJob(job))).sort((a,b)=>Date.parse(b.updatedAt||0)-Date.parse(a.updatedAt||0)).slice(0,Math.max(1,Math.min(100,Number(limit)||20))); }
 function listInterruptedJobs() { prune(); return [...jobs.values()].filter(job => job.status === 'interrupted'); }
-function cancelJob(jobId,authKey=''){const job=getJob(jobId,authKey); if(!job)return null; if(!isActiveJob(job))return job; job.cancelRequested=true; job.message='취소 요청됨'; job.updatedAt=new Date().toISOString(); try{job.controller?.abort();}catch{} if(job.status === 'interrupted') { job.status='cancelled'; job.finishedAt=new Date().toISOString(); job.expiresAt=now()+DEFAULT_JOB_RESULT_TTL_MS; } persistJob(job,{immediate:true}); return job;}
-function addJobFailure(job,result){if(!job||!result)return; const item={...result}; job.failures.push(item); if(job.failures.length>MAX_JOB_FAILURES) job.failures.splice(0,job.failures.length-MAX_JOB_FAILURES); job.recentFailures=[...(job.recentFailures||[]),item].slice(-50);}
-function pageJobFailures(jobId,authKey='', {offset=0,limit=500}={}) { const job=getJob(jobId,authKey); if(!job)return null; const start=Math.max(0,Math.floor(Number(offset)||0)); const size=Math.max(1,Math.min(2000,Math.floor(Number(limit)||500))); const list=Array.isArray(job.failures)?job.failures:[]; return {job,items:list.slice(start,start+size),total:list.length,nextOffset:start+size<list.length?start+size:null,pass:LIBRARY_BULK_FAILURE_REPORT_PASS}; }
+function cancelJob(jobId,authKey=''){const job=getJob(jobId,authKey); if(!job)return null; if(!isActiveJob(job))return job; job.cancelRequested=true; job.message='취소 요청됨'; job.updatedAt=new Date().toISOString(); try{job.controller?.abort();}catch{} if(job.status === 'interrupted' || job.status === 'queued') { job.status='cancelled'; job.finishedAt=new Date().toISOString(); job.expiresAt=now()+DEFAULT_JOB_RESULT_TTL_MS; } job.cancelDurabilityPromise=persistJob(job,{immediate:true}); return job;}
+async function addJobFailure(job,result){return appendJobFailure(job,result);}
+async function pageJobFailures(jobId,authKey='', {offset=0,limit=500}={}) { const job=getJob(jobId,authKey); if(!job)return null; const start=Math.max(0,Math.floor(Number(offset)||0)); const size=Math.max(1,Math.min(2000,Math.floor(Number(limit)||500))); const total=Math.max(0,Number(job.failureCount)||0); const items=await readFailureJournalPage(job,start,size); return {job,items,total,nextOffset:start+items.length<total?start+items.length:null,pass:LIBRARY_BULK_FAILURE_REPORT_PASS}; }
 async function retryJobDurability(jobId, authKey='') {
   const job=getJob(jobId,authKey); if(!job)return null;
   try {
@@ -486,12 +777,15 @@ async function retryJobDurability(jobId, authKey='') {
   } catch(error) { markJournalFailure(error, job); }
   return job;
 }
-function publicJob(job){if(!job)return null; const failures=Array.isArray(job.failures)?job.failures:[]; const durable=job.durabilityStatus==='healthy'; return {id:job.id,action:job.action,status:job.status,total:job.total,completed:job.completed,succeeded:job.succeeded,skipped:job.skipped,failed:job.failed,recentFailures:Array.isArray(job.recentFailures)?job.recentFailures.slice(-50):[],failureReportTotal:failures.length,failureReportTruncated:failures.length>(job.recentFailures||[]).length,watchAffected:!!job.watchAffected,cancelRequested:!!job.cancelRequested,message:job.message||'',metadata:job.metadata||{},createdAt:job.createdAt,updatedAt:job.updatedAt,finishedAt:job.finishedAt||'',expiresAt:Number.isFinite(job.expiresAt)&&job.expiresAt<Number.MAX_SAFE_INTEGER?new Date(job.expiresAt).toISOString():'',recoveryCount:Math.max(0,Number(job.recoveryCount)||0),durableJournal:durable,durability:{status:job.durabilityStatus||'pending',degraded:job.durabilityStatus==='degraded',error:job.durabilityError||'',updatedAt:job.durabilityUpdatedAt||'',pass:LIBRARY_BULK_JOURNAL_HEALTH_PASS},pass:LIBRARY_BULK_SERVER_JOB_PASS};}
+function publicJob(job){if(!job)return null; const failureCount=Math.max(0,Number(job.failureCount)||0); const durable=job.durabilityStatus==='healthy'; return {id:job.id,requestId:job.requestId||'',action:job.action,status:job.status,total:job.total,completed:job.completed,succeeded:job.succeeded,skipped:job.skipped,failed:job.failed,recentFailures:Array.isArray(job.recentFailures)?job.recentFailures.slice(-50):[],failureReportTotal:failureCount,failureReportTruncated:Math.max(0,Number(job.failed)||0)>failureCount||failureCount>(job.recentFailures||[]).length,watchAffected:!!job.watchAffected,cancelRequested:!!job.cancelRequested,message:job.message||'',metadata:job.metadata||{},createdAt:job.createdAt,updatedAt:job.updatedAt,finishedAt:job.finishedAt||'',expiresAt:Number.isFinite(job.expiresAt)&&job.expiresAt<Number.MAX_SAFE_INTEGER?new Date(job.expiresAt).toISOString():'',recoveryCount:Math.max(0,Number(job.recoveryCount)||0),durableJournal:durable,durability:{status:job.durabilityStatus||'pending',degraded:job.durabilityStatus==='degraded',error:job.durabilityError||'',updatedAt:job.durabilityUpdatedAt||'',pass:LIBRARY_BULK_JOURNAL_HEALTH_PASS},failureJournalPass:LIBRARY_BULK_FAILURE_JOURNAL_PASS,pass:LIBRARY_BULK_SERVER_JOB_PASS};}
 async function flushBulkJournal() {
   if (indexTimer) { clearTimeout(indexTimer); indexTimer = null; }
   const writes=[];
   for (const selection of selections.values()) writes.push(queueWrite('selection',selection.token,()=>serializeSelection(selection),{immediate:true}));
-  for (const job of jobs.values()) writes.push(queueWrite('job',job.id,()=>serializeJob(job),{immediate:true,job}));
+  for (const job of jobs.values()) {
+    if (Array.isArray(job.legacyFailures) && job.legacyFailures.length) writes.push(migrateLegacyFailures(job).then(()=>queueWrite('job',job.id,()=>serializeJob(job),{immediate:true,job})));
+    else writes.push(queueWrite('job',job.id,()=>serializeJob(job),{immediate:true,job}));
+  }
   const results=await Promise.allSettled(writes);
   scheduleIndexWrite({immediate:true});
   if(indexWritePromise) await indexWritePromise.catch(()=>{});
@@ -504,7 +798,11 @@ hydrateDurableState();
 hydrating = false;
 prune();
 for (const selection of selections.values()) persistSelection(selection);
-for (const job of jobs.values()) persistJob(job);
+for (const job of jobs.values()) {
+  if (Array.isArray(job.legacyFailures) && job.legacyFailures.length) {
+    void migrateLegacyFailures(job).then(()=>persistJob(job,{immediate:true})).catch(error=>markJournalFailure(error,job));
+  } else persistJob(job);
+}
 scheduleIndexWrite();
 
-module.exports={LIBRARY_BULK_SELECTION_TOKEN_PASS,LIBRARY_BULK_SERVER_JOB_PASS,LIBRARY_BULK_FAILURE_REPORT_PASS,LIBRARY_BULK_DURABLE_JOURNAL_PASS,LIBRARY_BULK_JOURNAL_HEALTH_PASS,MAX_JOURNAL_BYTES,MAX_SELECTION_FILE_BYTES,MAX_JOB_FILE_BYTES,authKeyFromSession,createSelection,getSelection,refreshSelection,releaseSelection,pageSelection,createJob,waitForJobDurability,resumeJob,getJob,listJobs,listInterruptedJobs,cancelJob,addJobFailure,pageJobFailures,retryJobDurability,publicJob,flushBulkJournal,getJournalHealth};
+module.exports={LIBRARY_BULK_SELECTION_TOKEN_PASS,LIBRARY_BULK_SERVER_JOB_PASS,LIBRARY_BULK_FAILURE_REPORT_PASS,LIBRARY_BULK_DURABLE_JOURNAL_PASS,LIBRARY_BULK_JOURNAL_HEALTH_PASS,LIBRARY_BULK_FAILURE_JOURNAL_PASS,LIBRARY_BULK_FAILURE_SPARSE_INDEX_PASS,LIBRARY_BULK_FAILURE_STREAM_PASS,MAX_JOURNAL_BYTES,MAX_SELECTION_FILE_BYTES,MAX_JOB_FILE_BYTES,authKeyFromSession,createSelection,waitForSelectionDurability,getSelection,refreshSelection,releaseSelection,pageSelection,createJob,getJobByRequest,findRequestJob,waitForJobDurability,resumeJob,getJob,listJobs,listInterruptedJobs,cancelJob,addJobFailure,pageJobFailures,streamJobFailureReport,collectJobFailureNovelIds,retryJobDurability,publicJob,flushBulkJournal,getJournalHealth};

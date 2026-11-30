@@ -1,12 +1,7 @@
 import { activateModalFocus } from './modal-focus-manager.mjs';
 export const MOBILE_SHEET_STATE_PASS = 'v735-mobile-sheet-backdrop-inert-pass';
 
-function focusables(root) {
-  return Array.from(root?.querySelectorAll?.('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])') || [])
-    .filter(node => !node.hidden && node.getAttribute('aria-hidden') !== 'true' && node.getClientRects?.().length !== 0);
-}
-
-export function activateMobileSheetState({ dialog, trigger = null, onRequestClose = null, className = '' } = {}) {
+export function activateMobileSheetState({ dialog, trigger = null, onRequestClose = null, className = '', backdropHost = null } = {}) {
   const doc = globalThis.document;
   if (!dialog || !doc?.body) return () => {};
   const backdrop = doc.createElement('button');
@@ -16,7 +11,8 @@ export function activateMobileSheetState({ dialog, trigger = null, onRequestClos
   backdrop.setAttribute('aria-label', '패널 닫기');
   backdrop.dataset.mobileSheetStatePass = MOBILE_SHEET_STATE_PASS;
   backdrop.dataset.modalFocusManagerPass = 'v745-unified-modal-focus-pass';
-  doc.body.append(backdrop);
+  const host = backdropHost?.isConnected ? backdropHost : doc.body;
+  host.append(backdrop);
 
   const snapshots = new Map();
   const remember = node => {

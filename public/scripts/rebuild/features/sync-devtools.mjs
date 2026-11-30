@@ -1,21 +1,17 @@
 import { toast } from './ui.mjs';
-import { getRecoverySyncDevtoolsBridgeMarkers, RECOVERY_SYNC_DEVTOOLS_BRIDGES_PASS } from './recovery/sync-devtools-bridges.mjs';
 import { importRecoveryFile } from './recovery/import-actions.mjs';
 import { focusRecoveryTarget } from './recovery/navigation.mjs';
 import { downloadRecoverySnapshot } from './recovery/snapshot-export.mjs';
 import { clearRecoveryLocalUserData, clearRecoveryPrefetch, clearRecoveryReaderCache, copyRecoveryChecklist, retryRecoverySaves } from './recovery/local-maintenance-actions.mjs';
-import { copyDeviceId, renderPendingPreferenceSync, renderSyncDevicePanel, retryPendingPreferencesFromDevicePanel, saveCurrentDeviceName, saveSyncShareSetting, updateKnownDeviceSeen } from './sync/device-management.mjs';
+import { changeSettingsSyncEnabled, changeSettingsSyncScope, copyDeviceId, renderPendingPreferenceSync, renderSyncDevicePanel, resetRegisteredDevices, retryPendingPreferencesFromDevicePanel, saveCurrentDeviceName, saveSyncShareSetting, updateKnownDeviceSeen } from './sync/device-management.mjs';
 import { hydrateServerState as hydrateServerStateCore, refreshSyncState as refreshSyncStateCore } from './sync/server-state-hydration.mjs';
 import { installPeriodicDeviceSync } from './sync/periodic-device-sync.mjs';
 import { copyDevtoolsReport, renderDevtools, setupDevtoolsReportControls, syncDevtoolsReportControlState } from './devtools/controls.mjs';
 import { renderRecoveryCenter } from './recovery/orchestration.mjs';
 import { ensureOwnerStylesLoaded } from './owner-style-loader.mjs';
 
-const DEVTOOLS_RUNTIME_VERSION = 'rebuild-v769';
 // v756: remote-position prompt/manual-resume client feature removed; cross-device progress remains automatic through server-state hydration.
 // v424 legacy static bridge markers retained after Recovery Center pruning: ./sync/device-management.mjs ./sync/sync-formatters.mjs SYNC_DEVICE_MANAGEMENT_REFACTOR_BRIDGE SYNC_FORMATTERS_REFACTOR_BRIDGE ./sync/periodic-device-sync.mjs ./devtools/controls.mjs PERIODIC_DEVICE_SYNC_REFACTOR_BRIDGE DEVTOOLS_REPORT_CONTROLS_REFACTOR_BRIDGE ./sync/server-state-hydration.mjs SERVER_STATE_HYDRATION_REFACTOR_BRIDGE
-const RECOVERY_SYNC_DEVTOOLS_BRIDGES_MARKERS = getRecoverySyncDevtoolsBridgeMarkers();
-const RECOVERY_SYNC_DEVTOOLS_BRIDGES_BRIDGE = RECOVERY_SYNC_DEVTOOLS_BRIDGES_PASS;
 // v421 marker: Recovery Center imports only active general recovery / developer diagnostics modules.
 // v421 marker: removed library-list manual-review/readiness bridge markers.
 // Static check compatibility markers after v177 sync extraction: DEVICE_MANAGEMENT_QUALITY_PASS DEVICE_MANAGEMENT_STATUS_LABELS markDeviceManagementQuality formatDeviceScopeSummary dataset.deviceSyncPolicy
@@ -45,7 +41,7 @@ export function installDevtools(app) {
   on(app.els.openDevDebugBtn, 'click', async () => {
     await ensureOwnerStylesLoaded();
     syncDevtoolsReportControlState(app);
-    renderDevtools(app);
+    await renderDevtools(app);
     app.openLayer('devdbgModalOverlay');
   });
   on(app.els.devdbgCloseBtn, 'click', () => app.closeLayer('devdbgModalOverlay'));
@@ -80,6 +76,11 @@ export function installDevtools(app) {
   on(app.els.syncDeviceNameInput, 'keydown', ev => { if (ev.key === 'Enter') saveCurrentDeviceName(app); });
   on(app.els.syncCurrentDeviceIdCopy, 'click', () => copyDeviceId(app, app.state.deviceId));
   on(app.els.syncOtherDeviceConnectToggle, 'change', ev => saveSyncShareSetting(app, 'otherDeviceConnectToast', !!ev.target.checked));
+  on(app.els.syncSettingsEnabledToggle, 'change', ev => changeSettingsSyncEnabled(app, !!ev.target.checked));
+  on(app.els.syncFontScopeToggle, 'change', ev => changeSettingsSyncScope(app, 'font', !!ev.target.checked));
+  on(app.els.syncLayoutScopeToggle, 'change', ev => changeSettingsSyncScope(app, 'reading', !!ev.target.checked));
+  for(const [scope,id] of [['theme','sync-theme-scope-toggle'],['shortcuts','sync-shortcuts-scope-toggle']])on(app.els.deviceManagementModal?.querySelector('#'+id),'change',ev=>changeSettingsSyncScope(app,scope,!!ev.target.checked));
+  on(app.els.syncDeviceReset, 'click', ev => resetRegisteredDevices(app, ev.currentTarget));
   on(window, 'txt-reader:sync-policy-updated', ev => {
     const summary = ev?.detail?.summary || app.state.syncPolicySummary || null;
     if (!summary) return;

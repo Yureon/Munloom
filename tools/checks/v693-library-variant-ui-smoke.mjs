@@ -18,7 +18,9 @@ const css = read('public/styles/app.css') + read('public/styles/library-page.css
 
 assert(list.includes("app?.state?.libraryViewMode !== 'shelf'"), 'representative action must be card/shelf-only');
 assert(list.includes("snapshot.libraryAccess?.mode === 'all'"), 'representative action must be hidden without full access');
-assert(appShell.includes('id="list-action-representative"'));
+// Reader shell deliberately excludes library controls since the shell split.
+assert(!appShell.includes('id="list-action-representative"'));
+assert(appShell.includes('data-reader-shell-pruned-pass')); 
 assert(libraryShell.includes('id="list-action-representative"'));
 assert(bridge.includes("import('./library-variant-representative-dialog.mjs')"));
 assert(dialog.includes("setNovelVariantRepresentative"));

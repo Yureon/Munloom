@@ -78,6 +78,7 @@ export function buildReaderManualDiagnosticsImportPreview(payload = null) {
 function applyReaderManualDiagnosticsHistory(app = null, history = []) {
   const normalized = normalizeReaderManualDiagnosticsHistory(history, IMPORT_LIMIT);
   if (app?.state) {
+    app.state.readerManualDiagnosticsHistoryHydrated = true;
     app.state.readerManualDiagnosticsHistory = normalized;
     app.state.readerManualDiagnostics = normalized.at?.(-1) || null;
     app.state.readerManualDiagnosticsRecoveryTrend = buildReaderManualDiagnosticsTrendBundle(normalized);
@@ -89,6 +90,9 @@ function applyReaderManualDiagnosticsHistory(app = null, history = []) {
 
 export function loadReaderManualDiagnosticsHistory(app = null) {
   if (!app?.state) return [];
+  if (app.state.readerManualDiagnosticsHistoryHydrated === true) {
+    return normalizeReaderManualDiagnosticsHistory(app.state.readerManualDiagnosticsHistory || [], IMPORT_LIMIT).slice(-8);
+  }
   const history = loadLocal(STORAGE_KEY, []);
   return applyReaderManualDiagnosticsHistory(app, history).slice(-8);
 }

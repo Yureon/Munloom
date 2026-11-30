@@ -1,3 +1,4 @@
+import {createLibraryFileEmptyState} from './library-empty-renderer.mjs';
 import { getLibraryFilteredFolderIndex } from './library-current-selection.mjs';
 import { createEl } from '../core/utils.mjs';
 import { buildTree } from './library-model.mjs';
@@ -242,7 +243,7 @@ function renderNovelRows(app, novels, deps = {}, options = {}) {
 export function renderLibraryExplorerRuntime(app, box, novels, options = {}, deps = {}) {
   app.state.libraryExplorerMobileSheetDeactivate?.();
   app.state.libraryExplorerMobileSheetDeactivate = null;
-  document.body?.classList.remove('library-header-compact');
+  applyLibraryHeaderCompactState(document.body, { compact:app.state.libraryHeaderLockedCompact === true, changed:false });
   box.classList.remove('library-virtual-active', 'library-shelf-active');
   box.classList.add('library-explorer-active');
   delete box.dataset.libraryVirtualActive;
@@ -303,7 +304,10 @@ export function renderLibraryExplorerRuntime(app, box, novels, options = {}, dep
   ]));
 
   const content = createEl('div', { class:'library-explorer-content' });
-  const headerScrollState = createLibraryHeaderScrollState();
+  const headerScrollState = createLibraryHeaderScrollState({
+    getLockedCompact:() => app.state.libraryHeaderLockedCompact,
+    initialCompact:app.state.libraryHeaderLockedCompact === true
+  });
   let headerScrollRaf = 0;
   let headerTouchY = null;
   const revealHeader = () => applyLibraryHeaderCompactState(document.body, headerScrollState.reveal(content.scrollTop));
@@ -336,13 +340,7 @@ export function renderLibraryExplorerRuntime(app, box, novels, options = {}, dep
     content.append(folderGrid);
   }
   if (novelsInFolder.length) content.append(renderNovelRows(app, novelsInFolder, deps, options));
-  if (!folders.length && !novelsInFolder.length) {
-    content.append(createEl('div', { class:'library-explorer-empty' }, [
-      createEl('span', { text:'📂', 'aria-hidden':'true' }),
-      createEl('strong', { text:'이 폴더는 비어 있습니다.' }),
-      createEl('small', { text:'왼쪽 폴더 목록이나 상단 경로에서 다른 위치를 선택하세요.' })
-    ]));
-  }
+  if (!focusedLoading && !folders.length && !novelsInFolder.length) content.append(createLibraryFileEmptyState(app));
   workspace.append(content);
 
   box.replaceChildren(createEl('div', { class:'library-explorer-shell', dataset:{ libraryExplorerPass:LIBRARY_EXPLORER_RENDERER_PASS } }, [navigation, workspace]));

@@ -1,3 +1,4 @@
+import {libraryFacetContextKey} from './library-facet-context.mjs';
 import { normalizeLibraryTagFacetMinCount, persistLibraryUi } from '../state/app-state.mjs';
 
 export const LIBRARY_TAG_FILTER_CONTROLS_PASS = 'v603-library-tag-filter-controls-pass';
@@ -25,6 +26,24 @@ export function installLibraryTagFilterControlsRuntime(app, on, deps = {}) {
   app.state.libraryTagLoadMoreController?.abort?.();
   let tagSearchTimer = 0;
   let tagSearchController = null;
+  let revision = 0;
+  const cancelTagRequests = () => {
+    revision += 1;
+    clearTimeout(tagSearchTimer);
+    tagSearchTimer = 0;
+    app.state.libraryTagSearchTimer = 0;
+    tagSearchController?.abort();
+    app.state.libraryTagSearchController?.abort?.();
+    app.state.libraryTagLoadMoreController?.abort?.();
+    tagSearchController = null;
+    app.state.libraryTagSearchController = null;
+    app.state.libraryTagLoadMoreController = null;
+    if (app.state.libraryShelfTagPage) app.state.libraryShelfTagPage.loading = false;
+  };
+  const ownsRequest = (controller, key, requestRevision, query) => !controller.signal.aborted
+    && app.state[key] === controller && requestRevision === revision
+    && controller.facetContextKey===libraryFacetContextKey(app)
+    && String(app.state.libraryTagFilterQuery || '').trim() === query;
   const mergeTagItems = additions => {
     const current = Array.isArray(app.state.libraryShelfFacets?.tags) ? app.state.libraryShelfFacets.tags : [];
     const known = new Set(current.map(item => tagKey(item?.value)).filter(Boolean));
@@ -39,7 +58,11 @@ export function installLibraryTagFilterControlsRuntime(app, on, deps = {}) {
   };
 
   on(app.els.libraryTagMinCount, 'change', () => {
+    cancelTagRequests();
+    app.state.libraryShelfTagSearch = { query:'', items:[], total:0, nextCursor:'', hasMore:false, loading:false, error:'' };
     app.state.libraryTagFacetMinCount = normalizeLibraryTagFacetMinCount(app.els.libraryTagMinCount?.value);
+    // Old cursors belong to the previous threshold; disable paging until facets reload.
+    app.state.libraryShelfTagPage = { nextCursor:'', hasMore:false, total:0, minCount:effectiveMinCount(app.state), loading:false };
     app.state.libraryTagFilterQuery = '';
     app.state.libraryTagRenderOffset = 0;
     persistLibraryUi(app.state);
@@ -49,10 +72,7 @@ export function installLibraryTagFilterControlsRuntime(app, on, deps = {}) {
     const query = String(app.els.libraryTagFilterSearch?.value || '').trim().slice(0,80);
     app.state.libraryTagFilterQuery = query;
     app.state.libraryTagRenderOffset = 0;
-    if (tagSearchTimer) clearTimeout(tagSearchTimer);
-    if (tagSearchController) tagSearchController.abort();
-    app.state.libraryTagSearchTimer = 0;
-    app.state.libraryTagSearchController = null;
+    cancelTagRequests();
     if (!query) {
       app.state.libraryShelfTagSearch = { query:'', items:[], total:0, nextCursor:'', hasMore:false, minCount:1, loading:false, error:'' };
       sync(app);
@@ -60,22 +80,32 @@ export function installLibraryTagFilterControlsRuntime(app, on, deps = {}) {
     }
     app.state.libraryShelfTagSearch = { query, items:[], total:0, nextCursor:'', hasMore:false, minCount:effectiveMinCount(app.state), loading:true, error:'' };
     sync(app);
+    const requestRevision = revision;
+    const minCount = effectiveMinCount(app.state);
     tagSearchTimer = setTimeout(async () => {
+      tagSearchTimer = 0;
       app.state.libraryTagSearchTimer = 0;
-      tagSearchController = new AbortController();
-      app.state.libraryTagSearchController = tagSearchController;
+      const controller = new AbortController();
+      controller.facetContextKey=libraryFacetContextKey(app);
+      tagSearchController = controller;
+      app.state.libraryTagSearchController = controller;
+      const current = () => ownsRequest(controller, 'libraryTagSearchController', requestRevision, query);
       try {
         const { searchTagFacets } = await import('./library-tag-browser.mjs');
-        const result = await searchTagFacets(app, query, effectiveMinCount(app.state), tagSearchController.signal);
-        if (String(app.state.libraryTagFilterQuery || '').trim() !== query) return;
+        if (!current()) return;
+        const result = await searchTagFacets(app, query, minCount, controller.signal);
+        if (!current()) return;
         app.state.libraryShelfTagSearch = { ...result, loading:false, error:'' };
       } catch (error) {
-        if (error?.name !== 'AbortError' && String(app.state.libraryTagFilterQuery || '').trim() === query) {
+        if (error?.name !== 'AbortError' && current()) {
           app.state.libraryShelfTagSearch = { query, items:[], total:0, nextCursor:'', hasMore:false, minCount:effectiveMinCount(app.state), loading:false, error:error?.message || String(error) };
         }
       } finally {
-        if (app.state.libraryTagSearchController === tagSearchController) app.state.libraryTagSearchController = null;
-        sync(app);
+        if (current()) {
+          app.state.libraryTagSearchController = null;
+          tagSearchController = null;
+          sync(app);
+        }
       }
     }, 160);
     app.state.libraryTagSearchTimer = tagSearchTimer;
@@ -99,34 +129,42 @@ export function installLibraryTagFilterControlsRuntime(app, on, deps = {}) {
     if (!pageState.hasMore) return;
     app.state.libraryTagLoadMoreController?.abort?.();
     const controller = new AbortController();
+      controller.facetContextKey=libraryFacetContextKey(app);
     app.state.libraryTagLoadMoreController = controller;
+    const requestRevision = revision;
+    const current = () => ownsRequest(controller, 'libraryTagLoadMoreController', requestRevision, query);
     if (query) app.state.libraryShelfTagSearch = { ...pageState, loading:true };
     else app.state.libraryShelfTagPage = { ...pageState, loading:true };
     sync(app);
     try {
       if (query) {
         const { loadMoreTagSearchFacets } = await import('./library-tag-browser.mjs');
+        if (!current()) return;
         const result = await loadMoreTagSearchFacets(app, pageState, controller.signal);
-        if (String(app.state.libraryTagFilterQuery || '').trim() !== query) return;
+        if (!current()) return;
         const items = mergeFacetItems(pageState.items, result.items);
         app.state.libraryShelfTagSearch = { ...result, items, loading:false, error:'' };
         app.state.libraryTagRenderOffset = Math.min(nextOffset, Math.max(0, items.length-1));
       } else {
         const { loadMoreTagFacets } = await import('./library-tag-browser.mjs');
+        if (!current()) return;
         const result = await loadMoreTagFacets(app, pageState, controller.signal);
+        if (!current()) return;
         mergeTagItems(result.items);
         app.state.libraryShelfTagPage = { nextCursor:result.nextCursor, hasMore:result.hasMore, total:result.total, minCount:result.minCount, loading:false };
         app.state.libraryTagRenderOffset = Math.min(nextOffset, Math.max(0, Number(app.state.libraryShelfFacets?.tags?.length) || 0));
       }
     } catch (error) {
-      if (error?.name !== 'AbortError') {
+      if (error?.name !== 'AbortError' && current()) {
         if (query) app.state.libraryShelfTagSearch = { ...pageState, loading:false, error:error?.message || String(error) };
         else app.state.libraryShelfTagPage = { ...pageState, loading:false };
         app.state.libraryShelfFacetsError = error?.message || String(error);
       }
     } finally {
-      if (app.state.libraryTagLoadMoreController === controller) app.state.libraryTagLoadMoreController = null;
+      if (current()) {
+        app.state.libraryTagLoadMoreController = null;
+        sync(app);
+      }
     }
-    sync(app);
   });
 }

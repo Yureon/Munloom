@@ -3,6 +3,7 @@ export const SETTINGS_TAB_ACCESSIBILITY_PASS = 'v653-settings-tab-visibility-pas
 export const SETTINGS_MOBILE_PAGE_STATE_PASS = 'v656-settings-mobile-detail-state-pass';
 const SETTINGS_TAB_STORAGE_KEY = 'txt-reader.settings.active-tab';
 const SETTINGS_TAB_SCROLL_STORAGE_KEY = 'txt-reader.settings.tab-scroll.v735';
+const pendingScrollRestores = new WeakMap();
 export const SETTINGS_TAB_SCROLL_MEMORY_PASS = 'v735-settings-tab-scroll-memory-pass';
 export const SETTINGS_TAB_SCROLL_OWNER_PASS = 'v736-settings-tab-scroll-owner-pass';
 
@@ -96,6 +97,13 @@ export function activateSettingsTab(targetTab = null, tabs = [], panels = [], op
     const owner = scrollOwnerForPanel(previousPanel);
     writeSettingsTabScroll(previousPanel.id, owner?.scrollTop || previousPanel.scrollTop || 0);
   }
+  // One restoration per tab group: a later selection supersedes queued work.
+  const scrollGroup = targetTab.closest?.('[role="tablist"]') || panelList[0];
+  const pending = pendingScrollRestores.get(scrollGroup);
+  if (pending) {
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(pending.frame);
+    pendingScrollRestores.delete(scrollGroup);
+  }
   tabList.forEach(tab => {
     const active = tab === targetTab;
     tab.classList?.toggle?.('active', active);
@@ -116,11 +124,16 @@ export function activateSettingsTab(targetTab = null, tabs = [], panels = [], op
     if (active) {
       const scrollOwner = scrollOwnerForPanel(panel);
       const targetScroll = options?.resetScroll === true ? 0 : readSettingsTabScroll(panelId);
+      const task = { frame:0 };
+      pendingScrollRestores.set(scrollGroup, task);
       const apply = () => {
-        if (scrollOwner) scrollOwner.scrollTop = targetScroll;
-        if (scrollOwner !== panel) panel.scrollTop = 0;
+        if (pendingScrollRestores.get(scrollGroup) !== task) return;
+        pendingScrollRestores.delete(scrollGroup);
+        if (panel.isConnected === false || panel.hidden || !panel.classList?.contains?.('active')) return;
+        if (scrollOwner && scrollOwner.scrollTop !== targetScroll) scrollOwner.scrollTop = targetScroll;
+        if (scrollOwner !== panel && panel.scrollTop !== 0) panel.scrollTop = 0;
       };
-      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(apply);
+      if (typeof requestAnimationFrame === 'function') task.frame = requestAnimationFrame(apply);
       else apply();
     }
   });

@@ -13,7 +13,13 @@ assert.ok(helper.includes('function stableStringify(value)'), 'stable stringify 
 assert.ok(helper.includes('function hashStablePayload(value)'), 'payload hash helper missing');
 assert.ok(src.includes('state.lastSuccessfulPayloadHash = payloadHash;'), 'payload hash must update after successful PUT');
 assert.ok(src.includes("return { ok: true, skipped: true, pass: PERIODIC_DEVICE_SYNC_DIRTY_CHECK_PASS };"), 'unchanged payload must skip PUT');
-assert.ok(src.includes("window.setTimeout(() => push({ force: true }), 1200)"), 'initial push must remain forced');
+// The scheduler moved from a fixed timeout literal to a lifecycle-aware
+// callback. Validate the forced initial write and dirty suppression using
+// the actual event/timer fixture instead of requiring its old spelling.
+const {spawnSync}=require('node:child_process');
+const runtime=spawnSync(process.execPath,[path.join(__dirname,'v1031-event-driven-sync-battery-smoke.mjs')],{encoding:'utf8'});
+assert.strictEqual(runtime.status,0,runtime.stderr||runtime.stdout);
+const observed=JSON.parse(runtime.stdout);assert.strictEqual(observed.initialWrites,1);assert.strictEqual(observed.unchangedWritesPer10Minutes,0);
 assert.ok(src.includes("document.visibilityState === 'hidden'"), 'hidden documents must skip periodic sync');
 assert.ok(src.includes("navigator.onLine === false"), 'offline clients must skip periodic sync');
 assert.ok(src.includes("document.addEventListener('visibilitychange', state.visibilityHandler)"), 'visibility resume handler missing');

@@ -123,7 +123,7 @@ function createAuthRouter(options = {}) {
       const created = consumed.user;
       if (limiter && typeof limiter.reset === 'function') limiter.reset(limitKey);
       if (registerIpLimiter && typeof registerIpLimiter.reset === 'function') registerIpLimiter.reset(ip, 'all-register');
-      appendAudit(auditLogService, req, 'auth.register.success', { userId: created.id, username: created.username }, { codeId: code.id, accessMode: code.libraryAccess && code.libraryAccess.mode, folderCount: Array.isArray(code.libraryAccess && code.libraryAccess.folders) ? code.libraryAccess.folders.length : 0, moveFolderPermissionCount: Array.isArray(code.folderMutationAccess && code.folderMutationAccess.moveFolders) ? code.folderMutationAccess.moveFolders.length : 0, deleteFolderPermissionCount: Array.isArray(code.folderMutationAccess && code.folderMutationAccess.deleteFolders) ? code.folderMutationAccess.deleteFolders.length : 0, fullSearch: !code.appPermissions || code.appPermissions.fullSearch !== false, metadataAccess: !!(code.appPermissions && code.appPermissions.metadataAccess === true) });
+      appendAudit(auditLogService, req, 'auth.register.success', { userId: created.id, username: created.username }, { codeId: code.id, accessMode: code.libraryAccess && code.libraryAccess.mode, folderCount: Array.isArray(code.libraryAccess && code.libraryAccess.folders) ? code.libraryAccess.folders.length : 0, moveFolderPermissionCount: Array.isArray(code.folderMutationAccess && code.folderMutationAccess.moveFolders) ? code.folderMutationAccess.moveFolders.length : 0, deleteFolderPermissionCount: Array.isArray(code.folderMutationAccess && code.folderMutationAccess.deleteFolders) ? code.folderMutationAccess.deleteFolders.length : 0, fullSearch: !code.appPermissions || code.appPermissions.fullSearch !== false, metadataAccess: !!(code.appPermissions && code.appPermissions.metadataAccess === true), subAdmin: !!(code.appPermissions && code.appPermissions.subAdmin === true) });
       return res.status(201).json({ ok:true, success:true, pass:TXT_READER_MULTI_REGISTER_ROUTE_PASS, message:'가입이 완료되었습니다. 로그인해 주세요.', user:{ id:created.id, username:created.username, enabled:created.enabled !== false } });
     } catch (err) {
       return sendRegisterError(res, auditLogService, req, err, username);
@@ -171,7 +171,7 @@ function createAuthRouter(options = {}) {
           appendAudit(auditLogService, req, 'auth.login.telemetry_persistence_failed', { userId:user.id, username:user.username }, { code:telemetryError && telemetryError.code || 'LOGIN_TELEMETRY_PERSIST_FAILED' });
         });
       }
-      sessionMeta = { kind: USER_SESSION_KIND, userId: user.id, username: user.username, role: 'reader', sessionVersion: user.sessionVersion || 1, libraryAccess: user.libraryAccess || { mode: 'none', folders: [] }, appPermissions: user.appPermissions || { fullSearch: true, metadataAccess: false } };
+      sessionMeta = { kind: USER_SESSION_KIND, userId: user.id, username: user.username, role: 'reader', sessionVersion: user.sessionVersion || 1, libraryAccess: user.libraryAccess || { mode: 'none', folders: [] }, appPermissions: user.appPermissions || { fullSearch: true, metadataAccess: false, subAdmin:false } };
     }
     loginLimiter.reset(ip, id);
     if (loginIpLimiter && typeof loginIpLimiter.reset === 'function') loginIpLimiter.reset(ip, 'all-login');

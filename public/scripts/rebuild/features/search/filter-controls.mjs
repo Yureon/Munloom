@@ -17,13 +17,14 @@ export function hasFullSearchPermission(app) {
 export function updateSearchModeControls(app) {
   const fullSearchAllowed = hasFullSearchPermission(app);
   const toggle = app.els.nsearchAllchunks || null;
+  if(toggle && app.api?.isLocal && !toggle.dataset.localDefaultReady){toggle.checked=true;toggle.dataset.localDefaultReady='true';}
   if (toggle && !fullSearchAllowed) toggle.checked = false;
   const allChunks = fullSearchAllowed && !!toggle?.checked;
   const cacheOnly = !allChunks;
   app.state.search.cacheOnly = cacheOnly;
   if (toggle) {
     toggle.disabled = !fullSearchAllowed;
-    toggle.setAttribute?.('aria-label', fullSearchAllowed ? (allChunks ? '전체검색 켜짐: 서버 전체 검색 사용' : '전체검색 꺼짐: 표시중/캐시만 검색') : '전체검색 권한 없음: 표시중/캐시만 검색');
+    toggle.setAttribute?.('aria-label', fullSearchAllowed ? (allChunks ? (app.api?.isLocal?'로컬 TXT 전체검색 켜짐':'전체검색 켜짐: 서버 전체 검색 사용') : '전체검색 꺼짐: 표시중/캐시만 검색') : '전체검색 권한 없음: 표시중/캐시만 검색');
     toggle.setAttribute?.('aria-pressed', allChunks ? 'true' : 'false');
     const label = toggle.closest?.('.nsearch-mode-toggle');
     if (label) {
@@ -32,10 +33,10 @@ export function updateSearchModeControls(app) {
       label.dataset.fullSearchPermissionPass = SEARCH_FULL_SEARCH_PERMISSION_UI_PASS;
     }
   }
-  const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+  const online = !!app.api?.isLocal || (typeof navigator === 'undefined' ? true : navigator.onLine !== false);
   if (!online) setSearchModeBadge(app, 'offline', '오프라인', '오프라인 상태 · 표시중/캐시 범위만 검색할 수 있습니다.');
   else if (cacheOnly) setSearchModeBadge(app, 'normal', '캐시 검색', '서버 요청 없이 표시중/메모리/오프라인 캐시 범위만 검색합니다.');
-  else setSearchModeBadge(app, 'fast', '서버 검색', '현재 작품 전체 chunk를 서버 content API로 검색합니다.');
+  else setSearchModeBadge(app, 'fast', app.api?.isLocal?'로컬 전체검색':'서버 검색', app.api?.isLocal?'저장된 TXT 전체를 기기 안에서 검색합니다. 서버에 요청하지 않습니다.':'현재 작품 전체 chunk를 서버 content API로 검색합니다.');
   if (app.state.search) {
     app.state.search.fullSearchAllowed = fullSearchAllowed;
     app.state.search.fullSearchPermissionPass = SEARCH_FULL_SEARCH_PERMISSION_UI_PASS;

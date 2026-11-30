@@ -1,5 +1,6 @@
 const stateNormalizer = require('./state-normalizer');
 const { MAX_DEVICE_PROFILES } = require('./state-device-profile-cap');
+const {sanitizeLibraryId}=require('../utils/library-identifiers');
 
 const DEVICE_ID_RE = /^[a-zA-Z0-9_-]{8,120}$/;
 
@@ -110,10 +111,6 @@ function createSyncPolicyService(options = {}) {
         if (safeId) ids.add(safeId);
       });
     }
-
-    const progress = state.shared && state.shared.progress && ensurePlainObject(state.shared.progress) ? state.shared.progress : null;
-    const lastReadSource = progress && progress.lastRead ? safeDeviceId(progress.lastRead.sourceDeviceId) : '';
-    if (lastReadSource) ids.add(lastReadSource);
 
     return Array.from(ids).slice(0, 30);
   }
@@ -268,8 +265,8 @@ function createSyncPolicyService(options = {}) {
       blockedByPreferredDevice,
       shouldOfferRemoteResume: !!(isRemoteForCurrent && isPreferredAuthoritative),
       lastRead: lastRead ? {
-        novelId: sanitizeTextValue(lastRead.novelId, 160, ''),
-        episodeId: lastRead.episodeId == null ? null : sanitizeTextValue(lastRead.episodeId, 160, ''),
+        novelId: sanitizeLibraryId(lastRead.novelId),
+        episodeId: lastRead.episodeId == null ? null : sanitizeLibraryId(lastRead.episodeId),
         episodeIdx: Number.isFinite(Number(lastRead.episodeIdx)) ? Math.max(0, Math.floor(Number(lastRead.episodeIdx))) : 0,
         chunk: Number.isFinite(Number(lastRead.chunk)) ? Math.max(1, Math.floor(Number(lastRead.chunk))) : 1,
         totalChunks: Number.isFinite(Number(lastRead.totalChunks)) ? Math.max(1, Math.floor(Number(lastRead.totalChunks))) : 1,

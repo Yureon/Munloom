@@ -5,6 +5,7 @@ export function buildReaderPrefetchCandidates(base, total, radius, direction = '
   const safeBase = Math.max(1, Number(base) || 1);
   const safeTotal = Math.max(1, Number(total) || 1);
   const safeRadius = Math.max(0, Number(radius) || 0);
+  if (!safeRadius) return out;
   const halfRadius = Math.max(1, Math.floor(safeRadius / 2));
   if (direction === 'backward') {
     for (let i = 1; i <= safeRadius; i += 1) if (safeBase - i >= 1) out.push(safeBase - i);
@@ -33,8 +34,8 @@ export function buildReaderPrefetchScheduleSignature({ warmupPass = '', readerSe
 }
 
 export function getReaderPrefetchRadiusFromNetwork({ explicitRadius, connection = null, isMobileProfile = false, velocityPxMs = 0 } = {}) {
+  if (connection?.saveData) return 0;
   if (Number.isFinite(Number(explicitRadius))) return Math.max(0, Math.min(10, Number(explicitRadius)));
-  if (connection?.saveData) return 1;
   const type = String(connection?.effectiveType || '').toLowerCase();
   if (type.includes('2g')) return 1;
   if (type.includes('3g')) return isMobileProfile ? 2 : 3;

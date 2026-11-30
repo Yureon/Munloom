@@ -1,3 +1,4 @@
+import {focusControls,visibleControl,topNativeDialog} from './focus-navigation.mjs';
 export const V676_MODAL_FOCUS_MANAGER_PASS = 'v676-modal-stack-focus-manager-pass';
 export const V675_MODAL_FOCUS_MANAGER_PASS = 'v675-modal-focus-manager-pass';
 
@@ -5,12 +6,7 @@ const modalStack = [];
 let backgroundSnapshot = new Map();
 let baseReturnFocus = null;
 
-function focusableElements(root) {
-  return Array.from(root?.querySelectorAll?.([
-    'a[href]', 'button:not([disabled])', 'input:not([disabled])', 'select:not([disabled])',
-    'textarea:not([disabled])', '[tabindex]:not([tabindex="-1"])'
-  ].join(',')) || []).filter(node => !node.hidden && node.getAttribute('aria-hidden') !== 'true' && node.getClientRects?.().length !== 0);
-}
+const focusableElements=root=>focusControls(root);
 
 function bodyChildFor(node) {
   let current = node;
@@ -36,6 +32,9 @@ function syncModalEnvironment() {
   rememberBodyChildren();
   const top = modalStack[modalStack.length - 1] || null;
   const topBodyChildren = top ? new Set([bodyChildFor(top.overlay), bodyChildFor(top.dialog)].filter(Boolean)) : new Set();
+  // Error actions remain usable above a modal; its background stays inert.
+  const toasts=document.getElementById?.('toast-wrap');
+  if(top && toasts)topBodyChildren.add(bodyChildFor(toasts));
   if (!top) {
     for (const [node, snapshot] of backgroundSnapshot) restoreNode(node, snapshot);
     backgroundSnapshot = new Map();
@@ -53,9 +52,10 @@ function syncModalEnvironment() {
 }
 
 function focusRecord(record) {
-  if (!record || record.closed) return;
+  if (!record || record.closed || modalStack.at(-1)!==record) return;
+  const native=topNativeDialog();if(native&&native!==record.dialog)return;
   const target = typeof record.initialFocus === 'function' ? record.initialFocus() : record.initialFocus;
-  (target || focusableElements(record.dialog)[0] || record.dialog)?.focus?.({ preventScroll:true });
+  ((visibleControl(target)?target:null) || focusableElements(record.dialog)[0] || record.dialog)?.focus?.({ preventScroll:true });
 }
 
 export function getActiveModalCount() {
@@ -86,13 +86,17 @@ export function activateModalFocus({ overlay, dialog, initialFocus = null, retur
 
   const onKeydown = event => {
     if (modalStack[modalStack.length - 1] !== record) return;
+    const native=topNativeDialog();if(native&&native!==dialog)return;
+    if(event.defaultPrevented||event.isComposing||event.keyCode===229)return;
     if (event.key === 'Escape') {
-      event.preventDefault();
+      event.preventDefault();event.stopPropagation();
       onRequestClose?.();
       return;
     }
     if (event.key !== 'Tab') return;
-    const focusables = focusableElements(dialog);
+    const toastRoot=document.getElementById?.('toast-wrap');
+    const focusables = [...focusableElements(dialog),...focusableElements(toastRoot)];
+    const containsActive=dialog.contains(document.activeElement)||toastRoot?.contains(document.activeElement);
     if (!focusables.length) {
       event.preventDefault();
       dialog.focus({ preventScroll:true });
@@ -100,10 +104,10 @@ export function activateModalFocus({ overlay, dialog, initialFocus = null, retur
     }
     const first = focusables[0];
     const last = focusables[focusables.length - 1];
-    if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+    if (event.shiftKey && (document.activeElement === first || !containsActive)) {
       event.preventDefault();
       last.focus({ preventScroll:true });
-    } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+    } else if (!event.shiftKey && (document.activeElement === last || !containsActive)) {
       event.preventDefault();
       first.focus({ preventScroll:true });
     }
@@ -123,12 +127,20 @@ export function activateModalFocus({ overlay, dialog, initialFocus = null, retur
     requestAnimationFrame(() => {
       const top = modalStack[modalStack.length - 1] || null;
       if (top) {
-        if (wasTop || !top.dialog.contains(document.activeElement)) focusRecord(top);
+        if(top.dialog.contains(document.activeElement))return;
+        if(wasTop && record.previousFocus?.isConnected && top.dialog.contains(record.previousFocus))record.previousFocus.focus?.({preventScroll:true});
+        else focusRecord(top);
         return;
       }
-      const target = baseReturnFocus?.isConnected ? baseReturnFocus : record.previousFocus;
+      if(topNativeDialog())return;
+      const target = baseReturnFocus?.isConnected && visibleControl(baseReturnFocus) ? baseReturnFocus : record.previousFocus;
       baseReturnFocus = null;
-      target?.focus?.({ preventScroll:true });
+      const active=document.activeElement;
+      // A user can choose the reader or a library item before this frame runs.
+      // Keep that valid focus instead of taking it back to the old opener.
+      if(active && active!==document.body && active!==document.documentElement && active.isConnected
+        && !dialog.contains(active) && !overlay.contains(active) && !active.closest?.('[inert]') && active.getClientRects?.().length!==0)return;
+      if(visibleControl(target))target.focus?.({ preventScroll:true });
     });
   };
 }

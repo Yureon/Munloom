@@ -189,6 +189,7 @@ function selectorChainMatches(node, chain, boundary) {
 }
 
 function queryAll(root, selector, options = {}) {
+  if (String(selector || '').trim() === ':scope') return root?.type === 'element' ? [root] : [];
   const chain = splitSelector(selector);
   if (!chain.length) return [];
   const maxMs = Math.max(10, Math.min(2000, Number(options.maxMs) || MAX_CONFIGURABLE_QUERY_MS));
@@ -244,17 +245,21 @@ function allValues(root, selector, attribute = '') {
 function safeHttpsTemplate(value, field, requiredToken = '') {
   const template = clean(value, 2400);
   if (!template) return '';
+  if (template === '{url}' && !requiredToken) return template;
+  if (/[{}]/u.test(template.replace(/\{(?:query|limit|id|url)\}/g,''))) throw Object.assign(new Error(`${field}에는 {query}, {limit}, {id}, {url} 토큰만 사용할 수 있습니다.`), { code:'METADATA_PROVIDER_DEFINITION_INVALID',field });
   const probe = template.replace(/\{(?:query|limit|id|url)\}/g, 'placeholder');
   let parsed;
   try { parsed = new URL(probe); } catch { throw Object.assign(new Error(`${field} URL 템플릿이 올바르지 않습니다.`), { code:'METADATA_PROVIDER_DEFINITION_INVALID', field }); }
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hash || (parsed.port && parsed.port !== '443')) {
     throw Object.assign(new Error(`${field}는 자격 증명과 fragment가 없는 HTTPS 443 URL이어야 합니다.`), { code:'METADATA_PROVIDER_DEFINITION_INVALID', field });
   }
+  if (String(template).split('/')[2]?.includes('{')) throw Object.assign(new Error(`${field}의 사이트 주소에는 토큰을 사용할 수 없습니다. 경로나 검색 조건에 넣으세요.`), {code:'METADATA_PROVIDER_DEFINITION_INVALID',field});
   if (requiredToken && !template.includes(requiredToken)) throw Object.assign(new Error(`${field}에 ${requiredToken} 토큰이 필요합니다.`), { code:'METADATA_PROVIDER_DEFINITION_INVALID', field });
   return template;
 }
 
 function templateUrl(template, values) {
+  if (String(template || '').trim() === '{url}') return String(values.url || '');
   return String(template || '').replace(/\{(query|limit|id|url)\}/g, (_match, key) => encodeURIComponent(String(values[key] == null ? '' : values[key])));
 }
 
@@ -273,7 +278,9 @@ function templateDescriptor(template) {
 function validateSelector(selector, field, required = false) {
   const value = clean(selector, MAX_SELECTOR_LENGTH);
   if (!value && required) throw Object.assign(new Error(`${field} selector가 필요합니다.`), { code:'METADATA_PROVIDER_DEFINITION_INVALID', field });
-  if (value) splitSelector(value);
+  if (value && value !== ':scope') {
+    try { splitSelector(value); } catch (error) { error.field=field; throw error; }
+  }
   return value;
 }
 
@@ -286,6 +293,7 @@ function normalizeDefinition(input = {}, options = {}) {
   const name = clean(source.name || options.name, 100);
   if (!name) throw Object.assign(new Error('공급자 이름이 필요합니다.'), { code:'METADATA_PROVIDER_DEFINITION_INVALID', field:'name' });
   const mode = kind === 'custom' ? 'selector' : (source.mode === 'selector' ? 'selector' : 'request');
+  if (mode === 'selector' && !clean(source.searchUrlTemplate,2400)) throw Object.assign(new Error('검색 URL에 검색어 자리인 {query}를 넣어 입력하세요.'), {code:'METADATA_PROVIDER_DEFINITION_INVALID',field:'searchUrlTemplate'});
   const searchUrlTemplate = safeHttpsTemplate(source.searchUrlTemplate, '검색 URL', '{query}');
   const detailUrlTemplate = safeHttpsTemplate(source.detailUrlTemplate, '상세정보 URL');
   const selectors = {};
@@ -300,7 +308,25 @@ function normalizeDefinition(input = {}, options = {}) {
   };
   for (const [field, value] of Object.entries(attributes)) if (value && !/^[a-z_:][a-z0-9_.:-]*$/u.test(value)) throw Object.assign(new Error(`${field} attribute가 올바르지 않습니다.`), { code:'METADATA_PROVIDER_DEFINITION_INVALID', field });
   const search = templateDescriptor(searchUrlTemplate);
-  const detail = templateDescriptor(detailUrlTemplate || searchUrlTemplate);
+  // An omitted detail template follows links found on the search host. Their
+  // paths need not share the search endpoint prefix.
+  const detail = !detailUrlTemplate || detailUrlTemplate === '{url}'
+    ? (search ? {host:search.host,pathPrefix:'/'} : null)
+    : templateDescriptor(detailUrlTemplate);
+  const coverHosts=Array.from(new Set([...(Array.isArray(source.coverHosts)?source.coverHosts:String(source.coverHosts||'').split(/[\s,]+/u)),search?.host,detail?.host].map(value=>clean(value,255).toLowerCase()).filter(Boolean))).slice(0,20);
+  const browserLoginUrl = safeHttpsTemplate(source.browserLoginUrl, '로그인 URL');
+  if (/[{}]/u.test(browserLoginUrl)) throw Object.assign(new Error('브라우저 이동 URL이 올바르지 않습니다.'), {code:'METADATA_PROVIDER_DEFINITION_INVALID',field:'browserLoginUrl'});
+  const login = browserLoginUrl ? new URL(browserLoginUrl) : null;
+  const browserAuthHosts = [...new Set([...(Array.isArray(source.browserAuthHosts) ? source.browserAuthHosts : String(source.browserAuthHosts || '').split(/[\s,]+/u)), login?.hostname].map(value=>clean(value,255).toLowerCase()).filter(Boolean))].slice(0,12).filter(host=>![search?.host,detail?.host].includes(host));
+  for (const host of browserAuthHosts) {
+    let parsed;try { parsed=new URL(`https://${host}`); } catch {}
+    if (!parsed || parsed.hostname!==host || parsed.pathname!=='/' || parsed.port || parsed.username || parsed.password || parsed.search || parsed.hash || host.startsWith('.')) throw Object.assign(new Error('공급자 또는 공식 인증 호스트 밖으로 이동할 수 없습니다.'), {code:'METADATA_PROVIDER_DEFINITION_INVALID',field:'browserAuthHosts'});
+  }
+  for(const host of coverHosts){
+    const value=host.startsWith('.')?host.slice(1):host;
+    let parsed;try{parsed=new URL(`https://${value}`);}catch{}
+    if(!parsed||parsed.hostname!==value||parsed.pathname!=='/'||parsed.port||parsed.username||parsed.password||parsed.search||parsed.hash)throw Object.assign(new Error('표지 CDN에는 https://나 경로 없이 도메인만 입력하세요.'),{code:'METADATA_PROVIDER_DEFINITION_INVALID',field:'coverHosts'});
+  }
   return {
     schemaVersion:1,
     kind,
@@ -315,7 +341,9 @@ function normalizeDefinition(input = {}, options = {}) {
     revision:Math.max(1, Math.min(9999, Number(source.revision) || 1)),
     searchHosts:Array.from(new Set([search?.host].filter(Boolean))),
     detailHosts:Array.from(new Set([detail?.host, search?.host].filter(Boolean))),
-    coverHosts:Array.from(new Set([...(Array.isArray(source.coverHosts) ? source.coverHosts : String(source.coverHosts || '').split(/[\s,]+/u)), search?.host, detail?.host].map(value => clean(value, 255).toLowerCase()).filter(Boolean))).slice(0, 20),
+    coverHosts,
+    browserLoginUrl,
+    browserAuthHosts,
     allowedPathPrefixes:Array.from(new Set([search?.pathPrefix, detail?.pathPrefix].filter(Boolean))),
     updatedAt:clean(source.updatedAt, 40) || new Date().toISOString(),
     pass:CONFIGURABLE_PROVIDER_PASS
@@ -357,7 +385,7 @@ function createConfigurableProvider(definitionInput, baseProvider = null) {
     description:definition.description || '관리자 정의 URL과 제한 selector를 사용하는 공급자입니다.',
     requestProfile:'default',
     buildSearchRequest(terms, limit) {
-      return { url:templateUrl(definition.searchUrlTemplate, { query:terms?.title || terms || '', limit:Math.max(1, Math.min(10, Number(limit) || 5)) }), method:'GET', responseType:'html', requestProfile:'default', variant:'configurable-selector' };
+      return { url:templateUrl(definition.searchUrlTemplate, { query:terms?.title || terms || '', limit:Math.max(1, Math.min(10, Number(limit) || 5)) }), method:'GET', responseType:'html', requestProfile:'default', variant:'configurable-selector', preferBrowserProfile:!baseProvider, renderRequired:!baseProvider };
     },
     parseSearchResults(html, finalUrl, expected, limit) {
       const document = parseHtml(html);
@@ -390,7 +418,7 @@ function createConfigurableProvider(definitionInput, baseProvider = null) {
       const url = definition.detailUrlTemplate
         ? templateUrl(definition.detailUrlTemplate, { id:remoteId, url:sourceUrl })
         : sourceUrl;
-      return [{ url, method:'GET', responseType:'html', requestProfile:'default', variant:'configurable-selector-detail' }];
+      return [{ url, method:'GET', responseType:'html', requestProfile:'default', variant:'configurable-selector-detail', preferBrowserProfile:!baseProvider, renderRequired:!baseProvider }];
     },
     isDetailUrl(value) {
       try {
@@ -402,6 +430,7 @@ function createConfigurableProvider(definitionInput, baseProvider = null) {
       const document = parseHtml(html);
       const title = firstValue(document, definition.selectors.detailTitle);
       if (!title) throw Object.assign(new Error('상세 페이지 title selector에서 값을 찾지 못했습니다.'), { code:'METADATA_DETAIL_EMPTY' });
+      if(baseProvider?.adapter?.isNonWorkMetadataText?.(title))throw Object.assign(new Error(`${baseProvider.name} 홈페이지 공통 제목은 작품 후보로 저장하지 않습니다.`),{code:'METADATA_DETAIL_EMPTY'});
       const author = firstValue(document, definition.selectors.detailAuthor, '', 300);
       const synopsis = firstValue(document, definition.selectors.detailSynopsis).slice(0, descriptionMax);
       const coverRemoteUrl = absoluteHttpsUrl(firstValue(document, definition.selectors.detailCover, definition.attributes.detailCover || 'src'), finalUrl);
@@ -428,7 +457,16 @@ function createConfigurableProvider(definitionInput, baseProvider = null) {
     detailHosts:definition.detailHosts,
     allowedPathPrefixes:definition.allowedPathPrefixes,
     coverHosts:definition.coverHosts,
-    browserProfileSupported:false,
+    browserProfileSupported:baseProvider ? !!baseProvider.browserProfileSupported : true,
+    ...(!baseProvider ? {
+      browserHomeUrl:`https://${definition.searchHosts[0]}/`,
+      browserLoginUrl:definition.browserLoginUrl || `https://${definition.searchHosts[0]}/`,
+      loginUrl:definition.browserLoginUrl || `https://${definition.searchHosts[0]}/`,
+      browserAuthHosts:definition.browserAuthHosts,
+      browserLoginPathPrefixes:definition.browserLoginUrl && new URL(definition.browserLoginUrl).pathname !== '/' ? [new URL(definition.browserLoginUrl).pathname] : [],
+      browserResourceHostSuffixes:[],
+      browserReadySelector:[definition.selectors.searchResult,definition.selectors.detailTitle].filter(Boolean).join(', ')
+    } : {}),
     supportsSearch:true,
     supportsDirect:true,
     revision:definition.revision,
@@ -455,10 +493,18 @@ function createBuiltinRequestOverrideProvider(definitionInput, baseProvider) {
   const baseAdapter = baseProvider.adapter;
   const adapter = { ...baseAdapter, key:`${baseAdapter.key || baseProvider.adapterKey}:request-override-r${definition.revision}`, revision:definition.revision, displayName:definition.name, description:definition.description || baseAdapter.description || '' };
   if (typeof baseAdapter.buildSearchRequests === 'function') {
-    adapter.buildSearchRequests = (terms, limit) => replacePrimaryRequestUrl(
-      baseAdapter.buildSearchRequests(terms, limit),
-      templateUrl(definition.searchUrlTemplate, { query:terms?.title || terms || '', limit:Math.max(1, Math.min(10, Number(limit) || 5)) })
-    );
+    adapter.buildSearchRequests = (terms, limit) => {
+      const baseRequests = baseAdapter.buildSearchRequests(terms, limit);
+      const requests = replacePrimaryRequestUrl(baseRequests,
+        templateUrl(definition.searchUrlTemplate, { query:terms?.title || terms || '', limit:Math.max(1, Math.min(10, Number(limit) || 5)) }));
+      // Keep the current Munpia preset reachable after an older/custom URL override.
+      // Preserve the owner's primary request and bound the entire plan to four variants.
+      if (baseProvider.id === 'builtin-munpia' && baseRequests[0]?.url && requests[0]?.url !== baseRequests[0].url) {
+        requests.splice(1, 0, { ...baseRequests[0], variant:'mobile-detail-search-v2-fallback', fallbackOnly:true });
+        return requests.slice(0, 4);
+      }
+      return requests;
+    };
   } else {
     adapter.buildSearchRequest = (terms, limit) => {
       const request = typeof baseAdapter.buildSearchRequest === 'function' ? baseAdapter.buildSearchRequest(terms, limit) : {};
@@ -466,10 +512,16 @@ function createBuiltinRequestOverrideProvider(definitionInput, baseProvider) {
     };
   }
   if (definition.detailUrlTemplate) {
-    adapter.buildDetailRequests = (sourceUrl, remoteId) => replacePrimaryRequestUrl(
-      typeof baseAdapter.buildDetailRequests === 'function' ? baseAdapter.buildDetailRequests(sourceUrl, remoteId) : [],
-      templateUrl(definition.detailUrlTemplate, { id:remoteId, url:sourceUrl })
-    );
+    adapter.buildDetailRequests = (sourceUrl, remoteId) => {
+      const baseRequests=typeof baseAdapter.buildDetailRequests === 'function' ? baseAdapter.buildDetailRequests(sourceUrl, remoteId) : [];
+      const url=templateUrl(definition.detailUrlTemplate, { id:remoteId, url:sourceUrl });
+      if(['builtin-munpia','builtin-joara'].includes(baseProvider.id) && baseRequests[0]?.url && url!==baseRequests[0].url){
+        // Owner HTML overrides must not inherit or remove the public JSON API contract.
+        return [{url,method:'GET',responseType:'html',requestProfile:'browser-html',variant:'owner-detail-override',optional:true},
+          ...baseRequests.filter(request=>request.deviceProfile!=='mobile').map(request=>({...request,fallbackOnly:true}))].slice(0,4);
+      }
+      return replacePrimaryRequestUrl(baseRequests,url);
+    };
   }
   return {
     ...baseProvider,

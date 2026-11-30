@@ -1,3 +1,6 @@
+import {getLibraryFilteredFolderIndex} from './library-current-selection.mjs';
+import {decorateLocalFolder} from './library-local-folder.mjs';
+
 export const LIBRARY_RENDER_ORCHESTRATOR_PASS = 'v298-library-render-orchestrator-pass';
 
 
@@ -43,12 +46,10 @@ export function renderLibraryOrchestratorRuntime(app, options = {}, deps = {}) {
     box.classList.remove('library-shelf-active');
     const novels = deps.getLibraryFilteredNovels?.(app, { allowCache:false }) || [];
     const hasFolderIndex = Array.isArray(app?.state?.libraryFolderIndexItems) && app.state.libraryFolderIndexItems.length > 0;
-    if (!novels.length && !hasFolderIndex) {
-      deps.renderLibraryEmptyState?.(app, box, opts);
-      appendTreePageControl(app, box);
-      return;
-    }
+    // The device-local root must remain discoverable even when the server
+    // has zero novels or is currently returning an empty folder index.
     deps.renderLibraryExplorer?.(app, box, novels, opts);
+    decorateLocalFolder(app,box);
     appendTreePageControl(app, box);
     scheduleAfterFrame(() => box.classList.remove('novel-list-rendering'));
     return;
@@ -57,7 +58,9 @@ export function renderLibraryOrchestratorRuntime(app, options = {}, deps = {}) {
 
   const novels = deps.getLibraryFilteredNovels?.(app, { allowCache: opts.source === 'virtual-scroll' }) || [];
   const hasFolderIndex = Array.isArray(app?.state?.libraryFolderIndexItems) && app.state.libraryFolderIndexItems.length > 0;
-  if (!novels.length && !hasFolderIndex) {
+  const searching=!!String(app.state.libraryFilter||'').trim();
+  const filteredFolders=searching?getLibraryFilteredFolderIndex(app,novels):null;
+  if (!novels.length && !(searching?filteredFolders?.length:hasFolderIndex)) {
     deps.renderLibraryEmptyState?.(app, box, opts);
     appendTreePageControl(app, box);
     return;
@@ -65,6 +68,7 @@ export function renderLibraryOrchestratorRuntime(app, options = {}, deps = {}) {
 
   const virtual = deps.renderLibraryVirtualIfEnabled?.(app, box, novels, opts) || { rendered:false, reason:'missing-virtual-renderer' };
   if (virtual.rendered) {
+    decorateLocalFolder(app,box);
     if (!virtualScrollOnly) appendTreePageControl(app, box);
     scheduleAfterFrame(() => box.classList.remove('novel-list-rendering'));
     return;
@@ -75,6 +79,7 @@ export function renderLibraryOrchestratorRuntime(app, options = {}, deps = {}) {
     blockingVirtualFallback:virtual.blocking === true,
     virtualFallbackRowCount:Number(virtual.rowCount) || novels.length
   });
+  decorateLocalFolder(app,box);
   appendTreePageControl(app, box);
   scheduleAfterFrame(() => box.classList.remove('novel-list-rendering'));
 }

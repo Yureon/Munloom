@@ -1,6 +1,8 @@
+import { getScopedStorageKey } from '../core/storage.mjs';
+import {captureSyncContext} from './sync/sync-context.mjs';
 import { persistBookData } from '../state/app-state.mjs';
 import { actionToast, showLoading, status, toast } from './ui.mjs';
-import { canUseLibraryAction } from './library-list-actions.mjs';
+import { canUseLibraryAction,hasLibraryManagementPermissionSnapshot } from './library-list-actions.mjs';
 import { chooseLibraryMoveTarget } from './library-move-picker.mjs';
 import { validateLibraryMoveTarget } from './library-drag-drop-contract.mjs';
 import { formatFolderPath, getCurrentLibraryPath, normalizePromptCategory } from './library-paths.mjs';
@@ -82,15 +84,15 @@ function persistActiveBulkJob(app, job = null) {
   const id = String(job?.id || app?.state?.libraryBulkServerJobId || '');
   if (!id) return;
   const payload = { id, action:String(job?.action || app?.state?.libraryBulkServerJobAction || ''), savedAt:Date.now() };
-  try { sessionStorage.setItem(LIBRARY_BULK_ACTIVE_JOB_STORAGE_KEY, JSON.stringify(payload)); } catch {}
+  try { sessionStorage.setItem(getScopedStorageKey(LIBRARY_BULK_ACTIVE_JOB_STORAGE_KEY), JSON.stringify(payload)); } catch {}
 }
 
 function clearPersistedActiveBulkJob() {
-  try { sessionStorage.removeItem(LIBRARY_BULK_ACTIVE_JOB_STORAGE_KEY); } catch {}
+  try { sessionStorage.removeItem(getScopedStorageKey(LIBRARY_BULK_ACTIVE_JOB_STORAGE_KEY)); } catch {}
 }
 
 function readPersistedActiveBulkJob() {
-  try { const parsed=JSON.parse(sessionStorage.getItem(LIBRARY_BULK_ACTIVE_JOB_STORAGE_KEY) || 'null'); return parsed && parsed.id ? parsed : null; } catch { return null; }
+  try { const parsed=JSON.parse(sessionStorage.getItem(getScopedStorageKey(LIBRARY_BULK_ACTIVE_JOB_STORAGE_KEY)) || 'null'); return parsed && parsed.id ? parsed : null; } catch { return null; }
 }
 
 async function refreshVirtualSelectionToken(app, { silent = false } = {}) {
@@ -100,7 +102,7 @@ async function refreshVirtualSelectionToken(app, { silent = false } = {}) {
     const payload = await app.api.refreshNovelShelfSelectionToken(virtual.token);
     app.state.libraryBulkFilterSelectionExpiresAt = parseExpiry(payload?.expiresAt);
     syncLibraryBulkSelectionUi(app);
-    if (!silent) toast(app, 'success', '선택 범위 갱신', `서버 선택 범위 ${virtual.count.toLocaleString('ko-KR')}개의 유효시간을 갱신했습니다.`);
+    if (!silent) toast(app, 'success', '선택 범위 갱신', `${app.isLocalLibrary?'선택 범위':'서버 선택 범위'} ${virtual.count.toLocaleString('ko-KR')}개의 유효시간을 갱신했습니다.`);
     return virtualSelection(app);
   } catch (error) {
     if (!silent) toast(app, 'error', '선택 범위 갱신 실패', error?.message || String(error));
@@ -213,11 +215,21 @@ function visibleNovelIds(app) {
   return (Array.isArray(app?.state?.libraryShelfItems) ? app.state.libraryShelfItems : []).map(item => String(item?.id || '')).filter(Boolean);
 }
 
+function appBulkCardRole(card) {
+  const role = String(card?.getAttribute?.('role') || '');
+  return !role || role === 'option';
+}
+
 function updateCardSelectionState(card, selected) {
   if (!card) return;
   card.classList?.toggle?.('is-bulk-selected', !!selected);
-  card.setAttribute?.('aria-selected', selected ? 'true' : 'false');
-  if (card.dataset) card.dataset.bulkSelected = selected ? '1' : '0';
+  if (appBulkCardRole(card)) card.setAttribute?.('aria-selected', selected ? 'true' : 'false');
+  else card.removeAttribute?.('aria-selected');
+  if (card.dataset) {
+    card.dataset.bulkSelected = selected ? '1' : '0';
+    const title = String(card.dataset.bulkSelectionTitle || '').trim();
+    if (title && appBulkCardRole(card)) card.setAttribute?.('aria-label', `${title} · ${selected ? '선택됨' : '선택 안 됨'}`);
+  }
   const check = card.querySelector?.('.library-shelf-bulk-check');
   if (check) {
     check.textContent = selected ? '✓' : '';
@@ -265,6 +277,17 @@ function syncRenderedSelectionState(app) {
     updateCardSelectionState(card, selected);
     syncCardBulkActionAccessibility(card, bulkMode);
   }
+}
+
+function focusBulkSelectionCard(app, novelId, { fallbackToOpenButton = false } = {}) {
+  const id = String(novelId || '');
+  if (!id) return false;
+  const card = Array.from(app?.els?.novelList?.querySelectorAll?.('.library-shelf-card[data-novel-id]') || [])
+    .find(node => String(node?.dataset?.novelId || '') === id);
+  const target = fallbackToOpenButton ? (card?.querySelector?.('.library-shelf-open-btn') || card) : card;
+  if (!target?.focus) return false;
+  try { target.focus({ preventScroll:true }); } catch { try { target.focus(); } catch { return false; } }
+  return true;
 }
 
 function selectedNovels(app) {
@@ -366,16 +389,21 @@ export function syncLibraryBulkSelectionUi(app) {
     app.els.libraryBulkSelectionStatus.textContent = progress
       ? (detail || '완료될 때까지 선택 상태를 유지합니다.')
       : virtual
-        ? `필터 결과를 서버 선택 범위로 유지합니다.${virtual.expiresAt ? ` 선택 범위 ${formatRemainingMs(virtual.expiresAt - Date.now())} 남음.` : ''} 현재 화면에서 항목을 눌러 개별 제외/복원할 수 있습니다.${virtual.excluded.size ? ` 제외 ${virtual.excluded.size.toLocaleString('ko-KR')}개` : ''}`
-        : '카드를 눌러 선택을 추가하거나 해제하세요. Shift+클릭으로 범위를 선택할 수 있습니다.';
+        ? `${app.isLocalLibrary?'필터 결과를 이 기기의 선택 범위로 유지합니다.':'필터 결과를 서버 선택 범위로 유지합니다.'}${virtual.expiresAt ? ` 선택 범위 ${formatRemainingMs(virtual.expiresAt - Date.now())} 남음.` : ''} 현재 화면에서 항목을 눌러 개별 제외/복원할 수 있습니다.${virtual.excluded.size ? ` 제외 ${virtual.excluded.size.toLocaleString('ko-KR')}개` : ''}`
+        : '카드를 눌러 선택을 추가하거나 해제하세요. Shift+클릭 또는 Shift+Enter/Space로 범위를 선택할 수 있습니다.';
   }
+  if(app.els?.libraryBulkDownload)app.els.libraryBulkDownload.disabled=!count||app.state.libraryBulkSelectionBusy||count>100;
   const rendered = visibleNovelIds(app);
   const renderedAllSelected = !!rendered.length && rendered.every(id => virtual ? !virtual.excluded.has(id) : ids.has(id));
-  if (app?.els?.libraryBulkSelectAll) app.els.libraryBulkSelectAll.textContent = renderedAllSelected ? `화면 ${rendered.length.toLocaleString('ko-KR')}개 선택 해제` : `화면 ${rendered.length.toLocaleString('ko-KR')}개 선택`;
+  if (app?.els?.libraryBulkSelectAll) {
+    app.els.libraryBulkSelectAll.textContent = renderedAllSelected ? `화면 ${rendered.length.toLocaleString('ko-KR')}개 선택 해제` : `화면 ${rendered.length.toLocaleString('ko-KR')}개 선택`;
+    app.els.libraryBulkSelectAll.setAttribute?.('aria-pressed', renderedAllSelected ? 'true' : 'false');
+  }
   if (app?.els?.libraryBulkSelectFiltered) {
     const total = Math.max(0, Number(app.state.libraryShelfTotal) || 0);
     const scopeSelected = !!virtual && virtual.key === currentBulkFilterKey(app);
     app.els.libraryBulkSelectFiltered.textContent = scopeSelected ? `필터 결과 ${virtual.count.toLocaleString('ko-KR')}개 선택 해제` : `필터 결과 ${total.toLocaleString('ko-KR')}개 전체 선택`;
+    app.els.libraryBulkSelectFiltered.setAttribute?.('aria-pressed', scopeSelected ? 'true' : 'false');
     app.els.libraryBulkSelectFiltered.dataset.bulkFilterScopePass = LIBRARY_BULK_FILTER_SCOPE_PASS;
   }
 
@@ -405,9 +433,13 @@ export function syncLibraryBulkSelectionUi(app) {
     if (!capacityReason && tagBlocked) capacityReason = app.els.libraryBulkTags.title;
   }
 
+  if(app?.els?.libraryBulkHide){
+    app.els.libraryBulkHide.hidden=app.isLocalLibrary===true;
+    app.els.libraryBulkHide.disabled=!count||app.state.libraryBulkSelectionBusy||app.isLocalLibrary===true;
+  }
   const targets = selectedTargets(app);
-  const canMoveAll = virtual ? count > 0 : !!count && targets.every(target => canUseLibraryAction(app, target, 'move'));
-  const canDeleteAll = virtual ? count > 0 : !!count && targets.every(target => canUseLibraryAction(app, target, 'delete'));
+  const canMoveAll = virtual ? count > 0 && app.state.userAccessSnapshot?.featurePermissions?.fileMove!==false && hasLibraryManagementPermissionSnapshot(app.state.userAccessSnapshot) : !!count && targets.every(target => canUseLibraryAction(app, target, 'move'));
+  const canDeleteAll = virtual ? count > 0 && app.state.userAccessSnapshot?.featurePermissions?.fileDelete!==false && hasLibraryManagementPermissionSnapshot(app.state.userAccessSnapshot) : !!count && targets.every(target => canUseLibraryAction(app, target, 'delete'));
   const moveDeniedCount = virtual ? 0 : count ? targets.filter(target => !canUseLibraryAction(app, target, 'move')).length : 0;
   const deleteDeniedCount = virtual ? 0 : count ? targets.filter(target => !canUseLibraryAction(app, target, 'delete')).length : 0;
   if (!progress && app?.els?.libraryBulkSelectionStatus && (moveDeniedCount || deleteDeniedCount)) {
@@ -464,15 +496,18 @@ export function enterLibraryBulkSelection(app, initialNovelId = '', deps = {}) {
   app.state.libraryBulkOperationProgress = null;
   deps.renderLibrary?.(app, { source:'bulk-selection-enter', followActive:false, scrollAnchor:deps.getLibraryScrollAnchor?.(app) || null });
   syncLibraryBulkSelectionUi(app);
+  if (id) focusBulkSelectionCard(app,id);
   return { opened:true, selected:ids.size, pass:LIBRARY_BULK_SELECTION_PASS };
 }
 
 export function exitLibraryBulkSelection(app, deps = {}) {
   if (!app?.state) return;
+  const returnNovelId = String(app.state.libraryBulkSelectionAnchorNovelId || [...selectedSet(app)][0] || '');
   const cleared = clearLibraryBulkSelectionState(app, { reason:'explicit-exit', syncCards:false });
   if (cleared?.blocked) return cleared;
   deps.renderLibrary?.(app, { source:'bulk-selection-exit', followActive:false, scrollAnchor:deps.getLibraryScrollAnchor?.(app) || null });
   syncLibraryBulkSelectionUi(app);
+  if (returnNovelId) focusBulkSelectionCard(app,returnNovelId,{ fallbackToOpenButton:true });
 }
 
 export function toggleLibraryBulkSelection(app, novelId, deps = {}, options = {}) {
@@ -543,9 +578,10 @@ function setBusy(app, busy) {
   syncLibraryBulkSelectionUi(app);
 }
 
-async function syncSharedBookData(app) {
+async function syncSharedBookData(app,favoriteDelta=null) {
+  if(app.isLocalLibrary&&app.localBookEdit)return app.localBookEdit(app,['favorites'],null,null,favoriteDelta);
   const { persistAndSync } = await import('./bookmarks/model.mjs');
-  return persistAndSync(app);
+  return persistAndSync(app, { fields:['favorites'],favoriteDelta });
 }
 
 async function materializeVirtualSelection(app, { max = 5000 } = {}) {
@@ -595,9 +631,14 @@ async function runBulkFavorite(app, deps = {}) {
     if (remove) aliases.forEach(id => app.state.favorites.delete(id));
     else if (!aliases.some(id => app.state.favorites.has(id))) app.state.favorites.add(String(novel.id || ''));
   }
-  persistBookData(app.state);
+  const delta={before:[...before].filter(id=>!app.state.favorites.has(id)),after:[...app.state.favorites].filter(id=>!before.has(id))};
+  if(!app.isLocalLibrary)persistBookData(app.state);
   try {
-    const result = await syncSharedBookData(app);
+    const result = await syncSharedBookData(app,delta);
+    if(app.isLocalLibrary&&result?.reason==='local-write-pending'){
+      deps.renderLibrary?.(app,{source:'bulk-favorite',followActive:false,scrollAnchor:deps.getLibraryScrollAnchor?.(app)||null});
+      syncLibraryBulkSelectionUi(app);return;
+    }
     if (result?.synced === false) throw new Error('서버 동기화에 실패했습니다.');
   } catch (error) {
     app.state.favorites = before;
@@ -610,9 +651,12 @@ async function runBulkFavorite(app, deps = {}) {
     label:'실행 취소',
     timeout:7000,
     onAction:async () => {
-      app.state.favorites = new Set(before);
-      persistBookData(app.state);
-      const result = await syncSharedBookData(app);
+      if(app.isLocalLibrary){
+        for(const id of delta.after)app.state.favorites.delete(id);
+        for(const id of delta.before)app.state.favorites.add(id);
+      }else{app.state.favorites = new Set(before);persistBookData(app.state);}
+      const result = await syncSharedBookData(app,{before:delta.after,after:delta.before});
+      if(app.isLocalLibrary&&result?.reason==='local-write-pending'){deps.renderLibrary?.(app,{source:'bulk-favorite-undo',followActive:false,scrollAnchor:deps.getLibraryScrollAnchor?.(app)||null});syncLibraryBulkSelectionUi(app);return false;}
       if (result?.synced === false) throw new Error('서버 동기화에 실패했습니다.');
       deps.renderLibrary?.(app, { source:'bulk-favorite-undo', followActive:false, scrollAnchor:deps.getLibraryScrollAnchor?.(app) || null });
       syncLibraryBulkSelectionUi(app);
@@ -751,9 +795,31 @@ function virtualRepresentativeTarget(app) {
 
 function sleepBulkPoll(ms = 750) { return new Promise(resolve => window.setTimeout(resolve, ms)); }
 
+function waitForBulkMonitorForeground() {
+  if (!document.hidden && navigator.onLine !== false) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const finish = value => {
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('online', resume);
+      window.removeEventListener('pagehide', leave);
+      resolve(value);
+    };
+    const resume = () => { if (!document.hidden && navigator.onLine !== false) finish(true); };
+    const leave = () => finish(false);
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('online', resume);
+    window.addEventListener('pagehide', leave, { once:true });
+    resume();
+  });
+}
+
 async function pollBulkServerJob(app, jobId, label) {
   let consecutiveErrors = 0;
   while (true) {
+    if (!await waitForBulkMonitorForeground()) {
+      const error = new Error(`서버 작업 상태 연결이 끊겼습니다. 작업 ID ${jobId}는 유지됩니다.`);
+      error.monitoringOnly = true; error.jobId = jobId; throw error;
+    }
     try {
       const payload = await app.api.bulkNovelJob(jobId);
       const job = payload?.job || null;
@@ -780,19 +846,20 @@ async function pollBulkServerJob(app, jobId, label) {
   }
 }
 
-async function fetchAllBulkJobFailures(app, jobId) {
-  const out=[]; let offset=0; let total=0;
-  do {
-    const page=await app.api.bulkNovelJobFailures(jobId,{offset,limit:2000});
-    const items=Array.isArray(page?.items)?page.items:[]; out.push(...items); total=Math.max(0,Number(page?.total)||out.length);
-    offset=page?.nextOffset == null ? -1 : Math.max(0,Number(page.nextOffset)||0);
-  } while(offset>=0 && out.length<total);
-  return out;
+async function fetchBulkJobFailurePreview(app, jobId, limit = 80) {
+  const page=await app.api.bulkNovelJobFailures(jobId,{offset:0,limit:Math.max(1,Math.min(200,Number(limit)||80))});
+  return {
+    items:Array.isArray(page?.items)?page.items:[],
+    total:Math.max(0,Number(page?.total)||0)
+  };
 }
 
-function downloadBulkFailureReport(job, failures) {
-  const blob=new Blob([JSON.stringify({jobId:job?.id,action:job?.action,total:job?.total,failed:job?.failed,generatedAt:new Date().toISOString(),failures},null,2)],{type:'application/json'});
-  const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=`txt-reader-bulk-failures-${job?.id || 'job'}.json`; a.click(); window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+function downloadBulkFailureReport(app, job) {
+  const a=document.createElement('a');
+  a.href=app.api.bulkNovelJobFailureReportUrl(job?.id || '');
+  a.download=`txt-reader-bulk-failures-${job?.id || 'job'}.json`;
+  a.rel='noopener';
+  a.click();
 }
 
 async function retryBulkJobFailures(app, job) {
@@ -813,7 +880,7 @@ function showServerJobFailures(app, job, label) {
   app.els.libraryBulkSelectionBar.querySelector?.('[data-bulk-server-failures]')?.remove();
   const button=document.createElement('button'); button.type='button'; button.dataset.bulkServerFailures='true'; button.textContent=`실패 ${failureTotal.toLocaleString('ko-KR')}건 리포트`;
   button.addEventListener('click', async()=>{
-    try { const failures=await fetchAllBulkJobFailures(app,job.id); const preview=failures.slice(0,80); const more=failures.length>preview.length?`\n\n외 ${failures.length-preview.length}건은 JSON 리포트에 포함됩니다.`:''; const accepted=await showConfirmDialog({title:`일괄 ${label} 실패 상세`,message:preview.map(item=>`${item.novelId||'작품'} — ${item.message||item.reason||item.error||'처리 실패'}`).join('\n\n')+more,confirmLabel:'JSON 다운로드',cancelLabel:'닫기',returnFocus:button}); if(accepted)downloadBulkFailureReport(job,failures); }
+    try { const report=await fetchBulkJobFailurePreview(app,job.id,80); const preview=report.items; const more=report.total>preview.length?`\n\n외 ${(report.total-preview.length).toLocaleString('ko-KR')}건은 스트리밍 JSON 리포트에 포함됩니다.`:''; const accepted=await showConfirmDialog({title:`일괄 ${label} 실패 상세`,message:preview.map(item=>`${item.novelId||'작품'} — ${item.message||item.reason||item.error||'처리 실패'}`).join('\n\n')+more,confirmLabel:'JSON 다운로드',cancelLabel:'닫기',returnFocus:button}); if(accepted)downloadBulkFailureReport(app,job); }
     catch(error){toast(app,'error','실패 리포트 조회 실패',error?.message||String(error));}
   });
   app.els.libraryBulkSelectionBar.append(button);
@@ -823,6 +890,7 @@ function showServerJobFailures(app, job, label) {
 }
 
 async function finishBulkServerJob(app, job, deps = {}) {
+  await app.api.acknowledgeBulkJob?.(job);
   const label=job?.action==='delete'?'삭제':'이동';
   if (job?.durability?.degraded) toast(app,'warn','복구 저널 저장 상태 저하','작업 결과는 반영되었지만 마지막 복구 저널 저장에 실패했습니다. 서버 저장소 상태를 확인하십시오.');
   app.state.libraryBulkMonitoringDisconnected=false;
@@ -845,6 +913,7 @@ async function monitorStartedBulkJob(app, job, deps={}) {
 async function reconnectBulkServerJob(app, deps={}) {
   let id=String(app?.state?.libraryBulkServerJobId||'');
   if(!id){ const saved=readPersistedActiveBulkJob(); id=String(saved?.id||''); }
+  if(!id && app.api?.recoverPendingBulkJob){try{const recovered=await app.api.recoverPendingBulkJob();id=String(recovered?.job?.id||'');}catch(error){app.state.libraryBulkMonitoringDisconnected=true;app.state.libraryBulkSelectionMode=true;syncLibraryBulkSelectionUi(app);toast(app,'warn','결과 확인 필요',error.message||String(error));return null;}}
   if(!id && app?.api?.bulkNovelJobs){ try{const payload=await app.api.bulkNovelJobs({status:'active',limit:5}); id=String(payload?.jobs?.[0]?.id||'');}catch{} }
   if(!id) { app.state.libraryBulkMonitoringDisconnected=false; clearPersistedActiveBulkJob(); syncLibraryBulkSelectionUi(app); return null; }
   try { const payload=await app.api.bulkNovelJob(id); const job=payload?.job; if(!job)throw new Error('작업을 찾지 못했습니다.'); if(['completed','completed_with_errors','failed','cancelled'].includes(job.status))return finishBulkServerJob(app,job,deps); return monitorStartedBulkJob(app,job,deps); }
@@ -859,14 +928,14 @@ async function runVirtualBulkMove(app, deps = {}) {
   const destination=validation.targetPath??targetPath;
   if(!await showConfirmDialog({title:'필터 결과 일괄 이동',message:`서버 선택 범위 ${virtual.count.toLocaleString('ko-KR')}개 작품을 ${destination||'루트'}로 이동할까요?\n권한이 없거나 이미 해당 위치인 항목은 서버에서 개별 판정합니다.`,confirmLabel:'이동'}))return;
   try { const started=await app.api.startBulkMoveJob(virtual.token,destination||'',{excludeNovelIds:[...virtual.excluded],watchNovelId:String(app.state.current?.novel?.id||'')}); const job=started?.job; if(!job?.id)throw new Error('서버 일괄 이동 작업을 시작하지 못했습니다.'); await monitorStartedBulkJob(app,job,deps); }
-  catch(error){toast(app,'error','일괄 이동 실패',error?.message||String(error)); app.state.libraryBulkSelectionBusy=false; syncLibraryBulkSelectionUi(app);}
+  catch(error){if(error.monitoringOnly){app.state.libraryBulkMonitoringDisconnected=true;app.state.libraryBulkSelectionMode=true;}toast(app,'error',error.monitoringOnly?'결과 확인 필요':'일괄 이동 실패',error?.message||String(error)); app.state.libraryBulkSelectionBusy=false; syncLibraryBulkSelectionUi(app);}
 }
 
 async function runVirtualBulkDelete(app, deps = {}) {
   let virtual=await ensureVirtualSelectionFresh(app); if(!virtual?.count)return;
   if(!await showConfirmDialog({title:'필터 결과 일괄 삭제',message:`서버 선택 범위 ${virtual.count.toLocaleString('ko-KR')}개 작품을 휴지통으로 이동할까요?\n삭제 권한이 없는 항목은 서버에서 실패로 기록됩니다.`,confirmLabel:'휴지통으로 이동',danger:true}))return;
   try { const started=await app.api.startBulkDeleteJob(virtual.token,{excludeNovelIds:[...virtual.excluded],watchNovelId:String(app.state.current?.novel?.id||'')}); const job=started?.job; if(!job?.id)throw new Error('서버 일괄 삭제 작업을 시작하지 못했습니다.'); await monitorStartedBulkJob(app,job,deps); }
-  catch(error){toast(app,'error','일괄 삭제 실패',error?.message||String(error)); app.state.libraryBulkSelectionBusy=false; syncLibraryBulkSelectionUi(app);}
+  catch(error){if(error.monitoringOnly){app.state.libraryBulkMonitoringDisconnected=true;app.state.libraryBulkSelectionMode=true;}toast(app,'error',error.monitoringOnly?'결과 확인 필요':'일괄 삭제 실패',error?.message||String(error)); app.state.libraryBulkSelectionBusy=false; syncLibraryBulkSelectionUi(app);}
 }
 
 async function runBulkMove(app, deps = {}) {
@@ -1009,7 +1078,8 @@ function currentBulkFilterKey(app) {
     filters:{
       publicationStatuses:stable(filters.publicationStatuses), authors:stable(filters.authors), categories:stable(filters.categories),
       tags:stable(filters.tags), groupKinds:stable(filters.groupKinds), metadataStatuses:stable(filters.metadataStatuses),
-      metadataProviderIds:stable(filters.metadataProviderIds), folderPaths:stable(filters.folderPaths)
+      metadataProviderIds:stable(filters.metadataProviderIds), folderPaths:stable(filters.folderPaths),
+      excludedPublicationStatuses:stable(filters.excludedPublicationStatuses), excludedTags:stable(filters.excludedTags), excludedFolderPaths:stable(filters.excludedFolderPaths)
     }
   });
 }
@@ -1029,7 +1099,7 @@ async function selectFiltered(app) {
   if (totalHint > LIBRARY_BULK_FILTER_CONFIRM_THRESHOLD) {
     const accepted = await showConfirmDialog({
       title:'필터 결과 전체 선택',
-      message:`현재 필터 결과 ${totalHint.toLocaleString('ko-KR')}개를 서버 선택 범위로 저장합니다. 브라우저에 전체 항목을 적재하지 않으며 이동·삭제는 서버 작업으로 처리됩니다.`,
+      message:app.isLocalLibrary?`현재 필터 결과 ${totalHint.toLocaleString('ko-KR')}개를 선택합니다. 이동·삭제는 이 기기의 로컬 서재에 적용됩니다.`:`현재 필터 결과 ${totalHint.toLocaleString('ko-KR')}개를 서버 선택 범위로 저장합니다. 브라우저에 전체 항목을 적재하지 않으며 이동·삭제는 서버 작업으로 처리됩니다.`,
       confirmLabel:'전체 선택', cancelLabel:'취소'
     });
     if (!accepted) return;
@@ -1050,11 +1120,11 @@ async function selectFiltered(app) {
     app.state.libraryBulkFilterSelectionExpiresAt = parseExpiry(payload?.expiresAt);
     virtualSelectionExclusions(app).clear();
     for (const novel of Array.isArray(payload?.preview) ? payload.preview : []) cacheSelectedNovel(app, novel);
-    if (!app.state.libraryBulkFilterSelectionToken) throw new Error('서버 선택 토큰을 만들지 못했습니다.');
+    if (!app.state.libraryBulkFilterSelectionToken) throw new Error(app.isLocalLibrary?'선택 범위를 만들지 못했습니다.':'서버 선택 토큰을 만들지 못했습니다.');
     app.library?.render?.({ source:'bulk-select-filtered-token', followActive:false });
     syncRenderedSelectionState(app);
     syncLibraryBulkSelectionUi(app);
-    toast(app, 'success', '필터 결과 전체 선택', `${selectedCount(app).toLocaleString('ko-KR')}개를 서버 선택 범위로 유지합니다.`);
+    toast(app, 'success', '필터 결과 전체 선택', `${selectedCount(app).toLocaleString('ko-KR')}개를 ${app.isLocalLibrary?'이 기기의 선택 범위':'서버 선택 범위'}로 유지합니다.`);
   } catch (error) {
     clearVirtualSelection(app, { release:false });
     if (error?.name !== 'AbortError') toast(app, 'error', '필터 결과 선택 실패', error?.message || String(error));
@@ -1088,6 +1158,18 @@ function selectVisible(app) {
 }
 
 export function installLibraryBulkSelectionRuntime(app, on, deps = {}) {
+  const actions=app.els?.libraryBulkSelectionBar?.querySelector('.library-bulk-selection-actions');
+  if(actions&&!document.getElementById('library-bulk-download')){
+    const button=document.createElement('button');button.id='library-bulk-download';button.type='button';button.textContent='다운로드';actions.insertBefore(button,actions.lastElementChild);
+    app.els.libraryBulkDownload=button;
+    on(button,'click',async()=>{
+      if(app.state.libraryBulkSelectionBusy)return;
+      const context=captureSyncContext(app);setBusy(app,true);
+      try{const novels=await materializeVirtualSelection(app,{max:100});if(!context.isCurrent())return;
+        const {openTxtBatchDownload}=await import('./txt-batch-download.mjs');if(context.isCurrent())openTxtBatchDownload(app,novels.filter(n=>!n.isLocal).map(n=>({novelId:n.id})));
+      }catch(error){toast(app,'error','다운로드 준비 실패',error.message);}finally{setBusy(app,false);}
+    });
+  }
   syncLibraryBulkSelectionUi(app);
   on(app?.els?.novelList, 'click', event => {
     if (!app?.state?.libraryBulkSelectionMode || app.state.libraryViewMode !== 'shelf') return;
@@ -1097,6 +1179,16 @@ export function installLibraryBulkSelectionRuntime(app, on, deps = {}) {
     event.preventDefault();
     event.stopPropagation();
     event.stopImmediatePropagation?.();
+    toggleLibraryBulkSelection(app, card.dataset.novelId || '', deps, { range:event.shiftKey === true });
+  }, { capture:true });
+  on(app?.els?.novelList, 'keydown', event => {
+    if (!app?.state?.libraryBulkSelectionMode || app.state.libraryViewMode !== 'shelf') return;
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const target = event.target instanceof Element ? event.target : null;
+    const card = target?.closest?.('.library-shelf-card[data-novel-id]');
+    if (!card || target !== card || !app.els.novelList.contains(card)) return;
+    event.preventDefault();
+    event.stopPropagation();
     toggleLibraryBulkSelection(app, card.dataset.novelId || '', deps, { range:event.shiftKey === true });
   }, { capture:true });
   on(app?.els?.libraryBulkSelectAll, 'click', () => selectVisible(app));
@@ -1115,6 +1207,16 @@ export function installLibraryBulkSelectionRuntime(app, on, deps = {}) {
     catch (error) { toast(app, 'error', '일괄 태그 실패', error?.message || String(error)); }
     finally { setBusy(app, false); }
   });
+  on(app?.els?.libraryBulkHide,'click',async()=>{
+    if(app.isLocalLibrary||app.state.libraryBulkSelectionBusy)return;
+    const virtual=virtualSelection(app),ids=[...selectedSet(app)];
+    if(!virtual&&!ids.length)return;
+    setBusy(app,true);
+    try{const runtime=await import('./library-personal-trash.mjs');
+      const body=virtual?{selectionToken:virtual.token,excludeNovelIds:[...virtual.excluded]}:{novelIds:ids};
+      if(await runtime.hidePersonalWorks(app,body)){setBusy(app,false);exitLibraryBulkSelection(app,deps);}
+    }finally{setBusy(app,false);}
+  });
   on(app?.els?.libraryBulkMove, 'click', () => runBulkMove(app, deps));
   on(app?.els?.libraryBulkDelete, 'click', () => runBulkDelete(app, deps));
   on(app?.els?.libraryBulkClose, 'click', async () => {
@@ -1131,6 +1233,9 @@ export function installLibraryBulkSelectionRuntime(app, on, deps = {}) {
       event.preventDefault();
       exitLibraryBulkSelection(app, deps);
     }
+  });
+  on(app?.els?.novelList, 'library-shelf-rendered', () => {
+    if (app?.state?.libraryBulkSelectionMode && app.state.libraryViewMode === 'shelf') syncLibraryBulkSelectionUi(app);
   });
   on(document, 'txt-reader:user-access-updated', () => syncLibraryBulkSelectionUi(app));
   window.setTimeout(() => { void reconnectBulkServerJob(app, deps); }, 0);

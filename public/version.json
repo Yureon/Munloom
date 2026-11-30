@@ -1,7 +1,7 @@
 {
-  "appVersion": "7.69.0",
-  "releaseNumber": 769,
-  "buildId": "rebuild-v769",
-  "releaseLabel": "v769",
-  "pass": "v769-central-version-contract-pass"
+  "appVersion": "12.22.0",
+  "releaseNumber": 1222,
+  "buildId": "rebuild-v1222",
+  "releaseLabel": "v1222",
+  "pass": "v1222-central-version-contract-pass"
 }

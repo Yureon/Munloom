@@ -283,9 +283,20 @@ async function saveTags(app) {
     }
     app.state.userTags = definitions;
     app.state.novelUserTags = normalizeNovelUserTags(assignments, definitions);
-    persistBookData(app.state);
-    const { persistAndSync } = await import('./bookmarks/model.mjs');
-    const synced = await persistAndSync(app);
+    if(!app.isLocalLibrary)persistBookData(app.state);
+    const fields=['userTags','novelUserTags'];
+    const synced = app.isLocalLibrary&&app.localBookEdit
+      ? await app.localBookEdit(app,fields)
+      : await (await import('./bookmarks/model.mjs')).persistAndSync(app,{fields});
+    if (synced?.reason==='local-write-pending'&&app.isLocalLibrary) {
+      // The durable journal owns this edit; rolling UI back would contradict
+      // a later successful retry. Its persistent notification handles retry.
+      syncCommitted=true;
+      draft.baselineSignature=draftSignature(draft);
+      closeDialog(app);
+      await refreshLibraryAfterTags(app);
+      return;
+    }
     if (synced?.synced === false) {
       app.state.userTags = previousDefinitions;
       app.state.novelUserTags = previousAssignments;
@@ -306,9 +317,10 @@ async function saveTags(app) {
         onAction:async () => {
           app.state.userTags = previousDefinitions;
           app.state.novelUserTags = previousAssignments;
-          persistBookData(app.state);
+          if(!app.isLocalLibrary)persistBookData(app.state);
           const { persistAndSync } = await import('./bookmarks/model.mjs');
-          const undoSynced = await persistAndSync(app);
+          const undoSynced = await persistAndSync(app, { fields:['userTags','novelUserTags'] });
+          if(undoSynced?.reason==='local-write-pending'&&app.isLocalLibrary){await refreshLibraryAfterTags(app);return false;}
           if (undoSynced?.synced === false) throw new Error('서버 동기화에 실패했습니다.');
           await refreshLibraryAfterTags(app);
           toast(app, 'success', '태그 실행 취소', `${draft.targets.length}개 작품의 이전 태그 상태를 복원했습니다.`);

@@ -1,197 +1,100 @@
-<div align="center">
-  <img src="public/icon/icon-192.png" width="104" height="104" alt="TXT Reader Multi icon">
+# TXT Reader Multi — v1222
 
-# TXT Reader Multi
+공개판은 사이트별 기본 provider 프리셋과 브라우저 확장 프로그램을 제공하지 않습니다. 사용자 정의 provider의 생성·검증·수집, 서버 브라우저 로그인 및 수동 편집은 유지합니다. 개인판과 별도 디렉터리에서 설치하세요.
 
-**대규모 TXT 웹소설 라이브러리를 위한 self-hosted Reader · Library · Metadata 관리 서버**
+[English](README.en.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [License](LICENSE.md)
 
-[![Version](https://img.shields.io/badge/version-v769-4c6fff?style=flat-square)](https://github.com/Yureon/Rebuild_txt_reader)
-[![License](https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square)](LICENSE)
-[![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-f97316?style=flat-square)](https://yureon.github.io/txt-reader-demo/)
+현재 배포 기준: `v1222` / `12.22.0` / `rebuild-v1222`.
 
-**[Live Demo](https://yureon.github.io/txt-reader-demo/) · [GitHub Repository](https://github.com/Yureon/Rebuild_txt_reader) · [Deployment Guide](docs/deployment-guide.md)**
+**개인·가정용 셀프호스팅 웹소설 서재 및 리더.** 서버의 소설 폴더를 웹 서재로 연결하고, PC·태블릿·스마트폰에서 이어 읽을 수 있습니다. 서버 서재와 브라우저 로컬 서재를 함께 제공합니다.
 
-</div>
-
----
-
-TXT Reader Multi는 많은 수의 TXT 파일을 웹에서 탐색하고 읽기 위한 개인용/self-hosted 프로젝트입니다. 카드형·트리형·Windows 탐색기형 서재, 모바일/PWA Reader, 사용자별 진행도·북마크·설정 동기화, Metadata 후보 수집·자동 적용·표지 합성, 사용자/권한 관리 기능을 제공합니다.
-
-현재 공개 기준은 **v769 / package 7.69.0 / build `rebuild-v769`**입니다.
-
-## Live Demo
-
-실제 운영 환경을 구성하기 전에 UI와 주요 사용 흐름을 확인할 수 있습니다.
-
-**https://yureon.github.io/txt-reader-demo/**
-
-데모는 실제 v769의 Library / Reader / Metadata UI 구조와 스타일을 기반으로 하며 샘플 데이터만 사용합니다. 실제 계정, 로컬/SMB TXT 파일, 외부 Metadata provider 로그인, 서버 API에는 접근하지 않습니다.
-
-<p align="center">
-  <a href="https://yureon.github.io/txt-reader-demo/">
-    <img src="docs/assets/screenshots/library-desktop.png" alt="TXT Reader Multi library" width="92%">
-  </a>
-</p>
+![Node.js 24](https://img.shields.io/badge/Node.js-24-339933?logo=nodedotjs&logoColor=white) ![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white) ![Rust WASM](https://img.shields.io/badge/Rust-WebAssembly-000000?logo=rust) ![PWA](https://img.shields.io/badge/Web-PWA-5A0FC8)
 
 ## 주요 기능
 
-- **대규모 서재** — 카드형, 폴더 트리형, Windows 탐색기형 보기
-- **최근/즐겨찾기** — 최근 읽은 작품과 즐겨찾기 빠른 접근
-- **검색·필터·정렬** — 대형 라이브러리를 고려한 요청 취소·캐시·pagination 구조
-- **TXT Reader** — 글자 크기, 행간, 테마, 밝기, 진행률, 북마크, 본문 검색
-- **다중 회차 작품** — 폴더 기반 작품/회차 탐색과 이전·다음 화 이동
-- **기기간 상태 동기화** — 사용자별 진행도와 Reader/공유 설정 저장
-- **PWA** — 모바일 설치, offline shell, 복원 흐름
-- **Metadata 관리** — 후보 수집, 일치율, 자동 적용, provider 우선순위, 표지/필드 합성
-- **기본 Metadata provider** — Naver Series, KakaoPage, NovelPia, Munpia, Joara
-- **Owner/Admin** — 사용자, 권한, 라이브러리 접근, 휴지통 및 운영 관리
-- **Docker 배포** — 외장 HDD/SMB/NAS 및 reverse proxy/Tunnel 환경 지원
+| 영역 | 기능 |
+| --- | --- |
+| 서재 | 카드·폴더 트리·탐색기 보기, 검색·필터, 즐겨찾기, 최근 읽기, 중복 판본 관리 |
+| 텍스트 리더 | TXT·EPUB, 단면·양면·스크롤 읽기, 목차·본문 검색·북마크, 글꼴·행간·자간 설정 |
+| 이미지 리더 | CBZ/이미지 ZIP, 페이지 방향 및 표시 조절, 밝기·대비·감마·반전·크롭 |
+| 일러스트본 | TXT+일러스트 ZIP, Owner 정의 프리셋, JSON 좌표·본문 마커, 서버·로컬 가져오기 |
+| 오프라인 | PWA, IndexedDB 기반 로컬 서재, 파일 가져오기·내보내기·백업, 독립적인 로컬 상단바 |
+| 계정 및 관리 | Owner·사용자·부관리자, 폴더별 접근 제어, 읽기 위치·설정 동기화, 메타데이터 수집·편집 |
+| 입력 | 터치·키보드·게임패드, 기기별 조작 설정 |
 
-<table>
-<tr>
-<td width="50%"><img src="docs/assets/screenshots/library-mobile-390.png" alt="Mobile Library"></td>
-<td width="50%"><img src="docs/assets/screenshots/reader-mobile-390.png" alt="Mobile Reader"></td>
-</tr>
-<tr>
-<td align="center"><b>Mobile Library</b></td>
-<td align="center"><b>Mobile Reader</b></td>
-</tr>
-</table>
+지원 범위와 제한은 [사용자 가이드](docs/USER-GUIDE.md)와 [설치 가이드](docs/INSTALL.md)를 참고하세요.
 
-<p align="center">
-  <img src="docs/assets/screenshots/metadata-desktop.png" alt="Metadata management" width="92%">
-</p>
+## 빠른 시작
 
-## 빠른 설치
-
-### 요구 사항
-
-- Docker / Docker Compose 권장
-- TXT 라이브러리를 읽을 수 있는 로컬 또는 네트워크 마운트 경로
-- Metadata Playwright 수집을 사용할 경우 컨테이너/호스트에서 Chromium 실행이 가능한 환경
-
-### 1. 저장소 복제
+GitHub Releases에 게시할 경우 또는 배포처에서 **`txt_reader_v1222_deploy.zip`**을 받은 후 Ubuntu/Debian 서버에서 실행합니다. 압축에는 `txt-reader/` 디렉터리가 포함됩니다. 새 설치 전용이며 기존 서버에는 업데이트 절차를 사용합니다.
 
 ```bash
-git clone https://github.com/Yureon/Rebuild_txt_reader.git
-cd Rebuild_txt_reader
+cd /opt
+sudo unzip txt_reader_v1222_deploy.zip
+cd /opt/txt-reader
+sudo bash install.sh
 ```
 
-### 2. 환경 설정
+한국어 또는 English를 선택하고 소설 폴더, 접속 주소, 포트, 마운트 권한을 입력합니다. Docker가 없으면 지원되는 APT 환경에서 승인 후 설치합니다. Node.js와 Rust는 이미지 안에서 빌드되므로 최초 설치에 호스트 도구 체인이 필요하지 않습니다. 초기 Owner 계정은 기본 `owner_admin`, 비밀번호는 권한 0600인 `.env`의 `LOGINPW`입니다. 이 파일은 공유하지 마세요.
+
+- 기본 접속 주소: `http://localhost:3000` (서버 내부에서만 접근 가능).
+- LAN 접속: 수신 주소 `0.0.0.0`, 실제 LAN Origin 지정. HTTP는 신뢰하는 내부망에서만 사용합니다.
+- 외부 공개: HTTPS 역방향 프록시/Tunnel, 명시적 신뢰 프록시 CIDR, 방화벽을 구성합니다.
+- 원본 소설 폴더 기본값: 읽기 전용(`ro`). 실제 파일 변경 기능을 사용하려면 `rw` 및 NAS/호스트 쓰기 권한이 필요합니다.
+
+상세 옵션, CIFS 및 Proxmox LXC 문제 해결: [설치 가이드](docs/INSTALL.md).
+
+## 사전 빌드 이미지 (공개 준비 중)
+
+승인된 GHCR 이미지가 실제 게시된 경우에만 해당 이미지의 digest와 일치하는 소스 배포본을 함께 사용합니다. 태그만 지정하는 설치는 허용하지 않습니다. 배포본은 보관해야 이후 소스 기반 업데이트가 가능합니다.
 
 ```bash
-cp .env.example .env
+sudo bash install.sh --image 'ghcr.io/OWNER/REPO@sha256:ACTUAL_DIGEST'
 ```
 
-최소한 다음 항목은 운영 환경에 맞게 변경하십시오.
+위 값은 실제 게시된 소문자 저장소 경로와 64자리 digest로 교체합니다. 이미지 출처를 먼저 확인하세요. 이 ZIP 자체에는 사전 빌드 이미지가 포함되지 않습니다.
 
-```dotenv
-LOGINID=owner_admin
-LOGINPW=change_this_to_14_chars_or_more
-SESSION_STORE_SECRET=change_this_to_a_long_random_secret_32_chars_or_more
-LIBRARY_PATH=/absolute/path/to/novels
-```
+## 기존 설치 업데이트
 
-> 실제 `.env`는 Git에 커밋하지 마십시오. `.env.example`은 예시 파일입니다.
-
-### 3. 데이터 디렉터리 준비
+`.env`, `data/`, 소설 원본 및 Compose의 사용자 지정 설정을 먼저 보호하세요. 새 압축본으로 프로젝트 파일을 덮어쓰고 정식 업데이트 스크립트를 사용합니다. 설치 후 `bash tools/check-update-host.sh`로 준비 상태를 점검하세요. 업데이트에는 호스트 Node.js `>=24.22.1 <25`, npm, rsync, Docker Compose v2 및 Buildx 등이 필요합니다.
 
 ```bash
-mkdir -p data
+cd /opt
+unzip -o txt_reader_v1222_deploy.zip
+cd /opt/txt-reader
+bash tools/update.sh --deploy --regression --pretty
 ```
 
-Docker 컨테이너가 `data/`에 쓸 수 있도록 호스트 권한을 설정해야 합니다. 자세한 내용은 [Deployment Guide](docs/deployment-guide.md)를 참고하십시오.
+`--plain`은 상세 명령 출력, `--pretty`는 단계별 요약입니다. 업데이트는 격리된 빌드, 의존성 검사, 프런트엔드·WASM 검증, 회귀 검사, 데이터 백업, 이미지 교체 및 헬스체크 순으로 진행합니다. 자세한 절차는 [업데이트 가이드](docs/UPDATE.md)를 참고하세요.
 
-### 4. 실행
+## 패키지 구분
 
-```bash
-docker compose up -d --build
-```
+| 파일 | 용도 |
+| --- | --- |
+| `txt_reader_v1222_deploy.zip` | 설치·실행·정식 업데이트용 소스 배포본. 운영 검증에 필요한 현재 회귀 검사 및 자산 생성 도구 포함 |
+| `txt_reader_v1222_full.zip` | 비공개 개발용 전체 프로젝트. 과거 운영 보고서와 모든 개발 도구 포함 |
+| `txt_reader_v1222_github_candidate.zip` | 공개 검토용 소스 후보. 현재 배포 코드와 CI·기여 도구 포함, 과거 운영 기록 제외. 공개 승인된 패키지가 아님 |
 
-기본 포트는 `3000`입니다.
+소스 패키지들은 같은 앱 소스 및 초기 생성 자산을 사용합니다. 개발·성능 측정용 npm 명령은 전체본에서 사용하세요. 사전 컴파일 이미지가 아니며 첫 빌드에 인터넷 연결이 필요합니다. 라이브 `.env`, 사용자 데이터, 소설 원본, `node_modules`는 포함하지 않습니다.
 
-```text
-http://localhost:3000
-```
 
-운영 환경에서 인터넷에 노출할 경우 직접 포트 공개보다 HTTPS reverse proxy 또는 Tunnel 구성을 권장합니다.
+## 기술 구성
 
-## 라이브러리 마운트
+- **Backend:** Node.js 24, Express, SQLite 기반 카탈로그/일부 레코드 저장, Rust/WASM 처리 모듈
+- **Frontend:** Vanilla JavaScript ESM, esbuild, Service Worker, IndexedDB
+- **Runtime:** Docker Compose, Chromium/Playwright, ImageMagick (Sharp 선택 가능)
 
-`docker-compose.yml`은 다음 환경변수를 사용합니다.
+## 개발 지원 및 공개 상태
 
-```dotenv
-LIBRARY_PATH=/absolute/path/to/novels
-LIBRARY_MOUNT_MODE=ro
-```
-
-읽기 전용 Reader로 사용할 경우 `ro`를 유지하십시오. 웹 UI에서 이동/삭제 같은 파일 변경 기능을 사용하려면 의도를 확인한 뒤 `rw`로 변경해야 합니다.
-
-대규모 라이브러리나 SMB/NAS 환경에서는 스토리지 지연과 디렉터리 변경 감지 비용이 달라질 수 있습니다. 관련 설정은 [.env.example](.env.example)과 [Performance / Cache](docs/performance-cache.md)를 참고하십시오.
-
-## Metadata
-
-기본 provider는 다음 순서로 제공됩니다.
-
-1. Naver Series
-2. KakaoPage
-3. NovelPia
-4. Munpia
-5. Joara
-
-Metadata 기능은 후보의 일치율과 provider 우선순위를 기반으로 적용할 수 있으며, 호환되는 다른 provider 후보에서 누락된 표지·소개·태그 등의 필드를 보강할 수 있습니다.
-
-외부 사이트의 DOM·로그인 정책은 프로젝트와 독립적으로 변경될 수 있습니다. provider 수집 동작은 항상 보장되는 API 계약이 아닙니다.
-
-자세한 내용은 [Metadata Guide](docs/web-metadata.md)를 참고하십시오.
-
-## 보안 및 공개 저장소 주의사항
-
-다음 데이터는 저장소에 커밋하지 마십시오.
-
-- 실제 `.env`
-- `data/`
-- 실제 TXT 라이브러리
-- 계정/세션/가입 코드
-- Metadata browser profile 또는 로그인 상태
-- 실제 사용자 데이터, 로그, 수집 표지 캐시
-
-공개 저장소의 `.gitignore`는 위 경로를 기본적으로 제외합니다. 과거 commit에 민감정보를 넣었다면 최신 commit에서 삭제하는 것만으로 충분하지 않으므로 Git history 자체를 정리해야 합니다.
-
-보안 관련 운영 원칙은 [SECURITY.md](SECURITY.md) 및 [docs/security.md](docs/security.md)를 참고하십시오.
+자발적 후원을 위한 링크는 관리자가 확정한 뒤 등록합니다. 후원 여부와 관계없이 사용 가능하도록 운영하는 모델을 목표로 합니다. GitHub Actions의 설치→업데이트 검증 및 수동 GHCR 게시 워크플로가 포함된 공개 후보는 [공개 준비 체크리스트](docs/PUBLICATION.md)를 참고하세요. 실제 CI 실행과 이미지 게시는 별도입니다.
 
 ## 문서
 
-공개 배포본에는 설치와 실제 운영에 필요한 문서만 포함합니다.
+- [설치](docs/INSTALL.md) · [업데이트 및 운영](docs/UPDATE.md) · [사용자 가이드](docs/USER-GUIDE.md)
+- [변경 이력](CHANGELOG.md) · [개발 문서 인덱스](docs/README.md) · [개발 계약](AGENTS.md)
 
-- [문서 인덱스](docs/README.md)
-- [배포 가이드](docs/deployment-guide.md)
-- [Reverse proxy / Tunnel](docs/proxy-tunnel-setup.md)
-- [운영 체크리스트](docs/operations-checklist.md)
-- [보안](docs/security.md)
-- [Metadata](docs/web-metadata.md)
-- [PWA / Offline](docs/pwa-offline.md)
-- [성능 / Cache](docs/performance-cache.md)
+이 패키지는 소스 배포본입니다. 실제 장치·운영 환경의 모든 검증을 완료했다는 의미가 아닙니다. 프로젝트 자체 작성 부분은 [BSD Zero Clause License (0BSD)](LICENSE.md)을 적용합니다. 상업·비상업적 사용, 수정 및 재배포를 허용하는 오픈소스 프로젝트입니다. 소프트웨어는 보증 없이 제공되며 제3자 저작권은 별도 적용됩니다. [라이선스 적용 범위 및 고지](NOTICE.md)를 참고하세요. 제3자 재배포 권한 검토는 공개 전에 별도로 완료해야 합니다. 소설 원본 및 제3자 메타데이터 사용 권한은 운영자가 확인해야 합니다.
 
-## Repository / Demo
+[Third-party notices / 제3자 고지 및 재배포 검토](THIRD-PARTY-NOTICES.md) — publication review remains pending.
 
-- **Project repository:** https://github.com/Yureon/Rebuild_txt_reader
-- **Live demo:** https://yureon.github.io/txt-reader-demo/
-
-데모 저장소와 실제 프로젝트 저장소는 분리되어 있습니다. 데모는 홍보/체험용 정적 mock 환경이며 실제 서버 배포를 대체하지 않습니다.
-
-## 지원 정책
-
-이 프로젝트는 개인 사용에서 출발한 오픈소스 프로젝트입니다.
-
-장기 유지보수, 특정 환경 설치 지원, 기능 요청 구현, Issue/PR 응답 시간은 보장하지 않습니다. 재현 가능한 문제를 보고할 경우 민감정보를 제거한 뒤 버전, 재현 단계와 필요한 로그를 포함해 주십시오.
-
-자세한 내용은 [SUPPORT.md](SUPPORT.md)를 참고하십시오.
-
-## License
-
-TXT Reader Multi 자체 코드는 **MIT License**로 배포됩니다. 자세한 내용은 [LICENSE](LICENSE)를 참고하십시오.
-
-제3자 의존성은 각 구성요소의 원 라이선스를 유지합니다. 직접/간접 npm 의존성의 라이선스 정보는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)와 [dependency-inventory-v769.json](dependency-inventory-v769.json)을 참고하십시오.
-
-개발 과정에는 ChatGPT를 포함한 AI 도구가 광범위하게 사용되었습니다.
+의존성 갱신은 [별도 비공개 QA 절차](docs/DEPENDENCY-REFRESH.md)를 사용합니다. 실제 검증 전에는 업그레이드 후보를 배포하지 않습니다.

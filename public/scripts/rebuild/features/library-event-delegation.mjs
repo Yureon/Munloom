@@ -1,5 +1,7 @@
+import {resetLocalExplorerOnServerNavigation} from './library-local-folder.mjs';
 import { setSharedLibraryFocusedPath } from './library-focused-path.mjs';
 import { activateMobileSheetState } from './ui/mobile-sheet-state.mjs';
+import { isShortcut } from './settings/shortcut-match.mjs';
 export const LIBRARY_EVENT_DELEGATION_RUNTIME_PASS = 'v295-library-event-delegation-runtime-pass';
 export const LIBRARY_LONG_PRESS_RUNTIME_PASS = 'v295-library-long-press-runtime-pass';
 export const LIBRARY_LEFT_DISCLOSURE_EVENT_PASS = 'v371-library-left-disclosure-event-pass';
@@ -56,6 +58,7 @@ export function toggleCategoryFolderRuntime(app, key, deps = {}) {
     else app.state.collapsedFolders.add(normalizedKey);
   }
   deps.persistLibraryUi?.(app.state);
+  try { globalThis.dispatchEvent?.(new Event('txt-reader:device-sync-dirty')); } catch {}
   deps.renderLibrary?.(app, { source:'folder-toggle-button', scrollAnchor:anchor, followActive:false });
   return true;
 }
@@ -83,6 +86,7 @@ export function navigateLibraryExplorerRuntime(app, folderKey, deps = {}) {
   if (!app?.state || app.state.libraryViewMode !== 'explorer') return false;
   app.state.libraryExplorerMobileSheetDeactivate?.();
   app.state.libraryExplorerMobileSheetDeactivate = null;
+  resetLocalExplorerOnServerNavigation(app);
   const nextPath = String(folderKey || '').split('>').map(part => part.trim()).filter(Boolean).join('>');
   setSharedLibraryFocusedPath(app.state, nextPath, { mode:'explorer' });
   deps.persistLibraryUi?.(app.state);
@@ -320,7 +324,8 @@ function handleLibraryKeydown(app, ev, deps = {}) {
     }
     return;
   }
-  const contextKey = ev.key === 'ContextMenu' || (ev.shiftKey && ev.key === 'F10');
+  const contextKey = ev.key === 'ContextMenu' ||
+    (ev.shiftKey && ev.key === 'F10' && (!app.isLibraryProfile||isShortcut(app,'libraryMenu',ev)));
   if (!contextKey) return;
   const actionTarget = deps.getLibraryActionTarget?.(app, target);
   if (!actionTarget) return;

@@ -1,4 +1,7 @@
+import {comicLogicalSignature} from './comic-logical-pages.mjs';
 export const READER_VIRTUAL_ROW_SIGNATURE_HELPER_PASS = 'v221-reader-virtual-row-signature-helper-pass';
+import {readerAnnotationRanges} from './annotation-model.mjs';
+import {illustrationRequestWidth,illustrationPixelRatio,spreadIllustrationDimensions} from './illustration-quality.mjs';
 
 export function buildVirtualRowDomSignature({ app = null, row = null, rowDomPoolPass = '' } = {}) {
   const h = app?.state?.search?.highlights || null;
@@ -15,12 +18,18 @@ export function buildVirtualRowDomSignature({ app = null, row = null, rowDomPool
     row?.chunk,
     row?.blockIndex,
     row?.globalBlockIndex ?? '',
+    row?.chapterBody || false,
+    row?.chapterStart || false,
     row?.start,
     row?.end,
     row?.totalChunks || 0,
     query,
     targetIndex,
     matchLength,
+    readerAnnotationRanges(app,row).join(';'),
+    row?.illustrations?.length?`${illustrationRequestWidth(app)}:${illustrationPixelRatio(app)}`:'',
+    row?.illustrations?.length ? JSON.stringify(row.illustrations.map(image => [image.id, image.offset, image.src, image.width, image.height, /^cbz-page-\d+$/.test(String(image.id||''))?null:spreadIllustrationDimensions(app,image)])) : '',
+    comicLogicalSignature(app,row),
     getVirtualRowTextSignature(row?.text)
   ].join('|');
 }

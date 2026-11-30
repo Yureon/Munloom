@@ -104,6 +104,7 @@ export function applyLibraryVariantMergeInPlace(state = {}, sourceNovel = {}, ca
   }
 
   const collapsedCount = Math.max(1, matchedIndexes.length - 1);
+  state.libraryShelfCardRevision=null;
   state.libraryShelfItems = next;
   if (!state.libraryFullCatalogLoaded) state.novels = next.slice();
   if (state.novelById instanceof Map) state.novelById.set(String(merged.id), merged);

@@ -1,4 +1,6 @@
+import {getUiLocale} from '../../core/ui-locale.mjs';
 import { toast } from '../ui.mjs';
+import { loadReaderManualDiagnosticsHistory, promptAndAppendReaderManualDiagnosticsSnapshot, clearReaderManualDiagnosticsHistory, exportReaderManualDiagnosticsHistory, importReaderManualDiagnosticsHistory } from '../reader/manual-diagnostics-storage.mjs';
 
 export const SETTINGS_MANUAL_DIAGNOSTICS_CONTROLS_PASS = 'v251-settings-manual-diagnostics-controls-pass';
 export const SETTINGS_MANUAL_DIAGNOSTICS_INLINE_FORM_PASS = 'v251-settings-manual-diagnostics-inline-form-pass';
@@ -17,7 +19,7 @@ function latestManualDiagnostics(app = null) {
 function formatManualDiagnosticsTimestamp(value) {
   const time = Number(value);
   if (!Number.isFinite(time) || time <= 0) return '';
-  try { return new Date(time).toLocaleString(); } catch (_) { return ''; }
+  try { return new Date(time).toLocaleString(getUiLocale()); } catch (_) { return ''; }
 }
 
 export function readReaderManualDiagnosticsInlineForm(app = null) {
@@ -70,20 +72,21 @@ function readFileAsText(file) {
 
 export function bindReaderManualDiagnosticsSettingsControls(app = null, { on } = {}) {
   const listen = typeof on === 'function' ? on : (target, type, handler, options) => target?.addEventListener(type, handler, options);
+  loadReaderManualDiagnosticsHistory(app);
   const refresh = () => renderReaderManualDiagnosticsSettingsStatus(app);
   listen(app?.els?.readerManualDiagnosticsRecordBtn, 'click', () => {
     const entry = readReaderManualDiagnosticsInlineForm(app);
-    const saved = app?.reader?.recordManualDiagnostics?.(entry, () => null);
+    const saved = promptAndAppendReaderManualDiagnosticsSnapshot(app, entry, () => null);
     refresh();
     toast(app, 'info', '수동 스크롤 진단 저장', saved?.notes ? saved.notes : 'Reader diagnostics history에 기록했습니다.');
   });
   listen(app?.els?.readerManualDiagnosticsClearBtn, 'click', () => {
-    app?.reader?.clearManualDiagnostics?.();
+    clearReaderManualDiagnosticsHistory(app);
     refresh();
     toast(app, 'info', '수동 스크롤 진단 삭제', 'Reader diagnostics history를 비웠습니다.');
   });
   listen(app?.els?.readerManualDiagnosticsExportBtn, 'click', () => {
-    const payload = app?.reader?.exportManualDiagnostics?.();
+    const payload = exportReaderManualDiagnosticsHistory(app);
     refresh();
     toast(app, 'success', '수동 진단 내보내기', `수동 스크롤 진단 ${payload?.count || 0}개를 JSON으로 저장했습니다.`);
   });
@@ -93,7 +96,7 @@ export function bindReaderManualDiagnosticsSettingsControls(app = null, { on } =
     if (!file) return;
     try {
       const text = await readFileAsText(file);
-      const history = app?.reader?.importManualDiagnostics?.(text) || [];
+      const history = importReaderManualDiagnosticsHistory(app, text) || [];
       refresh();
       toast(app, 'success', '수동 진단 가져오기', `수동 스크롤 진단 ${history.length || 0}개를 가져왔습니다.`);
     } catch (error) {

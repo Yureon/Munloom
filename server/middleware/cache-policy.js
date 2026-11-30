@@ -1,6 +1,7 @@
 const { BUILD_ID: TXT_READER_PACKAGE_BUILD } = require('../version-contract');
 const { getActiveBuild, isServableBuild } = require('../services/release-runtime-context');
 const VERSIONED_REBUILD_ASSET_CACHE_PASS = 'v434-versioned-rebuild-asset-cache-pass';
+const UNVERSIONED_REBUILD_EXECUTABLE_NO_STORE_PASS = 'v799-unversioned-rebuild-executable-no-store-pass';
 
 function setNoStore(res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
@@ -121,7 +122,11 @@ function applyStaticCachePolicy(res, filePath) {
 
   if (normalizedPath.includes('/public/scripts/rebuild/')) {
     if (res.getHeader && res.getHeader('X-Versioned-Rebuild-Asset')) return;
-    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+    // Transitive ESM imports are intentionally relative and normally do not
+    // carry the page build query. They must never be satisfied from a stale
+    // browser/CDN revalidation entry while a new release is activating.
+    setNoStore(res);
+    res.setHeader('X-Unversioned-Rebuild-Executable', UNVERSIONED_REBUILD_EXECUTABLE_NO_STORE_PASS);
     return;
   }
 
@@ -159,6 +164,7 @@ function createStaticCacheOptions() {
 
 module.exports = {
   VERSIONED_REBUILD_ASSET_CACHE_PASS,
+  UNVERSIONED_REBUILD_EXECUTABLE_NO_STORE_PASS,
   TXT_READER_BUILD:TXT_READER_PACKAGE_BUILD,
   getBuildVersionedStaticRequest,
   rejectStaleBuildAsset,

@@ -1,26 +1,21 @@
 const fs = require('fs');
+const {createInternalChapterService}=require('./internal-chapter-service');
 const path = require('path');
 const crypto = require('crypto');
 const { decodeTextBuffer } = require('./text-decoder-service');
 const { atomicWriteFileAsync } = require('../repositories/json-file-store');
 const { createContentEntryWorkerPool, createAbortError, CONTENT_ENTRY_WORKER_POOL_PASS, CONTENT_WORKER_QUEUE_BUDGET_PASS } = require('./content-entry-worker-pool');
 const { STREAMING_NORMALIZED_CONTENT_BUILD_PASS } = require('./streaming-normalized-content-builder');
-const {
-  NORMALIZED_CONTENT_CACHE_PASS,
-  NORMALIZED_CONTENT_ENCODING,
-  NORMALIZATION_ALGORITHM_VERSION,
-  CHUNK_INDEX_ALGORITHM_VERSION,
-  buildNormalizedCacheDescriptor,
-  hashNormalizedChunkBuffer,
-  readValidatedNormalizedCache,
-  readValidatedNormalizedCacheAsync
-} = require('./normalized-content-cache');
+const { CONTENT_BLOCK_SEGMENTATION_VERSION } = require('./content-block-segmentation');
+const { prepareNovelText } = require('./content-text-preprocessing');
+const { CONTENT_SOURCE_STAT_ERROR_PASS, createSourceStatError } = require('./content-source-stat-error');
+const { NORMALIZED_CONTENT_CACHE_PASS, NORMALIZED_CONTENT_ENCODING, NORMALIZATION_ALGORITHM_VERSION, CHUNK_INDEX_ALGORITHM_VERSION, buildNormalizedCacheDescriptor, hashNormalizedChunkBuffer, readValidatedNormalizedCacheAsync } = require('./normalized-content-cache');
 
 const DEFAULT_FILE_CACHE_TTL = 1000 * 60 * 60;
 const DEFAULT_CHUNK_SIZE = 50000;
 const DEFAULT_CHUNK_BOUNDARY_LOOKAHEAD = 250000;
 const DEFAULT_FILE_CACHE_MAX = 32;
-const DEFAULT_FILE_CACHE_MAX_BYTES = 48 * 1024 * 1024;
+const DEFAULT_FILE_CACHE_MAX_BYTES = 41 * 1024 * 1024;
 const DEFAULT_FILE_CACHE_STALE_MS = 2 * 60 * 60 * 1000;
 const CONTENT_CACHE_IO_DIAGNOSTICS_PASS = 'v436-content-cache-io-diagnostics-pass';
 const CONTENT_CACHE_STRATEGY_ADJUSTMENT_PASS = 'v439-cache-strategy-adjustment-pass';
@@ -29,6 +24,7 @@ const CONTENT_LARGE_FILE_CHUNK_CACHE_PASS = 'v457-content-large-file-chunk-cache
 const CONTENT_LARGE_FILE_CHUNK_CACHE_HARDENING_PASS = 'v468-content-large-file-chunk-cache-hardening-pass';
 const CHUNK_PAYLOAD_CACHE_SCHEMA = 3;
 const DEFAULT_MAX_TEXT_FILE_BYTES = 100 * 1024 * 1024;
+const DEFAULT_CONTENT_DISK_CACHE_MIN_BYTES = 1024 * 1024;
 const MAX_TEXT_FILE_BYTES_PASS = 'v530-max-text-file-bytes-pass';
 const CONTENT_SEARCH_SCAN_LOAD_MITIGATION_PASS = 'v537-search-scan-content-load-mitigation-pass';
 const CONTENT_SERVER_WORKER_POOL_PASS = 'v541-content-server-worker-pool-pass';
@@ -39,13 +35,13 @@ const CONTENT_RANGE_READ_PASS = 'v570-content-range-read-pass';
 const CONTENT_CHUNK_INTEGRITY_PASS = 'v573-content-chunk-integrity-pass';
 const CONTENT_ASYNC_SOURCE_IO_PASS = 'v591-content-async-source-io-pass';
 const CONTENT_STAT_INFLIGHT_DEDUPE_PASS = 'v708-content-stat-inflight-dedupe-pass';
-const DEFAULT_CONTENT_DISK_CACHE_MIN_BYTES = 1024 * 1024;
-
 function sha1(value) {
   return crypto.createHash('sha1').update(String(value || '')).digest('hex');
 }
 
 function createContentService(options = {}) {
+  const illustratedBundleService = options.illustratedBundleService || null;
+  const epubContentService = options.epubContentService || null;
   const CHUNK_INDEX_DIR = options.chunkIndexDir;
   const CHUNK_PAYLOAD_DIR = options.chunkPayloadDir || path.join(path.dirname(CHUNK_INDEX_DIR || '.'), 'content_chunks');
   const NORMALIZED_CONTENT_DIR = options.normalizedContentDir || path.join(path.dirname(CHUNK_INDEX_DIR || '.'), 'normalized_content');
@@ -60,7 +56,7 @@ function createContentService(options = {}) {
   const CONTENT_WORKER_POOL_SIZE = Math.max(0, Math.floor(Number(options.workerPoolSize) || 0));
   const CONTENT_WORKER_QUEUE_MAX = Math.max(0, Math.floor(Number(options.workerQueueMax ?? process.env.CONTENT_WORKER_QUEUE_MAX ?? 8)));
   const CONTENT_WORKER_IDLE_TTL_MS = Math.max(1000, Math.floor(Number(options.workerIdleTtlMs ?? process.env.CONTENT_WORKER_IDLE_TTL_MS ?? 30000)));
-  const CONTENT_MAIN_THREAD_FALLBACK_MAX_BYTES = Math.max(0, Math.floor(Number(options.mainThreadFallbackMaxBytes ?? process.env.CONTENT_MAIN_THREAD_FALLBACK_MAX_BYTES ?? (8 * 1024 * 1024))));
+  const CONTENT_MAIN_THREAD_FALLBACK_MAX_BYTES = Math.max(0, Math.floor(Number(options.mainThreadFallbackMaxBytes ?? process.env.CONTENT_MAIN_THREAD_FALLBACK_MAX_BYTES ?? (1 * 1024 * 1024))));
   const CONTENT_DISK_CACHE_MIN_BYTES = Math.max(0, Math.floor(Number(options.diskCacheMinBytes ?? process.env.CONTENT_DISK_CACHE_MIN_BYTES ?? DEFAULT_CONTENT_DISK_CACHE_MIN_BYTES)));
   const contentWorkerPool = Object.prototype.hasOwnProperty.call(options, 'contentWorkerPool')
     ? options.contentWorkerPool
@@ -76,6 +72,14 @@ function createContentService(options = {}) {
   fs.mkdirSync(NORMALIZED_CONTENT_DIR, { recursive: true });
 
   const fileCache = new Map();
+  // Volatile, bounded hint: only a successful direct TXT request teaches
+  // the most recently used preprocessing profile. No persistent migration.
+  const warmupHints=new Map();
+  function rememberWarmupHint(filePath,options){
+    warmupHints.delete(filePath);warmupHints.set(filePath,{at:Date.now(),options:{...options}});
+    if(warmupHints.size>256)warmupHints.delete(warmupHints.keys().next().value);
+  }
+  function getWarmupHint(filePath){const hint=warmupHints.get(filePath);return hint&&Date.now()-hint.at<7*86400000?hint:null;}
   const fileCacheState = { totalBytes: 0 };
   const fileCacheInflight = new Map();
   const statSignatureInflight = new Map();
@@ -284,7 +288,7 @@ function createContentService(options = {}) {
     });
   }
 
-  function formatNovelText(text, preprocessOptions) {
+  function formatNovelText(text, preprocessOptions, { preservePositionMarkers = false } = {}) {
     const opts = normalizePreprocessOptions(preprocessOptions);
     let out = String(text || '');
     const stats = {
@@ -296,39 +300,7 @@ function createContentService(options = {}) {
       paragraphOptimizations: 0
     };
 
-    out = out.replace(/^\uFEFF/, '');
-    out = out.replace(/\r\n?/g, '\n');
-    out = out.replace(/[\u200B-\u200D\u2060]/g, '');
-    out = out.replace(/\t/g, '  ');
-    out = out.replace(/[ \u00A0]+$/gm, '');
-
-    let lines = out.split('\n');
-    if (opts.removeNoise || opts.aggressive) {
-      const noiseLineRe = /(?:https?:\/\/|www\.|open\.kakao|discord|telegram|t\.me|blog\.naver|cafe\.naver|txt\s*공유|무단\s*배포|다운로드\s*링크|후원\s*링크|광고)/i;
-      const aggressiveRe = /(?:작가\s*후기|공지사항|외부\s*링크|배포\s*안내|감사합니다\s*후원)/i;
-      lines = lines.filter((line) => {
-        const trimmed = line.trim();
-        if (!trimmed) return true;
-        if (opts.removeNoise && noiseLineRe.test(trimmed)) {
-          stats.removedNoiseLines += 1;
-          return false;
-        }
-        if (opts.aggressive && aggressiveRe.test(trimmed)) {
-          stats.removedNoiseLines += 1;
-          return false;
-        }
-        return true;
-      });
-    }
-
-    out = lines.join('\n');
-
-    if (opts.splitDense) {
-      out = out.replace(/([.!?…]|[다요죠니다]\.)((?:[가-힣A-Z"'(\[]))/g, (m, a, b) => {
-        stats.splitDenseSentences += 1;
-        return a + ' ' + b;
-      });
-    }
+    out = prepareNovelText(out, opts, stats, preservePositionMarkers);
 
     if (opts.dialogueBreak) {
       out = out.split('\n').map((line) => {
@@ -450,27 +422,21 @@ function createContentService(options = {}) {
 
   function pruneFileCache(force) {
     const now = Date.now();
-    for (const [key, entry] of Array.from(fileCache.entries())) {
-      if (!force && now - (entry && entry.time || 0) < FILE_CACHE_STALE_MS && fileCache.size <= FILE_CACHE_MAX && fileCacheState.totalBytes <= FILE_CACHE_MAX_BYTES) continue;
-      if (force || now - (entry && entry.time || 0) >= FILE_CACHE_STALE_MS || fileCache.size > FILE_CACHE_MAX || fileCacheState.totalBytes > FILE_CACHE_MAX_BYTES) {
+    // Sweep every stale entry; reaching the capacity limit is not a reason to
+    // retain expired entries until the next five-minute maintenance interval.
+    // File cache is capped, so the scan is bounded by FILE_CACHE_MAX plus a
+    // small number of entries present during a concurrent insertion.
+    for (const [key, entry] of fileCache) {
+      if (force || now - (entry && entry.time || 0) >= FILE_CACHE_STALE_MS) {
         removeFileCacheEntry(key);
       }
-      if (!force && fileCache.size <= FILE_CACHE_MAX && fileCacheState.totalBytes <= FILE_CACHE_MAX_BYTES) break;
     }
-  }
-
-  function statSignature(filePath) {
-    metrics.statSignatureCalls += 1;
-    try {
-      const st = fs.statSync(filePath);
-      return [
-        Math.max(0, Number(st.size) || 0),
-        Math.floor(Number(st.mtimeMs) || 0),
-        Number.isFinite(Number(st.ino)) ? Number(st.ino) : 0,
-        Number.isFinite(Number(st.dev)) ? Number(st.dev) : 0
-      ].join(':');
-    } catch (e) {
-      return '0:0:0:0';
+    // The Map is LRU ordered: evict the oldest remaining entries if needed.
+    if (!force) {
+      for (const key of fileCache.keys()) {
+        if (fileCache.size <= FILE_CACHE_MAX && fileCacheState.totalBytes <= FILE_CACHE_MAX_BYTES) break;
+        removeFileCacheEntry(key);
+      }
     }
   }
 
@@ -496,7 +462,7 @@ function createContentService(options = {}) {
         })
         .catch(error => {
           if (error && error.code === 'TEXT_FILE_TOO_LARGE') throw error;
-          return '0:0:0:0';
+          throw createSourceStatError(error, filePath);
         })
         .finally(() => {
           if (statSignatureInflight.get(key) === task) statSignatureInflight.delete(key);
@@ -820,6 +786,10 @@ function createContentService(options = {}) {
 
   function isDiskCachePathInUse(candidatePath) {
     const resolvedCandidate = path.resolve(String(candidatePath || ''));
+    for (const entry of fileCache.values()) {
+      const descriptor = entry && entry.normalizedCache;
+      if (descriptor && [descriptor.textPath,descriptor.indexPath,descriptor.metaPath].includes(resolvedCandidate)) return true;
+    }
     for (const activePath of activeDiskCachePaths.keys()) {
       if (resolvedCandidate === activePath || resolvedCandidate.startsWith(activePath + '.')) return true;
     }
@@ -862,44 +832,6 @@ function createContentService(options = {}) {
     if (handle && typeof handle.unref === 'function') handle.unref();
   }
 
-  function loadNormalizedEntryFromDisk(filePath, sig, optionKey, now, countMetrics = true) {
-    const descriptor = getNormalizedCacheDescriptor(filePath, sig, optionKey);
-    if (invalidNormalizedCacheKeys.has(descriptor.cacheKey)) {
-      removeNormalizedCacheFiles(descriptor);
-      if (countMetrics) metrics.normalizedCacheDiskMisses += 1;
-      return null;
-    }
-    const cached = readValidatedNormalizedCache(descriptor, { verifyTextHash:false });
-    if (!cached) {
-      if (countMetrics) metrics.normalizedCacheDiskMisses += 1;
-      return null;
-    }
-    if (countMetrics) metrics.normalizedCacheDiskHits += 1;
-    const entry = {
-      storage: 'disk',
-      cacheKey: descriptor.cacheKey,
-      filePath,
-      optionKey,
-      preprocessOptions: deserializePreprocessOptions(optionKey),
-      normalizedCachePass: NORMALIZED_CONTENT_CACHE_PASS,
-      normalizedCache: descriptor,
-      encoding: NORMALIZED_CONTENT_ENCODING,
-      textHash: cached.textHash,
-      time: now,
-      chunkBounds: cached.chunkBounds,
-      chunkHashes: cached.chunkHashes,
-      chunkHashAlgorithm: cached.chunkHashAlgorithm,
-      totalChars: cached.totalChars,
-      totalChunks: cached.totalChunks,
-      statSig: sig,
-      formatStats: cached.formatStats,
-      sourceEncoding: cached.sourceEncoding,
-      text: null
-    };
-    entry.bytes = estimateFileCacheEntryBytes(entry);
-    return entry;
-  }
-
   async function loadNormalizedEntryFromDiskAsync(filePath, sig, optionKey, now, countMetrics = true) {
     const descriptor = getNormalizedCacheDescriptor(filePath, sig, optionKey);
     if (invalidNormalizedCacheKeys.has(descriptor.cacheKey)) {
@@ -926,6 +858,8 @@ function createContentService(options = {}) {
       time: now,
       chunkBounds: cached.chunkBounds,
       chunkHashes: cached.chunkHashes,
+      chunkBlockRanges: cached.chunkBlockRanges,
+      blockSegmentationVersion: cached.blockSegmentationVersion,
       chunkHashAlgorithm: cached.chunkHashAlgorithm,
       totalChars: cached.totalChars,
       totalChunks: cached.totalChunks,
@@ -967,35 +901,6 @@ function createContentService(options = {}) {
     const content = buffer.toString(NORMALIZED_CONTENT_ENCODING);
     if (content.length !== expectedChars) throw new Error('normalized content range character length mismatch');
     return content;
-  }
-
-  function readNormalizedRangeSync(entry, start, end, chunkIdx = 0) {
-    const descriptor = entry && entry.normalizedCache;
-    if (!descriptor || !descriptor.textPath) throw new Error('normalized content cache descriptor is missing');
-    const charLength = Math.max(0, end - start);
-    const byteLength = charLength * 2;
-    const buffer = Buffer.allocUnsafe(byteLength);
-    markDiskCachePaths(descriptor);
-    let fd = null;
-    try {
-      fd = fs.openSync(descriptor.textPath, 'r');
-      let offset = 0;
-      while (offset < byteLength) {
-        const bytesRead = fs.readSync(fd, buffer, offset, byteLength - offset, start * 2 + offset);
-        if (!bytesRead) throw new Error('normalized content range ended unexpectedly');
-        offset += bytesRead;
-      }
-      verifyNormalizedChunkBuffer(entry, chunkIdx, buffer);
-      metrics.normalizedRangeReads += 1;
-      metrics.normalizedRangeReadBytes += byteLength;
-      return decodeNormalizedRange(buffer, charLength);
-    } catch (error) {
-      metrics.normalizedRangeReadFailures += 1;
-      throw error;
-    } finally {
-      if (fd !== null) try { fs.closeSync(fd); } catch (_) {}
-      unmarkDiskCachePaths(descriptor);
-    }
   }
 
   async function readNormalizedRangeAsync(entry, start, end, requestOptions = {}, chunkIdx = 0) {
@@ -1068,11 +973,7 @@ function createContentService(options = {}) {
     return hit;
   }
 
-  function buildCachedFileEntryFromSignature(filePath, options, optionKey, sig, now) {
-    return buildCachedFileEntryFromSignatureLocal(filePath, options, optionKey, sig, now, true);
-  }
-
-  async function buildCachedFileEntryFromSignatureAsync(filePath, options, optionKey, sig, now, signal = null) {
+  async function buildCachedFileEntryFromSignatureAsync(filePath, options, optionKey, sig, now, signal = null, getPriority = () => 'foreground') {
     assertNotAborted(signal);
     metrics.fileCacheKnownSignatureLoads += 1;
     const useNormalizedDiskCache = shouldUseNormalizedDiskCache(sig);
@@ -1115,7 +1016,7 @@ function createContentService(options = {}) {
         cacheKey: descriptor ? descriptor.cacheKey : '',
         normalizationVersion: NORMALIZATION_ALGORITHM_VERSION,
         chunkIndexVersion: CHUNK_INDEX_ALGORITHM_VERSION
-      }, { signal });
+      }, { signal, priority:getPriority() });
       assertNotAborted(signal);
       metrics.contentWorkerTasksCompleted += 1;
       if (result && result.streamingBuildPass === STREAMING_NORMALIZED_CONTENT_BUILD_PASS) metrics.normalizedCacheStreamingBuilds += 1;
@@ -1167,36 +1068,23 @@ function createContentService(options = {}) {
     }
   }
 
-  function getCachedFileEntry(filePath, preprocessOptions) {
-    const now = Date.now();
-    const sig = statSignature(filePath);
-    const options = normalizePreprocessOptions(preprocessOptions);
-    const optionKey = serializePreprocessOptions(options);
-    const cacheKey = filePath + '::' + optionKey;
-    const hit = fileCache.get(cacheKey);
-
-    if (hit && hit.statSig === sig && now - hit.time < FILE_CACHE_TTL) {
-      metrics.fileCacheHits += 1;
-      hit.time = now;
-      touchFileCacheEntry(cacheKey, hit);
-      return hit;
-    }
-
-    metrics.fileCacheMisses += 1;
-    if (shouldUseNormalizedDiskCache(sig)) {
-      const diskEntry = loadNormalizedEntryFromDisk(filePath, sig, optionKey, now, true);
-      if (diskEntry) return storeFileCacheEntry(cacheKey, diskEntry);
-    }
-    return storeFileCacheEntry(cacheKey, buildCachedFileEntryFromSignature(filePath, options, optionKey, sig, now));
-  }
-
   async function getCachedFileEntryAsync(filePath, preprocessOptions, requestOptions = {}) {
+    if (illustratedBundleService?.isComicArchive?.(filePath)) {
+      requestOptions?.signal?.throwIfAborted();
+      const { entry } = await illustratedBundleService.loadComic(filePath);
+      requestOptions?.signal?.throwIfAborted();
+      return entry;
+    }
+    if (illustratedBundleService?.isIllustratedBundle(filePath)) filePath = await illustratedBundleService.materialize(filePath);
+    if (epubContentService?.isConvertedBookPath(filePath)) filePath = await epubContentService.materialize(filePath);
     const requestFlags = requestOptions && typeof requestOptions === 'object' ? requestOptions : {};
     const signal = requestFlags.signal || null;
     assertNotAborted(signal);
     const options = normalizePreprocessOptions(preprocessOptions);
     const optionKey = serializePreprocessOptions(options);
     const cacheKey = filePath + '::' + optionKey;
+    const priority=requestFlags.priority==='warmup'?'warmup':requestFlags.priority==='search'?'search':requestFlags.priority==='prefetch'?'prefetch':'foreground';
+    const rank={warmup:0,search:1,prefetch:1.5,foreground:2};
     const now = Date.now();
     const sig = requestFlags.statSig || await statSignatureAsync(filePath, signal);
     assertNotAborted(signal);
@@ -1210,14 +1098,23 @@ function createContentService(options = {}) {
     }
 
     metrics.fileCacheMisses += 1;
-    if (fileCacheInflight.has(cacheKey)) {
+    // A source change must never join an older worker running for the same
+    // pathname and preprocessing options. A signature-qualified key also
+    // permits concurrent generations without aborting legitimate old readers.
+    const inflightKey = cacheKey + '\0' + sig;
+    const previous=fileCacheInflight.get(inflightKey);
+    if (previous && !previous.abortController.signal.aborted) {
       metrics.fileCacheInflightJoins += 1;
-      return waitForInflightRecord(fileCacheInflight.get(cacheKey), signal);
+      if(rank[priority]>rank[previous.priority]){
+        previous.priority=priority;
+        contentWorkerPool?.promote?.(previous.abortController.signal,priority);
+      }
+      return waitForInflightRecord(previous, signal);
     }
     metrics.fileCacheInflightLoads += 1;
 
     const abortController = new AbortController();
-    const record = { waiters: 0, settled: false, abortController, promise: null };
+    const record = { waiters: 0, settled: false, abortController, promise: null, priority };
     const task = Promise.resolve().then(async () => {
       const freshNow = Date.now();
       const freshHit = fileCache.get(cacheKey);
@@ -1228,27 +1125,46 @@ function createContentService(options = {}) {
         return freshHit;
       }
       assertNotAborted(abortController.signal);
+      let entry = null;
       if (shouldUseNormalizedDiskCache(sig)) {
-        const diskEntry = await loadNormalizedEntryFromDiskAsync(filePath, sig, optionKey, freshNow, true);
+        entry = await loadNormalizedEntryFromDiskAsync(filePath, sig, optionKey, freshNow, true);
         assertNotAborted(abortController.signal);
-        if (diskEntry) return storeFileCacheEntry(cacheKey, diskEntry);
       }
-      const entry = await buildCachedFileEntryFromSignatureAsync(filePath, options, optionKey, sig, freshNow, abortController.signal);
+      if (!entry) entry = await buildCachedFileEntryFromSignatureAsync(filePath, options, optionKey, sig, freshNow, abortController.signal, () => record.priority);
       assertNotAborted(abortController.signal);
-      return storeFileCacheEntry(cacheKey, entry);
+      // The worker can finish after the source was replaced. Return the
+      // snapshot to its existing waiter, but do not publish stale data into
+      // the shared cache. In particular, an old worker cannot overwrite a
+      // newer signature that already completed and committed.
+      const currentSig = await statSignatureAsync(filePath, abortController.signal);
+      assertNotAborted(abortController.signal);
+      if (currentSig === sig) return storeFileCacheEntry(cacheKey, entry);
+      return entry;
     }).finally(() => {
       record.settled = true;
-      if (fileCacheInflight.get(cacheKey) === record) {
-        fileCacheInflight.delete(cacheKey);
+      if (fileCacheInflight.get(inflightKey) === record) {
+        fileCacheInflight.delete(inflightKey);
       }
     });
 
     record.promise = task;
-    fileCacheInflight.set(cacheKey, record);
+    fileCacheInflight.set(inflightKey, record);
     return waitForInflightRecord(record, signal);
   }
 
   async function getContentChunkAsync(filePath, preprocessOptions, chunkIdx, requestOptions = {}) {
+    if (illustratedBundleService?.isComicArchive?.(filePath)) {
+      const signal = requestOptions?.signal;
+      signal?.throwIfAborted();
+      const entry = requestOptions?.comicEntry || (await illustratedBundleService.loadComic(filePath)).entry;
+      signal?.throwIfAborted();
+      const totalChunks = getTotalChunks(entry), requested = parseInt(chunkIdx, 10) || 1;
+      const currentChunk = requested === -1 ? totalChunks : Math.max(1, Math.min(totalChunks, requested));
+      const range = await getChunkByLineAsync(entry, currentChunk, { signal });
+      return { ...range, currentChunk, totalChunks, textHash:entry.textHash, statSig:entry.statSig };
+    }
+    if (illustratedBundleService?.isIllustratedBundle(filePath)) filePath = await illustratedBundleService.materialize(filePath);
+    if (epubContentService?.isConvertedBookPath(filePath)) filePath = await epubContentService.materialize(filePath);
     const requestFlags = requestOptions && typeof requestOptions === 'object' ? requestOptions : {};
     const signal = requestFlags.signal || null;
     assertNotAborted(signal);
@@ -1263,14 +1179,17 @@ function createContentService(options = {}) {
     assertNotAborted(signal);
     const requestedChunk = parseInt(chunkIdx, 10) || 1;
     if (requestedChunk >= 1) {
-      const diskPayload = await readChunkPayloadFromDisk(filePath, sig, optionKey, requestedChunk);
-      if (diskPayload) return diskPayload;
+      const resident=fileCache.get(filePath+'::'+optionKey);
+      const memoryHit=resident?.storage==='memory'&&resident.statSig===sig&&Date.now()-resident.time<FILE_CACHE_TTL;
+      const diskPayload = memoryHit ? null : await readChunkPayloadFromDisk(filePath, sig, optionKey, requestedChunk);
+      assertNotAborted(signal);
+      if (diskPayload) {if(!searchScan&&requestFlags.priority!=='prefetch'&&/\.txt$/i.test(filePath))rememberWarmupHint(filePath,options);return diskPayload;}
     } else {
       metrics.chunkPayloadCacheBypasses += 1;
       metrics.lastChunkPayloadCacheBypassReason = 'non-positive or last chunk request requires totalChunks';
     }
 
-    const entry = await getCachedFileEntryAsync(filePath, options, { signal, statSig:sig });
+    const entry = await getCachedFileEntryAsync(filePath, options, { signal, statSig:sig, priority:requestFlags.priority==='warmup'?'warmup':searchScan?'search':requestFlags.priority==='prefetch'?'prefetch':'foreground' });
     assertNotAborted(signal);
     const totalChunks = getTotalChunks(entry);
     const index = requestedChunk === -1 ? totalChunks : Math.max(1, Math.min(totalChunks, requestedChunk));
@@ -1297,6 +1216,7 @@ function createContentService(options = {}) {
     } else {
       void writeChunkPayloadToDisk(filePath, entry.statSig || sig, optionKey, index, payload);
     }
+    if(!searchScan&&requestFlags.priority!=='prefetch'&&/\.txt$/i.test(filePath))rememberWarmupHint(filePath,options);
     return payload;
   }
 
@@ -1340,17 +1260,6 @@ function createContentService(options = {}) {
     invalidNormalizedCacheKeys.clear();
   }
 
-  function getChunkByLine(textOrEntry, chunkIdx) {
-    const entry = typeof textOrEntry === 'string'
-      ? { storage: 'memory', text: textOrEntry, chunkBounds: buildChunkBounds(textOrEntry) }
-      : textOrEntry;
-    const range = getEntryChunkRange(entry, chunkIdx);
-    const content = entry && entry.storage === 'disk'
-      ? readNormalizedRangeSync(entry, range.start, range.end, chunkIdx)
-      : String(entry && entry.text || '').slice(range.start, range.end);
-    return { content, start: range.start, end: range.end };
-  }
-
   async function getChunkByLineAsync(textOrEntry, chunkIdx, requestOptions = {}) {
     const entry = typeof textOrEntry === 'string'
       ? { storage: 'memory', text: textOrEntry, chunkBounds: buildChunkBounds(textOrEntry) }
@@ -1384,6 +1293,25 @@ function createContentService(options = {}) {
     if (textOrEntry && Number.isSafeInteger(Number(textOrEntry.totalChars))) return Math.max(0, Number(textOrEntry.totalChars) || 0);
     if (typeof textOrEntry === 'string') return textOrEntry.length;
     return String(textOrEntry && textOrEntry.text || '').length;
+  }
+
+  async function warmFirstChunk(filePath, signal, {shouldYield=()=>false}={}) {
+    const checkpoint=()=>{assertNotAborted(signal);if(shouldYield())throw Object.assign(new Error('Foreground activity'),{code:'CONTENT_WARMUP_DEFERRED'});};
+    checkpoint();
+    if (!contentWorkerPool) return false;
+    const before = await statSignatureAsync(filePath, signal);
+    if (getStatSizeFromSignature(before) < 1024 * 1024 || !shouldUseNormalizedDiskCache(before)) return false;
+    checkpoint();
+    const options = normalizePreprocessOptions(getWarmupHint(filePath)?.options||{});
+    const optionKey = serializePreprocessOptions(options);
+    if (await readChunkPayloadFromDisk(filePath, before, optionKey, 1)) return false;
+    checkpoint();
+    const payload = await getContentChunkAsync(filePath, options, 1, { signal, searchScan:true, priority:'warmup' });
+    // Do not kill an in-flight shared worker. Yield before a new I/O phase.
+    checkpoint();
+    if (payload.statSig !== before || await statSignatureAsync(filePath, signal) !== before) return false;
+    checkpoint();
+    return writeChunkPayloadToDisk(filePath, before, optionKey, 1, payload);
   }
 
   function getCacheStatus() {
@@ -1422,6 +1350,7 @@ function createContentService(options = {}) {
       normalizedContentCacheDir: NORMALIZED_CONTENT_DIR,
       normalizedContentCachePass: NORMALIZED_CONTENT_CACHE_PASS,
       streamingNormalizedContentBuildPass: STREAMING_NORMALIZED_CONTENT_BUILD_PASS,
+      normalizedContentBlockSegmentationVersion: CONTENT_BLOCK_SEGMENTATION_VERSION,
       normalizedContentEncoding: NORMALIZED_CONTENT_ENCODING,
       normalizationAlgorithmVersion: NORMALIZATION_ALGORITHM_VERSION,
       chunkIndexAlgorithmVersion: CHUNK_INDEX_ALGORITHM_VERSION,
@@ -1438,6 +1367,24 @@ function createContentService(options = {}) {
     };
   }
 
+  function getRuntimeMemoryStatus() {
+    const worker = contentWorkerPool && typeof contentWorkerPool.getStatus === 'function' ? contentWorkerPool.getStatus() : {};
+    return {
+      pass:'v858-content-runtime-memory-status-pass',
+      fileCacheEntries:fileCache.size || 0,
+      fileCacheBytes:fileCacheState.totalBytes || 0,
+      fileCacheInflightEntries:fileCacheInflight.size || 0,
+      statSignatureInflightEntries:statSignatureInflight.size || 0,
+      chunkPayloadWritesInflight:chunkPayloadWriteInflight.size || 0,
+      chunkIndexPending:dirtyChunkIndexes.size || 0,
+      invalidNormalizedCacheEntries:invalidNormalizedCacheKeys.size || 0,
+      workers:Math.max(0, Number(worker.workers) || 0),
+      activeWorkers:Math.max(0, Number(worker.activeTasks) || 0),
+      queuedWorkerTasks:Math.max(0, Number(worker.queuedTasks) || 0),
+      terminatingWorkers:Math.max(0, Number(worker.terminatingWorkers) || 0)
+    };
+  }
+
   function invalidatePathCaches(filePath) {
     try { clearFileCachePath(filePath); } catch (e) {}
     try { clearChunkIndexCachePath(filePath); } catch (e) {}
@@ -1448,10 +1395,12 @@ function createContentService(options = {}) {
     return Promise.resolve({ closed:true, workersTerminated:0, terminationFailures:0, pass:CONTENT_ENTRY_WORKER_POOL_PASS });
   }
 
-  return {
+  const api = {
     assertTextFileSizeAllowed,
     maxTextFileBytes: MAX_TEXT_FILE_BYTES,
     normalizePreprocessOptions,
+    warmFirstChunk,
+    getWarmupHint,
     parsePreprocessOptionsFromQuery,
     serializePreprocessOptions,
     formatNovelText,
@@ -1470,8 +1419,12 @@ function createContentService(options = {}) {
     invalidatePathCaches,
     closeWorkerPool,
     flushChunkIndexWrites,
-    getCacheStatus
+    getCacheStatus,
+    getRuntimeMemoryStatus
   };
+  const chapters=createInternalChapterService({contentService:api,cacheDir:path.join(path.dirname(CHUNK_PAYLOAD_DIR),'internal-chapters')});
+  api.getInternalChapterIndexAsync=(filePath,prefs,requestOptions)=>chapters.get(filePath,normalizePreprocessOptions(prefs),requestOptions);
+  return api;
 }
 
-module.exports = { createContentService, CONTENT_RANGE_READ_PASS, CONTENT_CHUNK_INTEGRITY_PASS, CONTENT_ASYNC_SOURCE_IO_PASS, CONTENT_STAT_INFLIGHT_DEDUPE_PASS, NORMALIZED_CONTENT_CACHE_PASS, CONTENT_CACHE_IO_DIAGNOSTICS_PASS, CONTENT_CACHE_STRATEGY_ADJUSTMENT_PASS, CONTENT_LARGE_TEXT_CHUNK_BOUNDARY_PASS, CONTENT_LARGE_FILE_CHUNK_CACHE_PASS, CONTENT_SEARCH_SCAN_LOAD_MITIGATION_PASS, CONTENT_SERVER_WORKER_POOL_PASS, CONTENT_REQUEST_ABORT_PASS, CONTENT_WORKER_RESOURCE_BUDGET_PASS, CONTENT_WORKER_UNAVAILABLE_FAIL_CLOSED_PASS, MAX_TEXT_FILE_BYTES_PASS };
+module.exports = { createSourceStatError, CONTENT_SOURCE_STAT_ERROR_PASS, createContentService, CONTENT_RANGE_READ_PASS, CONTENT_CHUNK_INTEGRITY_PASS, CONTENT_ASYNC_SOURCE_IO_PASS, CONTENT_STAT_INFLIGHT_DEDUPE_PASS, NORMALIZED_CONTENT_CACHE_PASS, CONTENT_CACHE_IO_DIAGNOSTICS_PASS, CONTENT_CACHE_STRATEGY_ADJUSTMENT_PASS, CONTENT_LARGE_TEXT_CHUNK_BOUNDARY_PASS, CONTENT_LARGE_FILE_CHUNK_CACHE_PASS, CONTENT_SEARCH_SCAN_LOAD_MITIGATION_PASS, CONTENT_SERVER_WORKER_POOL_PASS, CONTENT_REQUEST_ABORT_PASS, CONTENT_WORKER_RESOURCE_BUDGET_PASS, CONTENT_WORKER_UNAVAILABLE_FAIL_CLOSED_PASS, MAX_TEXT_FILE_BYTES_PASS };

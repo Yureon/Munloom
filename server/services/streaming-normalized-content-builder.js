@@ -10,6 +10,8 @@ const {
   hashNormalizedChunkBuffer,
   serializeNormalizedCacheMetadata
 } = require('./normalized-content-cache');
+const { compactBlockRanges, CONTENT_BLOCK_SEGMENTATION_VERSION } = require('./content-block-segmentation');
+const { normalizeDecodedText, splitDenseText, trySplitDenseText } = require('./content-text-preprocessing');
 
 const STREAMING_NORMALIZED_CONTENT_BUILD_PASS = 'v571-streaming-normalized-content-build-pass';
 const DEFAULT_SOURCE_SAMPLE_BYTES = 64 * 1024;
@@ -208,8 +210,11 @@ class DurableNormalizedTextWriter {
     this.pendingHighSurrogate = '';
     this.pendingWrite = '';
     this.chunkHashes = [];
+    this.chunkBlockRanges = [];
     this.chunkBounds = new StreamingChunkBounds(chunkSize, chunkBoundaryLookahead, (chunkText) => {
-      this.chunkHashes.push(hashNormalizedChunkBuffer(Buffer.from(chunkText, NORMALIZED_CONTENT_ENCODING)));
+      const bytes = Buffer.from(chunkText, NORMALIZED_CONTENT_ENCODING);
+      this.chunkHashes.push(hashNormalizedChunkBuffer(bytes));
+      this.chunkBlockRanges.push(compactBlockRanges(chunkText, null, bytes));
     });
   }
 
@@ -269,12 +274,15 @@ class DurableNormalizedTextWriter {
     const chunkBounds = this.chunkBounds.finish();
     if (!this.chunkHashes.length && chunkBounds.length === 1 && chunkBounds[0][0] === 0 && chunkBounds[0][1] === 0) {
       this.chunkHashes.push(hashNormalizedChunkBuffer(Buffer.alloc(0)));
+      this.chunkBlockRanges.push([[0, 0]]);
     }
     return {
       totalChars: this.totalChars,
       totalChunks: chunkBounds.length,
       chunkBounds,
       chunkHashes: this.chunkHashes.slice(),
+      chunkBlockRanges: this.chunkBlockRanges.map(ranges => ranges.map(pair => pair.slice())),
+      blockSegmentationVersion: CONTENT_BLOCK_SEGMENTATION_VERSION,
       chunkHashAlgorithm: NORMALIZED_CHUNK_HASH_ALGORITHM,
       textHash: this.hash.digest('hex')
     };
@@ -623,8 +631,7 @@ class StreamingNovelPreprocessor {
       this.pendingCarriageReturn = true;
     }
     // Preserve the legacy contract: normalize CRLF/CR before removing zero-width characters.
-    text = text.replace(/\r\n?/g, '\n');
-    text = text.replace(/[\u200B-\u200D\u2060]/g, '').replace(/\t/g, '  ');
+    text = normalizeDecodedText(text);
     let start = 0;
     for (;;) {
       const newline = text.indexOf('\n', start);
@@ -727,15 +734,17 @@ class StreamingNovelPreprocessor {
     }
     this.startPreFinalElement();
     this.newlineStream.writeLargeLine((emit) => {
-      let previousOne = '';
-      let previousTwo = '';
+      let previousCode = 0;
       spool.forEachChunk(totalChars, (chunk) => {
         if (!this.options.splitDense) {
           emit(chunk);
-          if (chunk.length) {
-            previousTwo = chunk.length > 1 ? chunk.charAt(chunk.length - 2) : previousOne;
-            previousOne = chunk.charAt(chunk.length - 1);
-          }
+          return;
+        }
+        const accelerated = trySplitDenseText(chunk, previousCode);
+        if (accelerated) {
+          this.stats.splitDenseSentences += accelerated.count;
+          if (chunk.length) previousCode = chunk.charCodeAt(chunk.length - 1);
+          emit(accelerated.text);
           return;
         }
         let output = '';
@@ -745,16 +754,13 @@ class StreamingNovelPreprocessor {
           const target = (code >= 0xAC00 && code <= 0xD7A3)
             || (code >= 0x41 && code <= 0x5A)
             || code === 0x22 || code === 0x27 || code === 0x28 || code === 0x5B;
-          const previousOneCode = previousOne ? previousOne.charCodeAt(0) : 0;
-          const denseBoundary = previousOneCode === 0x2E || previousOneCode === 0x21 || previousOneCode === 0x3F || previousOneCode === 0x2026
-            || (previousOneCode === 0x2E && (previousTwo === '다' || previousTwo === '요' || previousTwo === '죠' || previousTwo === '니'));
+          const denseBoundary = previousCode === 0x2E || previousCode === 0x21 || previousCode === 0x3F || previousCode === 0x2026;
           if (target && denseBoundary) {
             output += ' ';
             this.stats.splitDenseSentences += 1;
           }
           output += current;
-          previousTwo = previousOne;
-          previousOne = current;
+          previousCode = code;
           if (output.length >= 64 * 1024) {
             emit(output);
             output = '';
@@ -781,12 +787,7 @@ class StreamingNovelPreprocessor {
       }
     }
     this.retainedLineCount += 1;
-    if (this.options.splitDense) {
-      line = line.replace(/([.!?…]|[다요죠니다]\.)((?:[가-힣A-Z"'(\[]))/g, (match, a, b) => {
-        this.stats.splitDenseSentences += 1;
-        return a + ' ' + b;
-      });
-    }
+    if (this.options.splitDense) line = splitDenseText(line, this.stats);
     if (this.options.dialogueBreak) {
       const dialogueTrimmed = line.trim();
       if (dialogueTrimmed && dialogueTrimmed.length >= 24) {
@@ -801,8 +802,9 @@ class StreamingNovelPreprocessor {
           });
       }
     }
-    const parts = line.split('\n');
-    for (const part of parts) this.acceptChapterLine(part);
+    // Without inserted dialogue breaks this is already a single decoded line.
+    if (!line.includes('\n')) this.acceptChapterLine(line);
+    else for (const part of line.split('\n')) this.acceptChapterLine(part);
   }
 
   acceptChapterLine(line) {
@@ -958,6 +960,7 @@ async function buildStreamingNormalizedContentCache(payload = {}) {
       formatStats: built.formatStats,
       chunkBounds: built.chunkBounds,
       chunkHashes: built.chunkHashes,
+      chunkBlockRanges: built.chunkBlockRanges,
       builderPass: STREAMING_NORMALIZED_CONTENT_BUILD_PASS,
       buildMode: 'streaming'
     });
@@ -987,6 +990,8 @@ async function buildStreamingNormalizedContentCache(payload = {}) {
       totalChunks: built.totalChunks,
       chunkBounds: built.chunkBounds,
       chunkHashes: built.chunkHashes,
+      chunkBlockRanges: built.chunkBlockRanges,
+      blockSegmentationVersion: built.blockSegmentationVersion,
       chunkHashAlgorithm: built.chunkHashAlgorithm,
       textHash: built.textHash,
       formatStats: built.formatStats,

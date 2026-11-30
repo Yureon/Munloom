@@ -1,6 +1,6 @@
 const { createAsyncSafeRouter } = require('../utils/async-route');
 
-function createRecoveryRouter({ recoveryService, setNoStore, requireOwnerSession = (req, res, next) => next() } = {}) {
+function createRecoveryRouter({ recoveryService, setNoStore, requireOwnerSession = (_req, res) => res.status(403).json({ok:false,error:'owner_session_required'}) } = {}) {
   if (!recoveryService) throw new Error('recoveryService is required');
   if (typeof setNoStore !== 'function') throw new Error('setNoStore is required');
   if (typeof requireOwnerSession !== 'function') throw new Error('requireOwnerSession is required');

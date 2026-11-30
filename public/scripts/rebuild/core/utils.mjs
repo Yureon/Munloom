@@ -1,4 +1,4 @@
-export const REBUILD_VERSION = 'rebuild-v769';
+export const REBUILD_VERSION = 'rebuild-v1222';
 export const CREATE_EL_SAFE_HTML_PASS = 'v531-create-el-safe-html-allowlist-pass';
 
 export function $(selector, root = document) {
@@ -17,6 +17,19 @@ export function clamp(value, min, max) {
   const n = Number(value);
   if (!Number.isFinite(n)) return min;
   return Math.min(max, Math.max(min, n));
+}
+
+export function getPreprocessSignature(preprocess = {}) {
+  const p = preprocess || {};
+  return [
+    ['removeNoise', p.removeNoise],
+    ['chapterSpacing', p.chapterSpacing],
+    ['collapseBreaks', p.collapseBreaks],
+    ['splitDense', p.splitDense],
+    ['dialogueBreak', p.dialogueBreak],
+    ['paragraphOptimize', p.paragraphOptimize],
+    ['aggressive', p.aggressive]
+  ].map(([key, value]) => `${key}:${value ? 1 : 0}`).join('|');
 }
 
 export function escapeHtml(value) {

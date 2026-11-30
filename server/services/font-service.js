@@ -28,6 +28,7 @@ function createFontService({
   legacyFontDir,
   legacyFontMetaPath,
   userDataDir,
+  getFontPermissions = () => ({}),
   now = () => Date.now(),
   logger = console
 } = {}) {
@@ -361,12 +362,20 @@ function createFontService({
       });
   }
 
-  function getLimits() {
+  function getLimits(scope) {
+    const grants = getFontPermissions(resolveFontScope(scope)) || {};
     return {
-      maxFileBytes: FONT_FILE_MAX_BYTES,
-      maxFiles: FONT_LIBRARY_MAX_FILES,
-      maxTotalBytes: FONT_LIBRARY_MAX_TOTAL_BYTES
+      maxFileBytes: grants.fontFileSizeUnlimited === true ? null : FONT_FILE_MAX_BYTES,
+      maxFiles: grants.fontCountUnlimited === true ? null : FONT_LIBRARY_MAX_FILES,
+      maxTotalBytes: grants.fontStorageUnlimited === true ? null : FONT_LIBRARY_MAX_TOTAL_BYTES
     };
+  }
+
+  function assertUploadLimits(scope, bytes, usage = null) {
+    const limits = getLimits(scope);
+    if (limits.maxFileBytes !== null && bytes > limits.maxFileBytes) throw createHttpError(400, 'font file too large');
+    if (usage && limits.maxFiles !== null && usage.count >= limits.maxFiles) throw createHttpError(409, 'font library full');
+    if (usage && limits.maxTotalBytes !== null && usage.totalBytes + bytes > limits.maxTotalBytes) throw createHttpError(409, 'font library storage exceeded');
   }
 
   function getFontListResponse(scope) {
@@ -376,7 +385,7 @@ function createFontService({
     return {
       items: items.map(x => ({ name: x.name, family: x.family, filename: x.filename, size: Number(x.size) || 0, url: x.url || getFontLibraryItemUrl(x.filename) })),
       usage,
-      limits: getLimits(),
+      limits: getLimits(scoped),
       scope: { ownerId: scoped.ownerId, userScoped: scoped.userScoped },
       pass: USER_FONT_LIBRARY_SCOPE_PASS
     };
@@ -399,15 +408,14 @@ function createFontService({
     if (!ALLOWED_FONT_EXTENSIONS.has(ext)) throw createHttpError(400, 'invalid font extension');
     if (!bodyBuffer || !bodyBuffer.length) throw createHttpError(400, 'empty file');
     const buffer = Buffer.from(bodyBuffer);
-    if (buffer.length > FONT_FILE_MAX_BYTES) throw createHttpError(400, 'font file too large');
+    assertUploadLimits(scope, buffer.length);
     const detectedMagic = detectFontMagic(buffer);
     if (!detectedMagic || detectedMagic !== ext.slice(1)) throw createHttpError(400, 'font signature mismatch');
 
     const scoped = ensureFontStorageReady(scope);
     const existingItems = listAvailableFontLibraryItems(scoped);
     const usage = scanFontDiskUsageSync(scoped);
-    if (usage.count >= FONT_LIBRARY_MAX_FILES) throw createHttpError(409, 'font library full');
-    if ((usage.totalBytes + buffer.length) > FONT_LIBRARY_MAX_TOTAL_BYTES) throw createHttpError(409, 'font library storage exceeded');
+    assertUploadLimits(scoped, buffer.length, usage);
 
     const safeBase = safeFontName(path.basename(filename, ext)) || 'font';
     const family = (familyHeader || safeBase || 'Custom Font').slice(0, 80);
@@ -441,7 +449,7 @@ function createFontService({
       family: normalizedFamily,
       filename: outName,
       size: buffer.length,
-      limits: getLimits(),
+      limits: getLimits(scoped),
       scope: { ownerId: scoped.ownerId, userScoped: scoped.userScoped },
       pass: USER_FONT_LIBRARY_SCOPE_PASS,
       url: getFontLibraryItemUrl(outName)
@@ -584,7 +592,7 @@ function createFontService({
     return {
       items:items.map(item => ({ name:item.name, family:item.family, filename:item.filename, size:Number(item.size) || 0, url:item.url || getFontLibraryItemUrl(item.filename) })),
       usage:getFontLibraryUsage(items),
-      limits:getLimits(),
+      limits:getLimits(scoped),
       scope:{ ownerId:scoped.ownerId, userScoped:scoped.userScoped },
       pass:USER_FONT_LIBRARY_SCOPE_PASS
     };
@@ -599,15 +607,14 @@ function createFontService({
       if (!ALLOWED_FONT_EXTENSIONS.has(ext)) throw createHttpError(400, 'invalid font extension');
       if (!bodyBuffer || !bodyBuffer.length) throw createHttpError(400, 'empty file');
       const buffer = Buffer.from(bodyBuffer);
-      if (buffer.length > FONT_FILE_MAX_BYTES) throw createHttpError(400, 'font file too large');
+      assertUploadLimits(scoped, buffer.length);
       const detectedMagic = detectFontMagic(buffer);
       if (!detectedMagic || detectedMagic !== ext.slice(1)) throw createHttpError(400, 'font signature mismatch');
 
       await ensureFontStorageReadyAsync(scoped);
       const existingItems = await listAvailableFontLibraryItemsAsync(scoped);
       const usage = await scanFontDiskUsageAsync(scoped);
-      if (usage.count >= FONT_LIBRARY_MAX_FILES) throw createHttpError(409, 'font library full');
-      if (usage.totalBytes + buffer.length > FONT_LIBRARY_MAX_TOTAL_BYTES) throw createHttpError(409, 'font library storage exceeded');
+      assertUploadLimits(scoped, buffer.length, usage);
 
       const safeBase = safeFontName(path.basename(filename, ext)) || 'font';
       const normalizedFamily = String((familyHeader || safeBase || 'Custom Font').slice(0, 80)).trim() || 'Custom Font';
@@ -625,6 +632,9 @@ function createFontService({
         await handle.sync();
         await handle.close();
         handle = null;
+        // Recheck after receiving/writing the body and waiting in the per-user
+        // mutation queue, so a revoked exemption cannot commit a new font.
+        assertUploadLimits(scoped, buffer.length, usage);
         await durableRenameAsync(tempPath, outPath);
         list.push({ name:normalizedFamily, family:normalizedFamily, filename:outName, size:buffer.length, createdAt:now() });
         await saveFontMetaAsync(list, scoped);
@@ -640,7 +650,7 @@ function createFontService({
         family:normalizedFamily,
         filename:outName,
         size:buffer.length,
-        limits:getLimits(),
+        limits:getLimits(scoped),
         scope:{ ownerId:scoped.ownerId, userScoped:scoped.userScoped },
         pass:USER_FONT_LIBRARY_SCOPE_PASS,
         url:getFontLibraryItemUrl(outName)
@@ -710,7 +720,9 @@ function createFontService({
         const noFollow = Number(fs.constants.O_NOFOLLOW) || 0;
         handle = await fs.promises.open(candidate, fs.constants.O_RDONLY | noFollow);
         const stat = await handle.stat();
-        if (!stat.isFile() || stat.size < 1 || stat.size > FONT_FILE_MAX_BYTES) {
+        // Files accepted under a previous exemption remain readable after it
+        // is revoked. Quotas govern new uploads, not existing personal fonts.
+        if (!stat.isFile() || stat.size < 1) {
           await handle.close();
           handle = null;
           continue;

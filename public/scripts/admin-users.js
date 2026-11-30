@@ -24,15 +24,19 @@
   var lines = core.lines || function(v){ return String(v || '').split(/\r?\n/).map(function(x){ return x.trim(); }).filter(Boolean); };
   var uniq = core.uniq || function(a){ var s = {}, o = []; (a || []).forEach(function(v){ v = String(v || '').trim(); if (v && !s[v]) { s[v] = 1; o.push(v); } }); return o.sort(); };
   var api = core.createJsonApi ? core.createJsonApi() : null;
+  void import('/scripts/server-restart-client.mjs').then(function(module){module.bindServerRestartButton({button:document.getElementById('owner-server-restart-btn'),status:document.getElementById('owner-server-restart-status'),get:function(url,opt){return api.fetchJson(url,opt);},post:function(url,body,opt){return api.fetchJson(url,Object.assign({},opt,{method:'POST',body:JSON.stringify(body)}));}});}).catch(function(){});
   var editSnapshot = Object.create(null);
   var editHydrating = false;
   var createSnapshot = Object.create(null);
   var createHydrating = false;
   var createDraftTimer = 0;
   var CREATE_DRAFT_KEY = 'txt_reader_admin_create_user_draft_v741';
-  var EDIT_FIELDS = ['edit-enabled','edit-access-mode','edit-folders','edit-move-folders','edit-delete-folders','edit-full-search','edit-metadata-access'];
-  var CREATE_FIELDS = ['create-username','create-password','create-access-mode','create-folders','create-move-folders','create-delete-folders','create-full-search','create-metadata-access'];
-  var CREATE_PERSIST_FIELDS = ['create-username','create-access-mode','create-folders','create-move-folders','create-delete-folders','create-full-search','create-metadata-access'];
+  var EDIT_FIELDS = ['edit-enabled','edit-access-mode','edit-folders','edit-move-folders','edit-delete-folders','edit-full-search','edit-metadata-access','edit-sub-admin'];
+  var CREATE_FIELDS = ['create-username','create-password','create-access-mode','create-folders','create-move-folders','create-delete-folders','create-full-search','create-metadata-access','create-sub-admin'];
+  var CREATE_PERSIST_FIELDS = ['create-username','create-access-mode','create-folders','create-move-folders','create-delete-folders','create-full-search','create-metadata-access','create-sub-admin'];
+  EDIT_FIELDS=EDIT_FIELDS.concat(window.AdminFeaturePermissions.fieldIds('edit'));
+  CREATE_FIELDS=CREATE_FIELDS.concat(window.AdminFeaturePermissions.fieldIds('create'));
+  CREATE_PERSIST_FIELDS=CREATE_PERSIST_FIELDS.concat(window.AdminFeaturePermissions.fieldIds('create'));
   var USER_LIST_UX_PASS = 'v746-owner-user-list-filter-pass';
 
   function log(v){ if (output) output.textContent = typeof v === 'string' ? v : JSON.stringify(v, null, 2); if (v instanceof Error || (v && typeof v === 'object' && (v.error || (v.status && Number(v.status) >= 400)))) notify((v && (v.message || v.error)) || String(v), 'error'); }
@@ -56,7 +60,7 @@
   function csrf(){ return api && api.refreshCsrf ? api.refreshCsrf() : jf('/api/csrf'); }
   function fieldValue(id){ var el = $(id); if (!el) return null; return (el.type === 'checkbox') ? !!el.checked : String(el.value || ''); }
   function takeEditSnapshot(){ var next = Object.create(null); EDIT_FIELDS.forEach(function(id){ next[id] = fieldValue(id); }); editSnapshot = next; updateEditDirtyUi(); return next; }
-  function takeCreateSnapshot(){ var next = Object.create(null); CREATE_FIELDS.forEach(function(id){ next[id] = fieldValue(id); }); createSnapshot = next; updateCreateDirtyUi(); return next; }
+  function takeCreateSnapshot(){ window.AdminFeaturePermissions.sync('create'); var next = Object.create(null); CREATE_FIELDS.forEach(function(id){ next[id] = fieldValue(id); }); createSnapshot = next; updateCreateDirtyUi(); return next; }
   function isCreateDirty(){ if (createHydrating || !$('create-form')) return false; return CREATE_FIELDS.some(function(id){ return fieldValue(id) !== createSnapshot[id]; }); }
   function updateCreateDirtyUi(){ var dirty = isCreateDirty(); var form = $('create-form'), indicator = $('create-dirty-indicator'); if (form) form.dataset.dirty = dirty ? 'true' : 'false'; if (indicator) indicator.hidden = !dirty; return dirty; }
   function createDraftPayload(){ var draft = { version:1, savedAt:Date.now(), fields:{} }; CREATE_PERSIST_FIELDS.forEach(function(id){ draft.fields[id] = fieldValue(id); }); return draft; }
@@ -146,6 +150,7 @@
       if (access === 'folders' && a.mode !== 'folders') return false;
       if (access === 'none' && a.mode !== 'none') return false;
       if (access === 'metadata' && p.metadataAccess !== true) return false;
+      if (access === 'subadmin' && p.subAdmin !== true) return false;
       return true;
     });
     filtered.sort(function(left, right){
@@ -174,7 +179,8 @@
     $('edit-title').textContent = u.username + ' 편집'; $('edit-user-id').value = u.id; $('edit-enabled').checked = u.enabled !== false;
     var a = u.libraryAccess || { mode:'none', folders:[] }; $('edit-access-mode').value = a.mode || 'none'; $('edit-folders').value = (a.folders || []).join('\n');
     var m = u.folderMutationAccess || { moveFolders:[], deleteFolders:[] }; $('edit-move-folders').value = (m.moveFolders || []).join('\n'); $('edit-delete-folders').value = (m.deleteFolders || []).join('\n');
-    if ($('edit-full-search')) $('edit-full-search').checked = !u.appPermissions || u.appPermissions.fullSearch !== false; if ($('edit-metadata-access')) $('edit-metadata-access').checked = !!(u.appPermissions && u.appPermissions.metadataAccess === true);
+    window.AdminFeaturePermissions.fill('edit',u.appPermissions);
+    if ($('edit-full-search')) $('edit-full-search').checked = !u.appPermissions || u.appPermissions.fullSearch !== false; if ($('edit-metadata-access')) $('edit-metadata-access').checked = !!(u.appPermissions && u.appPermissions.metadataAccess === true); if ($('edit-sub-admin')) $('edit-sub-admin').checked = !!(u.appPermissions && u.appPermissions.subAdmin === true); window.AdminFeaturePermissions.sync('edit');
     $('reset-password').value = '';
     if (!opts.preserveCredential) { if ($('temporary-password-output')) { $('temporary-password-output').textContent = '임시 비밀번호는 발급 응답에 한 번만 표시됩니다.'; delete $('temporary-password-output').dataset.secretValue; } if ($('copy-temporary-password-btn')) $('copy-temporary-password-btn').hidden = true; }
     syncEditPermission(); renderPickers(); editHydrating = false; takeEditSnapshot(); if (window.AdminUserFormWorkflow && window.AdminUserFormWorkflow.refresh) window.AdminUserFormWorkflow.refresh('edit'); loadUserStateSnapshots(u.id).catch(log);
@@ -187,7 +193,8 @@
   }
   function refresh(opts){
     opts = opts || {};
-    return jf('/api/admin/users/status').then(function(s){ log(s); return Promise.all([jf('/api/admin/users'), jf('/api/admin/library-tree').catch(function(e){ log(e); return { libraryTree:{ flattened:[] } }; })]); }).then(function(all){
+    var requestOptions = { timeoutMs:90000 };
+    return jf('/api/admin/users/status',requestOptions).then(function(s){ log(s); return Promise.all([jf('/api/admin/users',requestOptions), jf('/api/admin/library-tree',requestOptions).catch(function(e){ log(e); return { libraryTree:{ flattened:[] } }; })]); }).then(function(all){
       users = all[0].users || []; folderTree = (all[1].libraryTree && all[1].libraryTree.flattened) || []; renderUsers(); renderPickers(); loadSignupCodes().catch(log); loadSiteLanguages().catch(log);
       if (selectedUser) { var u = users.find(function(x){ return x.id === selectedUser.id; }); if (u) { selectedUser = u; if (!opts.preserveEdit) fillEdit(u, { preserveCredential:!!opts.preserveCredential }); } }
       return all;
@@ -212,6 +219,27 @@
   if ($('create-form')) { $('create-form').addEventListener('input', function(){ updateCreateDirtyUi(); persistCreateDraft(); }); $('create-form').addEventListener('change', function(){ updateCreateDirtyUi(); persistCreateDraft(); }); takeCreateSnapshot(); restoreCreateDraft(); }
   window.addEventListener('beforeunload', function(event){ if (!isEditDirty() && !isCreateDirty()) return; event.preventDefault(); event.returnValue = ''; });
   if ($('refresh-btn')) $('refresh-btn').onclick = function(){ requestRefresh(this).catch(function(err){ log(err); notify(err && (err.message || err.error) || String(err), 'error'); }); };
+  if ($('owner-library-refresh-btn')) $('owner-library-refresh-btn').onclick = async function(){
+    var button = this; button.disabled = true; notify('라이브러리 전체 스캔을 시작합니다.', 'info');
+    try {
+      await jf('/api/library/refresh', { method:'POST', body:'{}' });
+      var pollRuntime = await import('/scripts/rebuild/core/foreground-poll.mjs');
+      var lastPhase = 'scanning';
+      var result = await pollRuntime.pollForegroundStatus({
+        readStatus: function(options){ return jf('/api/library/refresh/status', options); },
+        onStatus: function(result){
+        if (result.pending && result.phase !== lastPhase) {
+          lastPhase = result.phase;
+          if (lastPhase === 'preparing') notify('파일 검사 완료 · 서재 카드 목록을 준비하고 저장하는 중입니다.', 'info');
+        }
+        }
+      });
+      if (result && result.pending) { notify('서버에서 갱신을 계속 진행하고 있습니다. 갱신 버튼으로 진행 상태를 다시 확인할 수 있습니다.', 'info'); return; }
+      if (result && result.error) throw Error(result.error);
+      notify('라이브러리 갱신 완료 · 작품 ' + Number(result && result.count || 0).toLocaleString() + '개', 'success');
+    } catch (error) { notify('라이브러리 갱신 실패: ' + (error.message || error.error || error), 'error'); }
+    finally { button.disabled = false; }
+  };
   if ($('owner-logout-btn')) $('owner-logout-btn').onclick = function(){ var button=this; confirmDiscardUserWorkspace('저장하지 않은 사용자 작업이 있습니다. 변경을 버리고 로그아웃할까요?', button).then(function(ok){ if (!ok) return; button.disabled = true; jf('/api/logout', { method:'POST', body:'{}' }).catch(function(){ return null; }).finally(function(){ try { localStorage.removeItem('csrf_token'); } catch(_e) {} location.replace('/login.html'); }); }); };
   if ($('admin-diagnostics-btn')) $('admin-diagnostics-btn').onclick = function(){ showAdminSection('ops'); loadAdminDiagnostics().catch(log); };
   if ($('admin-preflight-btn')) $('admin-preflight-btn').onclick = function(){ showAdminSection('ops'); runDeploymentPreflight().catch(log); };

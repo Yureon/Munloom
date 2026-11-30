@@ -205,6 +205,7 @@ function createMetadataBrowserCaptureService(options = {}) {
           normalized.warnings.push(`표지 다운로드 실패: ${clean(error && error.message || error, 300)}`);
         }
       }
+      const finalized = typeof options.finalizeImport === 'function' ? await options.finalizeImport(novel, candidate) : {};
       await store.flush();
       if (pendingCoverAssetId) {
         try {
@@ -214,7 +215,7 @@ function createMetadataBrowserCaptureService(options = {}) {
           normalized.warnings.push(`표지 보호 상태 정리 실패: ${clean(error && error.message || error, 300)}`);
         }
       }
-      return { candidate, provider, evidence:normalized.evidence, warnings:normalized.warnings, pass:METADATA_BROWSER_CAPTURE_PASS };
+      return { ...finalized, candidate, provider, evidence:normalized.evidence, warnings:normalized.warnings, pass:METADATA_BROWSER_CAPTURE_PASS };
     })();
 
     try {

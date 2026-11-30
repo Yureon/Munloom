@@ -1,11 +1,13 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const {resolveTrashRoot}=require('./library-trash-path');
 const { atomicWriteJsonAsync, fsyncDirectoryAsync } = require('../repositories/json-file-store');
 
 const LIBRARY_TRASH_PASS = 'v709-library-trash-pass';
 const LIBRARY_TRASH_USAGE_PASS = 'v710-library-trash-usage-pass';
 const LIBRARY_TRASH_INDEX_PASS = 'v752-library-trash-index-pass';
+const LIBRARY_TRASH_PAGE_SNAPSHOT_PASS = 'v803-library-trash-page-snapshot-pass';
 const LIBRARY_TRASH_SCHEMA = 1;
 const LIBRARY_TRASH_DIRNAME = '.txt-reader-trash';
 const LIBRARY_TRASH_MARKER = '.txt-reader-trash.json';
@@ -13,6 +15,7 @@ const LIBRARY_TRASH_ITEMS_DIR = 'items';
 const LIBRARY_TRASH_META = 'meta.json';
 const LIBRARY_TRASH_USAGE_MAX_ENTRIES = 250000;
 const LIBRARY_TRASH_USAGE_MAX_SCAN_MS = 20000;
+const LIBRARY_TRASH_USAGE_CONCURRENCY = Math.max(1, Math.min(4, Number(process.env.LIBRARY_TRASH_USAGE_CONCURRENCY) || 2));
 const LIBRARY_TRASH_INDEX_FILE = 'trash-index.json';
 const LIBRARY_TRASH_INDEX_COALESCE_MS = 500;
 
@@ -38,10 +41,22 @@ function assertSafeTrashId(value) {
   return id;
 }
 
-function createLibraryTrashStore({ libraryRoot, logger = console } = {}) {
+function throwIfTrashUsageAborted(signal) {
+  if (!signal?.aborted) return;
+  const error = Object.assign(new Error('trash usage scan was cancelled'), {
+    name:'AbortError',
+    code:'FILEOPS_REQUEST_ABORTED',
+    statusCode:499,
+    status:499,
+    pass:LIBRARY_TRASH_USAGE_PASS
+  });
+  throw error;
+}
+
+function createLibraryTrashStore({ libraryRoot, trashPath, logger = console } = {}) {
   if (!libraryRoot) throw new Error('libraryRoot is required');
   const root = path.resolve(libraryRoot);
-  const trashRoot = path.join(root, LIBRARY_TRASH_DIRNAME);
+  const trashRoot = resolveTrashRoot(root,trashPath);
   const markerPath = path.join(trashRoot, LIBRARY_TRASH_MARKER);
   const itemsDir = path.join(trashRoot, LIBRARY_TRASH_ITEMS_DIR);
   const indexPath = path.join(trashRoot, LIBRARY_TRASH_INDEX_FILE);
@@ -52,13 +67,38 @@ function createLibraryTrashStore({ libraryRoot, logger = console } = {}) {
   let indexItemsMtimeMs = 0;
   let indexTimer = null;
   let indexWritePromise = null;
+  let indexRevision = 0;
+  let sortedEntriesRevision = -1;
+  let sortedEntriesCache = [];
 
-  async function validateManagedRoot({ create = false } = {}) {
+  function markIndexChanged() {
+    indexRevision += 1;
+    sortedEntriesRevision = -1;
+    sortedEntriesCache = [];
+  }
+
+  function getSortedEntriesSnapshot() {
+    if (sortedEntriesRevision === indexRevision) return sortedEntriesCache;
+    sortedEntriesCache = [...indexEntries.values()]
+      .sort((a, b) => Number(b.deletedAt || 0) - Number(a.deletedAt || 0) || String(a.id || '').localeCompare(String(b.id || '')));
+    sortedEntriesRevision = indexRevision;
+    return sortedEntriesCache;
+  }
+
+  let rootPreparation=null;
+  async function validateManagedRoot(options={}) {
+    if(rootPreparation)await rootPreparation;
+    if(!options.create)return validateManagedRootUnchecked(options);
+    const task=validateManagedRootUnchecked(options);rootPreparation=task;
+    try{return await task;}finally{if(rootPreparation===task)rootPreparation=null;}
+  }
+  async function validateManagedRootUnchecked({ create = false } = {}) {
     const rootStat = await lstatOrNull(trashRoot);
     if (!rootStat) {
       if (!create) return { exists:false, managed:false };
+      await fs.promises.mkdir(path.dirname(trashRoot),{recursive:true});
       await fs.promises.mkdir(trashRoot, { recursive:false });
-      await fsyncDirectoryAsync(root);
+      await fsyncDirectoryAsync(path.dirname(trashRoot));
       await atomicWriteJsonAsync(markerPath, {
         schemaVersion:LIBRARY_TRASH_SCHEMA,
         pass:LIBRARY_TRASH_PASS,
@@ -72,7 +112,11 @@ function createLibraryTrashStore({ libraryRoot, logger = console } = {}) {
     if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
       throw createTrashError('reserved trash path already exists and is not a managed directory', 'LIBRARY_TRASH_ROOT_CONFLICT', 409);
     }
-    const markerStat = await lstatOrNull(markerPath);
+    let markerStat = await lstatOrNull(markerPath);
+    if(!markerStat && create && trashRoot!==path.join(root,LIBRARY_TRASH_DIRNAME) && !(await fs.promises.readdir(trashRoot)).length){
+      await atomicWriteJsonAsync(markerPath,{schemaVersion:LIBRARY_TRASH_SCHEMA,pass:LIBRARY_TRASH_PASS,managed:true,createdAt:Date.now()});
+      markerStat=await lstatOrNull(markerPath);
+    }
     if (!markerStat || markerStat.isSymbolicLink() || !markerStat.isFile()) {
       throw createTrashError('reserved trash directory already exists without a TXT Reader marker', 'LIBRARY_TRASH_ROOT_CONFLICT', 409);
     }
@@ -164,13 +208,17 @@ function createLibraryTrashStore({ libraryRoot, logger = console } = {}) {
       }
     }
     indexLoaded = true;
+    markIndexChanged();
     await writeIndexNow();
   }
 
   async function ensureIndexFresh() {
     const state = await validateManagedRoot({ create:false });
     if (!state.managed || state.itemsMissing) {
-      indexEntries.clear(); indexLoaded = true; indexItemsMtimeMs = 0; return;
+      const changed = !indexLoaded || indexEntries.size > 0;
+      indexEntries.clear(); indexLoaded = true; indexItemsMtimeMs = 0;
+      if (changed) markIndexChanged();
+      return;
     }
     const mtimeMs = await currentItemsMtimeMs();
     if (!indexLoaded) {
@@ -184,6 +232,7 @@ function createLibraryTrashStore({ libraryRoot, logger = console } = {}) {
           }
           indexItemsMtimeMs = Math.max(0, Number(parsed.itemsMtimeMs) || 0);
           indexLoaded = true;
+          markIndexChanged();
         }
       } catch {}
     }
@@ -203,6 +252,7 @@ function createLibraryTrashStore({ libraryRoot, logger = console } = {}) {
       if (!item.payloadExists) throw createTrashError('trash payload is missing', 'LIBRARY_TRASH_PAYLOAD_MISSING', 409);
       indexEntries.set(item.id, summaryFromEntry(item));
       indexLoaded = true;
+      markIndexChanged();
       indexItemsMtimeMs = await currentItemsMtimeMs();
       scheduleIndexWrite();
       return item;
@@ -234,8 +284,8 @@ function createLibraryTrashStore({ libraryRoot, logger = console } = {}) {
       id,
       type:String(meta.type || 'unknown'),
       title:String(meta.title || '').slice(0, 500),
-      novelId:meta.novelId ? String(meta.novelId).slice(0, 200) : null,
-      episodeId:meta.episodeId ? String(meta.episodeId).slice(0, 200) : null,
+      novelId:require('../utils/library-identifiers').sanitizeLibraryId(meta.novelId)||null,
+      episodeId:require('../utils/library-identifiers').sanitizeLibraryId(meta.episodeId)||null,
       originalRelativePath:normalizeRelativePath(meta.originalRelativePath),
       originalCategoryPath:String(meta.originalCategoryPath || '').slice(0, 2000),
       permissionPath:String(meta.permissionPath || meta.originalCategoryPath || '').slice(0, 2000),
@@ -299,8 +349,24 @@ function createLibraryTrashStore({ libraryRoot, logger = console } = {}) {
 
   async function listEntries() {
     await ensureIndexFresh();
-    return [...indexEntries.values()].map(item => ({ ...item }))
-      .sort((a, b) => Number(b.deletedAt || 0) - Number(a.deletedAt || 0) || a.id.localeCompare(b.id));
+    return getSortedEntriesSnapshot().map(item => ({ ...item }));
+  }
+
+  async function getRevision() {
+    await ensureIndexFresh();
+    return { revision:indexRevision, count:indexEntries.size, pass:LIBRARY_TRASH_PAGE_SNAPSHOT_PASS };
+  }
+
+  async function getEntriesByIds(trashIds = []) {
+    const ids = [];
+    const seen = new Set();
+    for (const value of Array.isArray(trashIds) ? trashIds : []) {
+      let id = '';
+      try { id = assertSafeTrashId(value); } catch { continue; }
+      if (!seen.has(id)) { seen.add(id); ids.push(id); }
+    }
+    await ensureIndexFresh();
+    return ids.map(id => indexEntries.get(id)).filter(Boolean).map(item => ({ ...item }));
   }
 
 
@@ -314,7 +380,8 @@ function createLibraryTrashStore({ libraryRoot, logger = console } = {}) {
     ].join(':');
   }
 
-  async function scanPayloadUsage(item) {
+  async function scanPayloadUsage(item, { signal = null } = {}) {
+    throwIfTrashUsageAborted(signal);
     if (!item?.payloadExists) return { bytes:0, fileCount:0, directoryCount:0, skippedSymlinks:0, exact:false, scannedEntries:0 };
     if (item.payloadIsFile) {
       return { bytes:Math.max(0, Number(item.payloadSizeBytes) || 0), fileCount:1, directoryCount:0, skippedSymlinks:0, exact:true, scannedEntries:1 };
@@ -331,6 +398,7 @@ function createLibraryTrashStore({ libraryRoot, logger = console } = {}) {
     let exact = true;
 
     while (stack.length) {
+      throwIfTrashUsageAborted(signal);
       if (scannedEntries >= LIBRARY_TRASH_USAGE_MAX_ENTRIES || Date.now() - startedAt >= LIBRARY_TRASH_USAGE_MAX_SCAN_MS) {
         exact = false;
         break;
@@ -362,6 +430,7 @@ function createLibraryTrashStore({ libraryRoot, logger = console } = {}) {
         exact = false;
         continue;
       }
+      throwIfTrashUsageAborted(signal);
       for (const child of children) {
         if (!child?.name) continue;
         if (child.isSymbolicLink?.()) {
@@ -375,38 +444,52 @@ function createLibraryTrashStore({ libraryRoot, logger = console } = {}) {
     return { bytes, fileCount, directoryCount, skippedSymlinks, exact, scannedEntries };
   }
 
-  async function getEntryUsage(trashId) {
+  async function getEntryUsage(trashId, { signal = null } = {}) {
+    throwIfTrashUsageAborted(signal);
     const item = await readEntry(trashId);
     const stamp = usageStamp(item);
     const cached = usageCache.get(item.id);
     if (cached && cached.stamp === stamp) return { ...cached.usage, cached:true };
-    const usage = await scanPayloadUsage(item);
+    const usage = await scanPayloadUsage(item, { signal });
     usageCache.set(item.id, { stamp, usage });
     return { ...usage, cached:false };
   }
 
-  async function getUsage(trashIds = []) {
+  async function getUsage(trashIds = [], { signal = null, concurrency = LIBRARY_TRASH_USAGE_CONCURRENCY } = {}) {
     const ids = Array.isArray(trashIds) ? [...new Set(trashIds.map(assertSafeTrashId))] : [];
-    const items = [];
+    throwIfTrashUsageAborted(signal);
+    const items = new Array(ids.length);
     let totalBytes = 0;
     let totalFiles = 0;
     let totalDirectories = 0;
     let exact = true;
-    for (const id of ids) {
-      const usage = await getEntryUsage(id);
-      totalBytes += Math.max(0, Number(usage.bytes) || 0);
-      totalFiles += Math.max(0, Number(usage.fileCount) || 0);
-      totalDirectories += Math.max(0, Number(usage.directoryCount) || 0);
-      exact = exact && usage.exact !== false;
-      items.push({
-        id,
-        sizeBytes:Math.max(0, Number(usage.bytes) || 0),
-        fileCount:Math.max(0, Number(usage.fileCount) || 0),
-        directoryCount:Math.max(0, Number(usage.directoryCount) || 0),
-        skippedSymlinks:Math.max(0, Number(usage.skippedSymlinks) || 0),
-        sizeExact:usage.exact !== false,
-        cached:usage.cached === true
-      });
+    let cursor = 0;
+    const workerCount = Math.min(ids.length, Math.max(1, Math.min(4, Number(concurrency) || LIBRARY_TRASH_USAGE_CONCURRENCY)));
+    const workers = Array.from({ length:workerCount }, async () => {
+      for (;;) {
+        throwIfTrashUsageAborted(signal);
+        const index = cursor++;
+        if (index >= ids.length) return;
+        const id = ids[index];
+        const usage = await getEntryUsage(id, { signal });
+        items[index] = {
+          id,
+          sizeBytes:Math.max(0, Number(usage.bytes) || 0),
+          fileCount:Math.max(0, Number(usage.fileCount) || 0),
+          directoryCount:Math.max(0, Number(usage.directoryCount) || 0),
+          skippedSymlinks:Math.max(0, Number(usage.skippedSymlinks) || 0),
+          sizeExact:usage.exact !== false,
+          cached:usage.cached === true
+        };
+      }
+    });
+    await Promise.all(workers);
+    for (const item of items) {
+      if (!item) continue;
+      totalBytes += item.sizeBytes;
+      totalFiles += item.fileCount;
+      totalDirectories += item.directoryCount;
+      exact = exact && item.sizeExact !== false;
     }
     return {
       items,
@@ -415,6 +498,7 @@ function createLibraryTrashStore({ libraryRoot, logger = console } = {}) {
       totalDirectories,
       sizeExact:exact,
       automaticDeletion:false,
+      concurrency:workerCount,
       pass:LIBRARY_TRASH_USAGE_PASS
     };
   }
@@ -423,7 +507,7 @@ function createLibraryTrashStore({ libraryRoot, logger = console } = {}) {
     const paths = entryPaths(trashId);
     usageCache.delete(paths.id);
     preparedEntries.delete(paths.id);
-    indexEntries.delete(paths.id);
+    if (indexEntries.delete(paths.id)) markIndexChanged();
     await fs.promises.rm(paths.entryDir, { recursive:true, force:true });
     await fsyncDirectoryAsync(itemsDir).catch(() => {});
     indexLoaded = true;
@@ -450,6 +534,8 @@ function createLibraryTrashStore({ libraryRoot, logger = console } = {}) {
     commitEntry,
     readEntry,
     listEntries,
+    getRevision,
+    getEntriesByIds,
     getEntryUsage,
     getUsage,
     cleanupEntry,
@@ -462,6 +548,7 @@ module.exports = {
   LIBRARY_TRASH_PASS,
   LIBRARY_TRASH_USAGE_PASS,
   LIBRARY_TRASH_INDEX_PASS,
+  LIBRARY_TRASH_PAGE_SNAPSHOT_PASS,
   LIBRARY_TRASH_SCHEMA,
   LIBRARY_TRASH_DIRNAME,
   LIBRARY_TRASH_MARKER,

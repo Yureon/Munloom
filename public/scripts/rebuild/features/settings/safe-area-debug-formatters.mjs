@@ -16,6 +16,10 @@ export function formatSafeViewportDebugProfile(selected = null) {
 
 export function buildSafeViewportDebugRows({ metrics = {}, context = {}, selected = null, matchingProfileCount = 0, windowLike = globalThis } = {}) {
   const viewport = windowLike?.visualViewport || null;
+  const doc = windowLike?.document;
+  const root = doc?.documentElement;
+  const statusBarScript = doc?.querySelector('script[src*="/scripts/pwa-status-bar.js"]');
+  const safeBar = doc?.getElementById('safe-area-bar');
   return [
     ['context', context.label],
     ['profile', formatSafeViewportDebugProfile(selected)],
@@ -29,6 +33,13 @@ export function buildSafeViewportDebugRows({ metrics = {}, context = {}, selecte
     ['isMobile', metrics.isMobile],
     ['innerWidth', windowLike?.innerWidth],
     ['innerHeight', windowLike?.innerHeight],
+    ['devicePixelRatio', windowLike?.devicePixelRatio ?? 'n/a'],
+    ['screen.width', windowLike?.screen?.width ?? 'n/a'],
+    ['screen.height', windowLike?.screen?.height ?? 'n/a'],
+    ['pwaStatusBarRevision', statusBarScript?.getAttribute('src')?.match(/\/(?:asset-revisions|local-assets)\/([a-f0-9]{12})\//)?.[1] ?? 'n/a'],
+    ['pwaStatusBar', root?.dataset.pwaStatusBar ?? 'n/a'],
+    ['pwaStatusBarOverlap', root?.style.getPropertyValue('--pwa-status-bar-overlap') || '0px'],
+    ['readerTopPadding', safeBar ? windowLike.getComputedStyle(safeBar).paddingTop : 'n/a'],
     ['visualViewport.width', viewport?.width ?? 'n/a'],
     ['visualViewport.height', viewport?.height ?? 'n/a'],
     ['visualViewport.offsetTop', viewport?.offsetTop ?? 'n/a'],

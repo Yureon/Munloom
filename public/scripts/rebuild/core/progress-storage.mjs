@@ -1,13 +1,18 @@
 import { getStorageScope } from './storage.mjs';
+import {pruneNovelProgress,positionBelongsToNovel} from '../shared/prune-novel-progress.mjs';
 const PROGRESS_DB_NAME = 'txt-reader-progress-state';
-const PROGRESS_DB_VERSION = 1;
+const PROGRESS_DB_VERSION = 2;
 const PROGRESS_STORE_NAME = 'progress';
+const PROGRESS_META_STORE_NAME = 'progress-meta-v2';
+const PROGRESS_BY_NOVEL_STORE_NAME = 'progress-by-novel-v2';
+const PROGRESS_READ_META_STORE_NAME = 'progress-read-meta-v2';
+const PROGRESS_POSITIONS_STORE_NAME = 'progress-positions-v2';
+const PROGRESS_SEGMENT_STORES = [PROGRESS_META_STORE_NAME, PROGRESS_BY_NOVEL_STORE_NAME, PROGRESS_READ_META_STORE_NAME, PROGRESS_POSITIONS_STORE_NAME];
 const PROGRESS_STATE_KEY_PREFIX = 'current';
 const LOCAL_FULL_PROGRESS_MAX_BYTES = 512 * 1024;
 
 let openPromise = null;
-let pendingProgress = null;
-let pendingDeferred = null;
+const pendingByScope = new Map();
 let pendingTimer = null;
 let writeInFlight = false;
 let localFallbackCache = null;
@@ -19,6 +24,10 @@ export const PROGRESS_INDEXED_DB_COALESCE_PASS = 'v612-progress-indexeddb-coales
 export const PROGRESS_USER_SCOPE_PASS = 'v613-progress-user-scope-pass';
 export const PROGRESS_BOUNDED_LOCAL_COMPACTION_PASS = 'v674-progress-bounded-local-compaction-pass';
 export const PROGRESS_INCREMENTAL_LOCAL_FALLBACK_PASS = 'v674-progress-incremental-local-fallback-pass';
+export const PROGRESS_SEGMENTED_INDEXED_DB_PASS = 'v804-progress-segmented-indexeddb-pass';
+export const PROGRESS_SEGMENTED_INCREMENTAL_PASS = 'v804-progress-segmented-incremental-pass';
+export const PROGRESS_SEGMENTED_MIGRATION_PASS = 'v804-progress-segmented-migration-pass';
+export const PROGRESS_EPISODE_LAZY_IDB_PASS = 'v862-progress-episode-lazy-idb-pass';
 
 export function isProgressIndexedDbAvailable() {
   return typeof indexedDB !== 'undefined' && indexedDB && typeof indexedDB.open === 'function';
@@ -30,7 +39,8 @@ function safeProgress(input = {}) {
     lastRead: source.lastRead && typeof source.lastRead === 'object' ? source.lastRead : null,
     byNovel: source.byNovel && typeof source.byNovel === 'object' && !Array.isArray(source.byNovel) ? source.byNovel : {},
     positions: source.positions && typeof source.positions === 'object' && !Array.isArray(source.positions) ? source.positions : {},
-    readMeta: source.readMeta && typeof source.readMeta === 'object' && !Array.isArray(source.readMeta) ? source.readMeta : {}
+    readMeta: source.readMeta && typeof source.readMeta === 'object' && !Array.isArray(source.readMeta) ? source.readMeta : {},
+    ...(source.workAnchors && typeof source.workAnchors==='object' && !Array.isArray(source.workAnchors) ? {workAnchors:source.workAnchors} : {})
   };
 }
 
@@ -129,6 +139,7 @@ export function compactProgressForLocalStorage(input = {}, limits = {}) {
 
   return {
     lastRead: source.lastRead,
+    ...(source.workAnchors ? {workAnchors:Object.fromEntries(newestEntries(source.workAnchors,Math.min(100,byNovelLimit)))} : {}),
     byNovel: Object.fromEntries(byNovelEntries),
     readMeta: Object.fromEntries(readMetaEntries),
     positions,
@@ -278,6 +289,7 @@ function updateIncrementalLocalFallback(snapshot, scope = getStorageScope()) {
   const progressKey = `${novelId}-${episodeId}`;
   payload.lastRead = copy;
   payload.byNovel[novelId] = copy;
+  if(copy.workKey && copy.chapterAnchor)payload.workAnchors={...payload.workAnchors,[copy.workKey]:copy};
   payload.readMeta[progressKey] = {
     ...copy,
     documentRatio:copy.episodeDocumentRatio ?? copy.documentRatio
@@ -328,6 +340,55 @@ function progressStateKey(scope = getStorageScope()) {
   return `${PROGRESS_STATE_KEY_PREFIX}::${String(scope || 'anonymous')}`;
 }
 
+function normalizedScope(scope = getStorageScope()) {
+  return String(scope || 'anonymous');
+}
+
+function scopePrefix(scope = getStorageScope()) {
+  return `${encodeURIComponent(normalizedScope(scope))}::`;
+}
+
+function scopedEntryKey(scope, key) {
+  return `${scopePrefix(scope)}${String(key || '')}`;
+}
+
+function segmentedRange(scope = getStorageScope()) {
+  if (typeof IDBKeyRange === 'undefined' || !IDBKeyRange || typeof IDBKeyRange.bound !== 'function') return null;
+  const prefix = scopePrefix(scope);
+  return IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+}
+
+function progressSliceForNovel(input = {}, novelIdValue = '',workKey = '') {
+  const source = safeProgress(input);
+  const novelId = String(novelIdValue || '').trim();
+  if (!novelId) return safeProgress();
+  const byNovel = {};
+  const readMeta = {};
+  const positions = {};
+  if (Object.prototype.hasOwnProperty.call(source.byNovel, novelId)) byNovel[novelId] = source.byNovel[novelId];
+  for (const [key, value] of Object.entries(source.readMeta || {})) {
+    if (String(value?.novelId || '') === novelId) readMeta[key] = value;
+  }
+  const positionPrefix = `pos-${novelId}-`;
+  for (const [key, value] of Object.entries(source.positions || {})) {
+    if (String(key).startsWith(positionPrefix)) positions[key] = value;
+  }
+  return safeProgress({
+    ...(source.workAnchors?.[workKey] ? {workAnchors:{[workKey]:source.workAnchors[workKey]}} : {}),
+    lastRead:String(source.lastRead?.novelId || '') === novelId ? source.lastRead : null,
+    byNovel,
+    readMeta,
+    positions
+  });
+}
+
+const segmentedReadyScopes = new Set();
+
+function supportsSegmentedDb(db) {
+  if (!db || typeof IDBKeyRange === 'undefined' || !IDBKeyRange || typeof IDBKeyRange.bound !== 'function') return false;
+  return PROGRESS_SEGMENT_STORES.every(name => db.objectStoreNames?.contains?.(name));
+}
+
 function openProgressDb() {
   if (!isProgressIndexedDbAvailable()) return Promise.resolve(null);
   if (openPromise) return openPromise;
@@ -336,6 +397,9 @@ function openProgressDb() {
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(PROGRESS_STORE_NAME)) db.createObjectStore(PROGRESS_STORE_NAME);
+      for (const name of PROGRESS_SEGMENT_STORES) {
+        if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error || new Error('progress IndexedDB open failed'));
@@ -347,24 +411,170 @@ function openProgressDb() {
   return openPromise;
 }
 
-async function writeProgressState(progress, scope = getStorageScope()) {
-  const db = await openProgressDb();
-  if (!db) return { ok:false, unavailable:true, pass:PROGRESS_INDEXED_DB_PASS };
-  // IDB clones the value at put(); avoid a redundant full structuredClone on
-  // the UI thread before handing the snapshot to the database.
-  const payload = { progress:safeProgress(progress), updatedAt:Date.now(), pass:PROGRESS_INDEXED_DB_PASS };
+function transactionDone(tx, errorMessage) {
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(PROGRESS_STORE_NAME, 'readwrite');
-    payload.userScope = String(scope || 'anonymous');
-    tx.objectStore(PROGRESS_STORE_NAME).put(payload, progressStateKey(scope));
-    tx.oncomplete = () => resolve({ ok:true, pass:PROGRESS_INDEXED_DB_PASS, updatedAt:payload.updatedAt });
-    tx.onerror = () => reject(tx.error || new Error('progress IndexedDB write failed'));
-    tx.onabort = () => reject(tx.error || new Error('progress IndexedDB write aborted'));
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => reject(tx.error || new Error(errorMessage));
+    tx.onabort = () => reject(tx.error || new Error(errorMessage));
   });
 }
 
+function requestResult(request, errorMessage) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error(errorMessage));
+  });
+}
+
+function segmentedRecord(key, value) {
+  return { key:String(key || ''), value };
+}
+
+async function readSegmentedStore(db, storeName, scope) {
+  const range = segmentedRange(scope);
+  if (!range) return [];
+  const tx = db.transaction(storeName, 'readonly');
+  const store = tx.objectStore(storeName);
+  const rows = await requestResult(store.getAll(range), 'progress IndexedDB segmented read failed');
+  return Array.isArray(rows) ? rows : [];
+}
+
+async function readSegmentedProgress(db, scope) {
+  const metaTx = db.transaction(PROGRESS_META_STORE_NAME, 'readonly');
+  const meta = await requestResult(metaTx.objectStore(PROGRESS_META_STORE_NAME).get(progressStateKey(scope)), 'progress IndexedDB meta read failed');
+  if (!meta || meta.schemaVersion !== 2) return null;
+  const [byNovelRows, readMetaRows, positionRows] = await Promise.all([
+    readSegmentedStore(db, PROGRESS_BY_NOVEL_STORE_NAME, scope),
+    readSegmentedStore(db, PROGRESS_READ_META_STORE_NAME, scope),
+    readSegmentedStore(db, PROGRESS_POSITIONS_STORE_NAME, scope)
+  ]);
+  const byNovel = {};
+  const readMeta = {};
+  const positions = {};
+  for (const row of byNovelRows) if (row?.key) byNovel[row.key] = row.value;
+  for (const row of readMetaRows) if (row?.key) readMeta[row.key] = row.value;
+  const workAnchors={};
+  for (const row of positionRows) if (row?.key) {if(row.key.startsWith('work:'))workAnchors[row.key.slice(5)]=row.value;else positions[row.key] = row.value;}
+  segmentedReadyScopes.add(normalizedScope(scope));
+  return safeProgress({ lastRead:meta.lastRead || null, byNovel, readMeta, positions,...(Object.keys(workAnchors).length?{workAnchors}:{}) });
+}
+
+function deleteScopeRange(store, scope) {
+  const range = segmentedRange(scope);
+  if (range) store.delete(range);
+}
+
+async function writeFullSegmentedProgress(db, progress, scope) {
+  const source = safeProgress(progress);
+  const tx = db.transaction([...PROGRESS_SEGMENT_STORES, PROGRESS_STORE_NAME], 'readwrite');
+  const metaStore = tx.objectStore(PROGRESS_META_STORE_NAME);
+  const byNovelStore = tx.objectStore(PROGRESS_BY_NOVEL_STORE_NAME);
+  const readMetaStore = tx.objectStore(PROGRESS_READ_META_STORE_NAME);
+  const positionsStore = tx.objectStore(PROGRESS_POSITIONS_STORE_NAME);
+  deleteScopeRange(byNovelStore, scope);
+  deleteScopeRange(readMetaStore, scope);
+  deleteScopeRange(positionsStore, scope);
+  const updatedAt = Date.now();
+  metaStore.put({
+    schemaVersion:2,
+    userScope:normalizedScope(scope),
+    lastRead:source.lastRead,
+    updatedAt,
+    pass:PROGRESS_SEGMENTED_INDEXED_DB_PASS,
+    migrationPass:PROGRESS_SEGMENTED_MIGRATION_PASS
+  }, progressStateKey(scope));
+  for (const [key, value] of Object.entries(source.byNovel)) byNovelStore.put(segmentedRecord(key, value), scopedEntryKey(scope, key));
+  for (const [key, value] of Object.entries(source.readMeta)) readMetaStore.put(segmentedRecord(key, value), scopedEntryKey(scope, key));
+  for (const [key, value] of Object.entries(source.positions)) positionsStore.put(segmentedRecord(key, value), scopedEntryKey(scope, key));
+  for(const [key,value] of Object.entries(source.workAnchors || {}))positionsStore.put(segmentedRecord('work:'+key,value),scopedEntryKey(scope,'work:'+key));
+  tx.objectStore(PROGRESS_STORE_NAME).delete(progressStateKey(scope));
+  await transactionDone(tx, 'progress IndexedDB segmented write failed');
+  segmentedReadyScopes.add(normalizedScope(scope));
+  return {
+    ok:true,
+    pass:PROGRESS_INDEXED_DB_PASS,
+    segmentedPass:PROGRESS_SEGMENTED_INDEXED_DB_PASS,
+    migrationPass:PROGRESS_SEGMENTED_MIGRATION_PASS,
+    mode:'segmented-full',
+    updatedAt,
+    counts:{ byNovel:Object.keys(source.byNovel).length, readMeta:Object.keys(source.readMeta).length, positions:Object.keys(source.positions).length }
+  };
+}
+
+function snapshotTs(snapshot) {
+  return Number(snapshot?.ts) || 0;
+}
+
+async function writeSegmentedProgressDeltas(db, snapshots, scope) {
+  const ordered = (Array.isArray(snapshots) ? snapshots : [])
+    .filter(item => item && item.novelId)
+    .map(item => ({ ...item }))
+    .sort((left, right) => snapshotTs(left) - snapshotTs(right));
+  if (!ordered.length) return { ok:true, pass:PROGRESS_INDEXED_DB_PASS, segmentedPass:PROGRESS_SEGMENTED_INCREMENTAL_PASS, mode:'segmented-delta', updatedAt:Date.now(), writes:0 };
+  const tx = db.transaction(PROGRESS_SEGMENT_STORES, 'readwrite');
+  const metaStore = tx.objectStore(PROGRESS_META_STORE_NAME);
+  const byNovelStore = tx.objectStore(PROGRESS_BY_NOVEL_STORE_NAME);
+  const readMetaStore = tx.objectStore(PROGRESS_READ_META_STORE_NAME);
+  const positionsStore = tx.objectStore(PROGRESS_POSITIONS_STORE_NAME);
+  const latest = ordered[ordered.length - 1];
+  const updatedAt = Date.now();
+  metaStore.put({
+    schemaVersion:2,
+    userScope:normalizedScope(scope),
+    lastRead:latest,
+    updatedAt,
+    pass:PROGRESS_SEGMENTED_INDEXED_DB_PASS,
+    incrementalPass:PROGRESS_SEGMENTED_INCREMENTAL_PASS
+  }, progressStateKey(scope));
+  let writes = 1;
+  for (const snap of ordered) {
+    const novelId = String(snap.novelId);
+    const episodeId = snap.episodeId || 'single';
+    const readMetaKey = `${novelId}-${episodeId}`;
+    byNovelStore.put(segmentedRecord(novelId, snap), scopedEntryKey(scope, novelId));
+    readMetaStore.put(segmentedRecord(readMetaKey, { ...snap, documentRatio:snap.episodeDocumentRatio ?? snap.documentRatio }), scopedEntryKey(scope, readMetaKey));
+    const basePositionKey = `pos-${novelId}-${episodeId}`;
+    positionsStore.put(segmentedRecord(basePositionKey, {
+      globalBlockIndex:snap.globalBlockIndex,
+      documentRatio:snap.episodeDocumentRatio ?? snap.documentRatio,
+      fallbackChunk:snap.chunk,
+      fallbackRatio:snap.ratio,
+      ts:snap.ts
+    }), scopedEntryKey(scope, basePositionKey));
+    if(snap.workKey && snap.chapterAnchor) {positionsStore.put(segmentedRecord('work:'+snap.workKey,snap),scopedEntryKey(scope,'work:'+snap.workKey));writes++;}
+    writes += 3;
+    if (Number.isFinite(Number(snap.chunk))) {
+      const chunkKey = `pos-${novelId}-${episodeId}-${snap.chunk}`;
+      positionsStore.put(segmentedRecord(chunkKey, Number(snap.ratio).toFixed(4)), scopedEntryKey(scope, chunkKey));
+      writes += 1;
+    }
+  }
+  await transactionDone(tx, 'progress IndexedDB segmented delta write failed');
+  segmentedReadyScopes.add(normalizedScope(scope));
+  return { ok:true, pass:PROGRESS_INDEXED_DB_PASS, segmentedPass:PROGRESS_SEGMENTED_INCREMENTAL_PASS, mode:'segmented-delta', updatedAt, writes };
+}
+
+async function writeLegacyProgressState(db, progress, scope) {
+  const payload = { progress:safeProgress(progress), updatedAt:Date.now(), pass:PROGRESS_INDEXED_DB_PASS, userScope:normalizedScope(scope) };
+  const tx = db.transaction(PROGRESS_STORE_NAME, 'readwrite');
+  tx.objectStore(PROGRESS_STORE_NAME).put(payload, progressStateKey(scope));
+  await transactionDone(tx, 'progress IndexedDB write failed');
+  return { ok:true, pass:PROGRESS_INDEXED_DB_PASS, updatedAt:payload.updatedAt, mode:'legacy-full' };
+}
+
+async function writeProgressState(progress, scope = getStorageScope(), snapshots = [], forceFull = false) {
+  const db = await openProgressDb();
+  if (!db) return { ok:false, unavailable:true, pass:PROGRESS_INDEXED_DB_PASS };
+  if (!supportsSegmentedDb(db)) return writeLegacyProgressState(db, progress, scope);
+  const normalized = normalizedScope(scope);
+  if (!forceFull && segmentedReadyScopes.has(normalized) && Array.isArray(snapshots) && snapshots.length) {
+    return writeSegmentedProgressDeltas(db, snapshots, scope);
+  }
+  return writeFullSegmentedProgress(db, progress, scope);
+}
+
 function schedulePendingProgressWrite(delay = PROGRESS_WRITE_DEBOUNCE_MS) {
-  if (pendingTimer || writeInFlight || !pendingProgress) return;
+  if (pendingTimer || writeInFlight || !pendingByScope.size) return;
   pendingTimer = setTimeout(() => {
     pendingTimer = null;
     flushPendingProgressWrite();
@@ -372,64 +582,202 @@ function schedulePendingProgressWrite(delay = PROGRESS_WRITE_DEBOUNCE_MS) {
 }
 
 async function flushPendingProgressWrite() {
-  if (writeInFlight || !pendingProgress) return;
+  if (writeInFlight || !pendingByScope.size) return;
   writeInFlight = true;
-  const pending = pendingProgress;
-  const progress = pending.progress;
-  const scope = pending.scope;
-  const deferred = pendingDeferred;
-  pendingProgress = null;
-  pendingDeferred = null;
+  const [scope, pending] = pendingByScope.entries().next().value;
+  pendingByScope.delete(scope);
   try {
-    const result = await writeProgressState(progress, scope);
-    deferred?.resolve(result);
+    const result = await writeProgressState(pending.progress, pending.scope, [...pending.snapshots.values()], pending.fullRewrite === true);
+    pending.resolve(result);
   } catch (error) {
-    deferred?.reject(error);
+    pending.reject(error);
   } finally {
     writeInFlight = false;
-    if (pendingProgress) schedulePendingProgressWrite(0);
+    if (pendingByScope.size) schedulePendingProgressWrite(0);
   }
 }
 
 export function queueProgressStateSave(progress, options = {}) {
   if (!isProgressIndexedDbAvailable()) return Promise.resolve({ ok:false, unavailable:true, pass:PROGRESS_INDEXED_DB_PASS });
   const scope = getStorageScope();
-  if (pendingProgress && pendingProgress.scope !== scope) void flushPendingProgressWrite();
-  pendingProgress = { progress, scope };
-  if (!pendingDeferred) {
-    pendingDeferred = {};
-    pendingDeferred.promise = new Promise((resolve, reject) => {
-      pendingDeferred.resolve = resolve;
-      pendingDeferred.reject = reject;
+  const scopeChanged = pendingByScope.size > 0 && !pendingByScope.has(scope);
+  let pending = pendingByScope.get(scope);
+  if (!pending) {
+    pending = { progress, scope, snapshots:new Map(), fullRewrite:false };
+    pending.promise = new Promise((resolve, reject) => {
+      pending.resolve = resolve; pending.reject = reject;
     });
+    pendingByScope.set(scope,pending);
   }
-  const operation = pendingDeferred.promise;
+  pending.progress = progress;
+  const snapshot = options.recentSnapshot;
+  if (!snapshot?.novelId) { pending.snapshots.clear(); pending.fullRewrite = true; }
+  else if (!pending.fullRewrite) {
+    // Keep the final value for every persisted chunk/work key, not every
+    // intermediate scroll sample. Moving a key retains equal-timestamp order.
+    const key = JSON.stringify([snapshot.novelId, snapshot.episodeId || 'single', String(snapshot.chunk), snapshot.workKey || '']);
+    const previous = pending.snapshots.get(key);
+    if (!previous || snapshotTs(snapshot) >= snapshotTs(previous)) {
+      pending.snapshots.delete(key); pending.snapshots.set(key,{ ...snapshot });
+    }
+  }
   if (pendingTimer) clearTimeout(pendingTimer);
   pendingTimer = null;
-  if (options.immediate === true && !writeInFlight) void flushPendingProgressWrite();
+  if ((options.immediate === true || scopeChanged) && !writeInFlight) void flushPendingProgressWrite();
   else schedulePendingProgressWrite();
-  return operation;
+  return pending.promise;
 }
 
-export async function loadProgressStateFromIndexedDb() {
+
+export async function loadProgressBootstrapFromIndexedDb() {
   const db = await openProgressDb();
   if (!db) return null;
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(PROGRESS_STORE_NAME, 'readonly');
-    const request = tx.objectStore(PROGRESS_STORE_NAME).get(progressStateKey());
-    request.onsuccess = () => resolve(request.result?.progress ? safeProgress(request.result.progress) : null);
-    request.onerror = () => reject(request.error || new Error('progress IndexedDB read failed'));
-  });
+  const scope = getStorageScope();
+  if (supportsSegmentedDb(db)) {
+    const tx = db.transaction(PROGRESS_META_STORE_NAME, 'readonly');
+    const meta = await requestResult(tx.objectStore(PROGRESS_META_STORE_NAME).get(progressStateKey(scope)), 'progress IndexedDB bootstrap read failed');
+    if (meta && meta.schemaVersion === 2) {
+      segmentedReadyScopes.add(normalizedScope(scope));
+      return safeProgress({ lastRead:meta.lastRead || null, byNovel:{}, readMeta:{}, positions:{} });
+    }
+  }
+  const tx = db.transaction(PROGRESS_STORE_NAME, 'readonly');
+  const result = await requestResult(tx.objectStore(PROGRESS_STORE_NAME).get(progressStateKey(scope)), 'progress IndexedDB bootstrap legacy read failed');
+  const progress = result?.progress ? safeProgress(result.progress) : null;
+  return progress ? safeProgress({ lastRead:progress.lastRead || null, byNovel:{}, readMeta:{}, positions:{} }) : null;
+}
+
+export async function loadProgressNovelFromIndexedDb(novelIdValue, options = {}) {
+  const novelId = String(novelIdValue || '').trim();
+  if (!novelId) return safeProgress();
+  const db = await openProgressDb();
+  if (!db) return null;
+  const scope = getStorageScope();
+  if (supportsSegmentedDb(db)) {
+    const metaTx = db.transaction(PROGRESS_META_STORE_NAME, 'readonly');
+    const meta = await requestResult(metaTx.objectStore(PROGRESS_META_STORE_NAME).get(progressStateKey(scope)), 'progress IndexedDB novel meta read failed');
+    if (meta && meta.schemaVersion === 2) {
+      const byNovelTx = db.transaction(PROGRESS_BY_NOVEL_STORE_NAME, 'readonly');
+      const byNovelRow = await requestResult(byNovelTx.objectStore(PROGRESS_BY_NOVEL_STORE_NAME).get(scopedEntryKey(scope, novelId)), 'progress IndexedDB novel read failed');
+      const lastRead = String(meta.lastRead?.novelId || '') === novelId ? meta.lastRead : null;
+      const requestedEpisodeId = String(options.episodeId || '').trim();
+      const resolvedEpisodeId = requestedEpisodeId
+        || String(byNovelRow?.value?.episodeId || '').trim()
+        || String(lastRead?.episodeId || '').trim()
+        || 'single';
+      const readMetaTx = db.transaction(PROGRESS_READ_META_STORE_NAME, 'readonly');
+      const readMetaStore = readMetaTx.objectStore(PROGRESS_READ_META_STORE_NAME);
+      const readMetaRows = (await Promise.all([`${novelId}-${resolvedEpisodeId}`, `${novelId}::${resolvedEpisodeId}`].map(readMetaKey =>
+        requestResult(readMetaStore.get(scopedEntryKey(scope, readMetaKey)), 'progress IndexedDB episode readMeta read failed')
+      ))).filter(row => row?.key && String(row.value?.novelId || '') === novelId);
+      const preferredSnapshot = readMetaRows[0]?.value || (String(byNovelRow?.value?.episodeId || 'single') === resolvedEpisodeId ? byNovelRow?.value : null) || (String(lastRead?.episodeId || 'single') === resolvedEpisodeId ? lastRead : null);
+      const positionKeys = [`pos-${novelId}-${resolvedEpisodeId}`];
+      if(/^[a-f0-9]{64}$/u.test(String(options.workKey || '')))positionKeys.push('work:'+options.workKey);
+      if (Number.isFinite(Number(preferredSnapshot?.chunk))) positionKeys.push(`pos-${novelId}-${resolvedEpisodeId}-${Math.max(1, Math.floor(Number(preferredSnapshot.chunk)))}`);
+      const positionTx = db.transaction(PROGRESS_POSITIONS_STORE_NAME, 'readonly');
+      const positionStore = positionTx.objectStore(PROGRESS_POSITIONS_STORE_NAME);
+      const positionRows = (await Promise.all(positionKeys.map(positionKey =>
+        requestResult(positionStore.get(scopedEntryKey(scope, positionKey)), 'progress IndexedDB episode position read failed')
+      ))).filter(row => row?.key);
+      const byNovel = {};
+      const readMeta = {};
+      const positions = {};
+      if (byNovelRow?.key && byNovelRow.value) byNovel[novelId] = byNovelRow.value;
+      for (const row of readMetaRows) readMeta[row.key] = row.value;
+      const workAnchors={};
+      for (const row of positionRows) {if(row.key.startsWith('work:'))workAnchors[row.key.slice(5)]=row.value;else positions[row.key] = row.value;}
+      segmentedReadyScopes.add(normalizedScope(scope));
+      return safeProgress({ lastRead, byNovel, readMeta, positions,...(Object.keys(workAnchors).length?{workAnchors}:{}) });
+    }
+  }
+  const tx = db.transaction(PROGRESS_STORE_NAME, 'readonly');
+  const result = await requestResult(tx.objectStore(PROGRESS_STORE_NAME).get(progressStateKey(scope)), 'progress IndexedDB novel legacy read failed');
+  const legacy = result?.progress ? progressSliceForNovel(result.progress, novelId,options.workKey) : null;
+  if (!legacy || !options.episodeId) return legacy;
+  const episodeId = String(options.episodeId || 'single');
+  const readMeta = {};
+  for (const [key, value] of Object.entries(legacy.readMeta || {})) if (String(value?.episodeId || 'single') === episodeId) readMeta[key] = value;
+  const positions = {};
+  const prefix = `pos-${novelId}-${episodeId}`;
+  for (const [key, value] of Object.entries(legacy.positions || {})) if (key === prefix || key.startsWith(`${prefix}-`)) positions[key] = value;
+  return safeProgress({ lastRead:legacy.lastRead, byNovel:legacy.byNovel, readMeta, positions,...(legacy.workAnchors?{workAnchors:legacy.workAnchors}:{}) });
+}
+
+export async function persistProgressNovelSliceToIndexedDb(progressSlice = {}) {
+  const source = safeProgress(progressSlice);
+  const ids = new Set([
+    ...Object.keys(source.byNovel || {}),
+    ...Object.values(source.readMeta || {}).map(value => String(value?.novelId || '')).filter(Boolean),
+    String(source.lastRead?.novelId || '')
+  ].filter(Boolean));
+  if (!ids.size && !Object.keys(source.workAnchors || {}).length) return { ok:true, skipped:true, pass:PROGRESS_SEGMENTED_INCREMENTAL_PASS };
+  const db = await openProgressDb();
+  if (!db || !supportsSegmentedDb(db)) return { ok:false, unavailable:!db, legacy:true, pass:PROGRESS_SEGMENTED_INCREMENTAL_PASS };
+  const scope = getStorageScope();
+  const metaKey = progressStateKey(scope);
+  const readTx = db.transaction(PROGRESS_META_STORE_NAME, 'readonly');
+  const existingMeta = await requestResult(readTx.objectStore(PROGRESS_META_STORE_NAME).get(metaKey), 'progress IndexedDB novel persist meta read failed');
+  if (!existingMeta || existingMeta.schemaVersion !== 2) return { ok:false, migrationRequired:true, pass:PROGRESS_SEGMENTED_MIGRATION_PASS };
+  const tx = db.transaction(PROGRESS_SEGMENT_STORES, 'readwrite');
+  const metaStore = tx.objectStore(PROGRESS_META_STORE_NAME);
+  const byNovelStore = tx.objectStore(PROGRESS_BY_NOVEL_STORE_NAME);
+  const readMetaStore = tx.objectStore(PROGRESS_READ_META_STORE_NAME);
+  const positionsStore = tx.objectStore(PROGRESS_POSITIONS_STORE_NAME);
+  for (const [novelId, value] of Object.entries(source.byNovel || {})) byNovelStore.put(segmentedRecord(novelId, value), scopedEntryKey(scope, novelId));
+  for (const [key, value] of Object.entries(source.readMeta || {})) readMetaStore.put(segmentedRecord(key, value), scopedEntryKey(scope, key));
+  for (const [key, value] of Object.entries(source.positions || {})) positionsStore.put(segmentedRecord(key, value), scopedEntryKey(scope, key));
+  for(const [key,value] of Object.entries(source.workAnchors || {}))positionsStore.put(segmentedRecord('work:'+key,value),scopedEntryKey(scope,'work:'+key));
+  if (source.lastRead && snapshotTs(source.lastRead) >= snapshotTs(existingMeta.lastRead)) {
+    metaStore.put({ ...existingMeta, lastRead:source.lastRead, updatedAt:Date.now(), incrementalPass:PROGRESS_SEGMENTED_INCREMENTAL_PASS }, metaKey);
+  }
+  await transactionDone(tx, 'progress IndexedDB novel slice write failed');
+  segmentedReadyScopes.add(normalizedScope(scope));
+  return { ok:true, pass:PROGRESS_SEGMENTED_INCREMENTAL_PASS, mode:'segmented-novel-slice', novelIds:[...ids] };
+}
+
+export async function deleteNovelProgressFromIndexedDb(id,scope){
+  const db=await openProgressDb();if(!db)return;
+  const start=Date.now();while(writeInFlight){if(Date.now()-start>10000)throw new Error('progress cleanup busy');await new Promise(resolve=>setTimeout(resolve,10));}
+  writeInFlight=true;
+  try{
+    const pending=pendingByScope.get(scope);if(pending){pending.progress=pruneNovelProgress(pending.progress,id);pending.snapshots.clear();pending.fullRewrite=true;}
+    localFallbackCache=null;
+    const stores=[PROGRESS_STORE_NAME,...(supportsSegmentedDb(db)?PROGRESS_SEGMENT_STORES:[])],tx=db.transaction(stores,'readwrite');
+    const legacy=tx.objectStore(PROGRESS_STORE_NAME),old=legacy.get(progressStateKey(scope));old.onsuccess=()=>{if(old.result?.progress)legacy.put({...old.result,progress:pruneNovelProgress(old.result.progress,id)},progressStateKey(scope));};
+    if(supportsSegmentedDb(db)){
+      const known=new Set([id]),referenced=new Set(),metaStore=tx.objectStore(PROGRESS_META_STORE_NAME),meta=metaStore.get(progressStateKey(scope));
+      meta.onsuccess=()=>{if(meta.result?.lastRead?.novelId===id)metaStore.put({...meta.result,lastRead:null},progressStateKey(scope));};
+      const novel=tx.objectStore(PROGRESS_BY_NOVEL_STORE_NAME).openCursor(segmentedRange(scope));
+      novel.onsuccess=()=>{const cursor=novel.result;if(cursor){known.add(cursor.value.key);if(cursor.value.key===id)cursor.delete();else if(cursor.value.value?.workKey)referenced.add(cursor.value.value.workKey);cursor.continue();}else readMeta();};
+      function readMeta(){const request=tx.objectStore(PROGRESS_READ_META_STORE_NAME).openCursor(segmentedRange(scope));request.onsuccess=()=>{const cursor=request.result;if(cursor){const item=cursor.value.value;if(item?.novelId)known.add(item.novelId);if(item?.novelId===id)cursor.delete();else if(item?.workKey)referenced.add(item.workKey);cursor.continue();}else positions();};}
+      function positions(){const request=tx.objectStore(PROGRESS_POSITIONS_STORE_NAME).openCursor(segmentedRange(scope));request.onsuccess=()=>{const cursor=request.result;if(!cursor)return;const row=cursor.value;if(positionBelongsToNovel(row.key,id,known)||row.key.startsWith('work:')&&row.value?.novelId===id&&!referenced.has(row.key.slice(5)))cursor.delete();cursor.continue();};}
+    }
+    await transactionDone(tx,'progress deletion failed');
+  }finally{writeInFlight=false;if(pendingByScope.size)schedulePendingProgressWrite(0);}
+}
+
+export async function loadProgressStateFromIndexedDb(scope = getStorageScope()) {
+  const db = await openProgressDb();
+  if (!db) return null;
+  if (supportsSegmentedDb(db)) {
+    const segmented = await readSegmentedProgress(db, scope);
+    if (segmented) return segmented;
+  }
+  const tx = db.transaction(PROGRESS_STORE_NAME, 'readonly');
+  const request = tx.objectStore(PROGRESS_STORE_NAME).get(progressStateKey(scope));
+  const result = await requestResult(request, 'progress IndexedDB read failed');
+  return result?.progress ? safeProgress(result.progress) : null;
 }
 
 export function resetProgressStorageRuntime() {
   if (pendingTimer) clearTimeout(pendingTimer);
   pendingTimer = null;
-  pendingProgress = null;
-  pendingDeferred?.resolve({ ok:false, reset:true, pass:PROGRESS_USER_SCOPE_PASS });
-  pendingDeferred = null;
+  for (const pending of pendingByScope.values()) pending.resolve({ ok:false, reset:true, pass:PROGRESS_USER_SCOPE_PASS });
+  pendingByScope.clear();
   localFallbackCache = null;
-  writeInFlight = false;
+  // An existing transaction still belongs to its captured scope. Keep the
+  // writer serialized until it settles, even if a new session starts meanwhile.
+  segmentedReadyScopes.clear();
   if (openPromise) {
     Promise.resolve(openPromise).then(db => { try { db?.close?.(); } catch {} }).catch(() => {});
   }

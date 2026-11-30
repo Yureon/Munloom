@@ -1,4 +1,5 @@
 import { actionToast } from './ui.mjs';
+import { clearLibraryReturnState } from './library-return-state.mjs';
 
 export const LIBRARY_LOGOUT_RUNTIME_PASS = 'v613-library-logout-user-scope-reset-pass';
 export const LIBRARY_LOGOUT_FEEDBACK_PASS = 'v748-library-logout-feedback-pass';
@@ -11,6 +12,7 @@ export async function logoutFromLibrary(app, button) {
     await app.reader?.persistProgress?.();
     await app.deviceSync?.push?.({ force:true, allowBackground:true });
     await app.api.logout();
+    clearLibraryReturnState(app.state);
     try {
       const [{ resetProgressStorageRuntime }, { resetReaderCacheRuntime }, { setStorageScope }] = await Promise.all([
         import('../core/progress-storage.mjs'),

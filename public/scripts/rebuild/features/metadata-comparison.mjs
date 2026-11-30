@@ -17,7 +17,7 @@ export function metadataComparison(before, after, fields, labels) {
         const img = createEl('img', { src:value, alt:caption + ' 표지', loading:'lazy' });
         img.addEventListener('error', () => img.replaceWith(createEl('span', { text:'표지를 표시할 수 없습니다.' })), { once:true });
         box.append(img);
-      } else box.append(createEl('span', { text:value || '(없음)' }));
+      } else box.append(createEl('span', { 'data-user-content':value?'':null,text:value || '(없음)' }));
       return box;
     };
     return createEl('details', { class:'metadata-compare-field', open:different ? 'open' : null }, [

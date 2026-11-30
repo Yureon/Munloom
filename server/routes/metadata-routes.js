@@ -1,10 +1,21 @@
+const {shelfDisplayPatchProof}=require('./shelf-display-patch-proof');
+const { hasMetadataEditPermission } = require('../services/subadmin-capability-service');
+const { withMetadataWriteAuthority } = require('../services/metadata-write-authority');
+const { metadataFileActions } = require('../services/metadata-file-actions');
 const fs = require('fs');
+const crypto = require('crypto');
 const { pipeline } = require('stream/promises');
 const express = require('express');
 const { createAsyncSafeRouter } = require('../utils/async-route');
+const { sendJsonMaybeCompressed } = require('../utils/json-response');
+const {isSourceAlias}=require('../services/metadata-source-identity');
 const { getSessionTokenFromReq } = require('../middleware/auth');
 const { getUserLibraryAccessFromRequest, filterLibraryByAccess } = require('../services/library-access-service');
+const { readLibraryForRequest } = require('../services/library-request-access');
 const { buildLibraryVariantPresentation } = require('../services/library-variant-service');
+const {previewMetadataDefinition}=require('../services/metadata-definition-preview');
+const {normalizeDefinition}=require('../services/metadata-configurable-provider');
+const {sanitizeLibraryId}=require('../utils/library-identifiers');
 
 const METADATA_ROUTES_PASS = 'v643-metadata-locale-provider-settings-pass';
 const METADATA_TARGETED_RESOLVE_PASS = 'v648-metadata-targeted-resolve-pass';
@@ -20,12 +31,26 @@ function createMetadataRouter(options = {}) {
   const playwrightService = options.playwrightService;
   const libraryContentFingerprintService = options.libraryContentFingerprintService || null;
   const libraryVariantPreferenceService = options.libraryVariantPreferenceService || null;
+  const variantPresentationManager = options.variantPresentationManager || null;
+  const selectShelfNovelsForMetadata = options.selectShelfNovelsForMetadata;
   const requireSameOrigin = options.requireSameOrigin || ((_req,_res,next) => next());
   const requireCsrf = options.requireCsrf || ((_req,_res,next) => next());
   const checkApiWriteLimit = options.checkApiWriteLimit || (() => true);
+  const pendingCustomCreates=new Set();
   if (!metadataService || !coverService || !libraryService || !sessionStore || !accountService || !playwrightService) throw new Error('metadata router dependencies are required');
+  router.use(require('../middleware/feature-permissions').createFeaturePermissionGate({sessionStore,accountService}));
   const coverStatus = typeof coverService.getStatus === 'function' ? coverService.getStatus() : {};
   const manualCoverMaxBytes = Math.max(64 * 1024, Math.min(20 * 1024 * 1024, Number(coverStatus.manualUploadMaxBytes) || 5 * 1024 * 1024));
+  async function getVariantPresentationAsync(filtered) {
+    if (variantPresentationManager && typeof variantPresentationManager.getVariantPresentationAsync === 'function') {
+      return variantPresentationManager.getVariantPresentationAsync(filtered);
+    }
+    return buildLibraryVariantPresentation(Array.isArray(filtered) ? filtered : [], {
+      fingerprintService:libraryContentFingerprintService,
+      preferenceService:libraryVariantPreferenceService,
+      queueFingerprintWork:false
+    });
+  }
 
   const coverAccessScopeCache = new Map();
   const coverAccessScopeCacheMax = 16;
@@ -45,7 +70,7 @@ function createMetadataRouter(options = {}) {
       return hit.scope;
     }
     if (hit) coverAccessScopeCache.delete(key);
-    const library = typeof libraryService.getLibraryCachedForRequestAsync === 'function' ? await libraryService.getLibraryCachedForRequestAsync() : typeof libraryService.getLibraryCachedAsync === 'function' ? await libraryService.getLibraryCachedAsync() : libraryService.getLibraryCached();
+    const library = await readLibraryForRequest(libraryService);
     const filtered = filterLibraryByAccess(library, access);
     const scope = typeof metadataService.createCoverAccessScope === 'function'
       ? metadataService.createCoverAccessScope(filtered)
@@ -106,13 +131,13 @@ function createMetadataRouter(options = {}) {
       res.status(auth.status || 403).json({ ok:false, error:auth.error || 'library_access_denied' });
       return null;
     }
-    return { session:auth.session, access:auth.access, filtered:null };
+    return { session:auth.session, access:canAccessMetadata({session:auth.session}) ? {mode:'all',folders:[]} : auth.access, libraryAccess:auth.access, filtered:null };
   }
 
   async function resolveContext(req, res, allowOwner = true) {
     const session = currentSession(req);
     if (allowOwner && session && session.kind === 'owner') {
-      const library = typeof libraryService.getLibraryCachedForRequestAsync === 'function' ? await libraryService.getLibraryCachedForRequestAsync() : typeof libraryService.getLibraryCachedAsync === 'function' ? await libraryService.getLibraryCachedAsync() : libraryService.getLibraryCached();
+      const library = await readLibraryForRequest(libraryService);
       return { session, access:{ mode:'all', folders:[] }, filtered:Array.isArray(library) ? library : [] };
     }
     const auth = getUserLibraryAccessFromRequest(req, { sessionStore, accountService });
@@ -120,9 +145,10 @@ function createMetadataRouter(options = {}) {
       res.status(auth.status || 403).json({ ok:false, error:auth.error || 'library_access_denied' });
       return null;
     }
-    const library = typeof libraryService.getLibraryCachedForRequestAsync === 'function' ? await libraryService.getLibraryCachedForRequestAsync() : typeof libraryService.getLibraryCachedAsync === 'function' ? await libraryService.getLibraryCachedAsync() : libraryService.getLibraryCached();
-    const filtered = auth.access && auth.access.mode === 'all' ? library : filterLibraryByAccess(library, auth.access);
-    return { session:auth.session, access:auth.access, filtered:Array.isArray(filtered) ? filtered : [] };
+    const library = await readLibraryForRequest(libraryService);
+    const access = canAccessMetadata({session:auth.session}) ? {mode:'all',folders:[]} : auth.access;
+    const filtered = access.mode === 'all' ? library : filterLibraryByAccess(library, access);
+    return { session:auth.session, access, libraryAccess:auth.access, filtered:Array.isArray(filtered) ? filtered : [] };
   }
   function directNovelByAlias(filtered, requestedId) {
     const id = String(requestedId || '');
@@ -135,23 +161,53 @@ function createMetadataRouter(options = {}) {
     return null;
   }
   async function resolveNovel(req, res, allowOwner = true, existingContext = null) {
-    const ctx = existingContext || await resolveContext(req, res, allowOwner);
+    let ctx = existingContext || resolveSessionContext(req, res, allowOwner);
     if (!ctx) return null;
     const requestedId = String(req.params.novelId || '');
+
+    // Metadata detail/edit requests normally carry a concrete shelf novel id.
+    // Resolve that id through the library's O(1) catalog index first and apply
+    // ACL only to the one matching novel. This avoids filtering/scanning the
+    // complete 80k catalog on every detail click.
+    let indexed = null;
+    if (requestedId && typeof libraryService.getNovelByIdCachedAsync === 'function') indexed = await libraryService.getNovelByIdCachedAsync(requestedId);
+    else if (requestedId && typeof libraryService.getNovelByIdCached === 'function') indexed = libraryService.getNovelByIdCached(requestedId);
+    if (indexed) {
+      const visible = ctx.access && ctx.access.mode === 'all' ? indexed : filterLibraryByAccess([indexed], ctx.access)[0] || null;
+      if (visible) {
+        const novel = typeof metadataService.enrichNovel === 'function' ? metadataService.enrichNovel(visible) : visible;
+        return { ...ctx, filtered:null, novel, sourceNovel:visible, presentation:null, resolvePass:METADATA_TARGETED_RESOLVE_PASS, resolveMode:'indexed-id' };
+      }
+    }
+
+    // Progress aliases are indexed with the raw catalog snapshot as well.
+    // Ambiguous aliases are intentionally omitted from the index and continue
+    // to the presentation fallback where variant grouping can disambiguate.
+    let aliasIndexed = null;
+    if (requestedId && typeof libraryService.getNovelByAliasCachedAsync === 'function') aliasIndexed = await libraryService.getNovelByAliasCachedAsync(requestedId);
+    else if (requestedId && typeof libraryService.getNovelByAliasCached === 'function') aliasIndexed = libraryService.getNovelByAliasCached(requestedId);
+    if (aliasIndexed) {
+      const visible = ctx.access && ctx.access.mode === 'all' ? aliasIndexed : filterLibraryByAccess([aliasIndexed], ctx.access)[0] || null;
+      if (visible) {
+        const novel = typeof metadataService.enrichNovel === 'function' ? metadataService.enrichNovel(visible) : visible;
+        return { ...ctx, filtered:null, novel, sourceNovel:visible, presentation:null, resolvePass:METADATA_TARGETED_RESOLVE_PASS, resolveMode:'indexed-alias' };
+      }
+    }
+
+    // Compatibility fallback for progress aliases / historical virtual-group
+    // ids that are not direct catalog ids. Only this uncommon path materializes
+    // the requester's full visible catalog and variant presentation.
+    if (!Array.isArray(ctx.filtered)) {
+      const library = await readLibraryForRequest(libraryService);
+      const filtered = ctx.access && ctx.access.mode === 'all' ? library : filterLibraryByAccess(library, ctx.access);
+      ctx = { ...ctx, filtered:Array.isArray(filtered) ? filtered : [] };
+    }
     const direct = directNovelByAlias(ctx.filtered, requestedId);
     if (direct) {
       const novel = typeof metadataService.enrichNovel === 'function' ? metadataService.enrichNovel(direct) : direct;
       return { ...ctx, novel, sourceNovel:direct, presentation:null, resolvePass:METADATA_TARGETED_RESOLVE_PASS, resolveMode:'direct-alias' };
     }
-    // Compatibility fallback for historical virtual/group aliases that are not
-    // present on the raw catalog. Normal shelf representatives resolve above
-    // without mapping and regrouping the complete 80k-file library.
-    const enriched = typeof metadataService.enrichNovel === 'function' ? ctx.filtered.map(item => metadataService.enrichNovel(item)) : ctx.filtered;
-    const presentation = buildLibraryVariantPresentation(enriched, {
-      fingerprintService:libraryContentFingerprintService,
-      preferenceService:libraryVariantPreferenceService,
-      queueFingerprintWork:false
-    });
+    const presentation = await getVariantPresentationAsync(ctx.filtered);
     const novel = presentation.byAlias.get(requestedId) || null;
     if (!novel) {
       res.status(404).json({ ok:false, error:'novel_not_found' });
@@ -160,15 +216,16 @@ function createMetadataRouter(options = {}) {
     const sourceNovel = directNovelByAlias(ctx.filtered, novel.id) || novel;
     return { ...ctx, novel, sourceNovel, presentation, resolvePass:METADATA_TARGETED_RESOLVE_PASS, resolveMode:'presentation-fallback' };
   }
-  function buildNovelPatch(novel, applied = null) {
+  function buildNovelPatch(novel, applied = null, includeProof = false) {
     const enriched = typeof metadataService.enrichNovel === 'function' ? metadataService.enrichNovel(novel) : novel;
     const aliases = Array.from(new Set([
       enriched && enriched.id,
       ...(Array.isArray(enriched && enriched.progressAliases) ? enriched.progressAliases : []),
       ...(Array.isArray(applied && applied.aliases) ? applied.aliases : [])
-    ].map(value => String(value || '')).filter(Boolean))).slice(0, 512);
+    ].map(value => String(value || '')).filter(value=>value&&!isSourceAlias(value)))).slice(0, 512);
     return {
       pass:METADATA_NOVEL_PATCH_PASS,
+      ...(includeProof && aliases.length === 1 && aliases[0] === String(enriched?.id || '') ? {shelfDisplayProof:shelfDisplayPatchProof(metadataService,aliases[0])} : {}),
       id:String(enriched && enriched.id || novel && novel.id || ''),
       progressAliases:aliases,
       title:String(enriched && enriched.title || ''),
@@ -184,20 +241,9 @@ function createMetadataRouter(options = {}) {
       metadata:enriched && enriched.metadata || null
     };
   }
-  function canAccessMetadata(ctx) {
-    if (!ctx || !ctx.session) return false;
-    if (ctx.session.kind === 'owner') return true;
-    if (ctx.session.kind !== 'user') return false;
-    const permissions = typeof accountService.getUserAppPermissions === 'function'
-      ? accountService.getUserAppPermissions(ctx.session.userId)
-      : {};
-    return permissions && permissions.metadataAccess === true;
-  }
-  function canEdit(ctx) {
-    if (!canAccessMetadata(ctx)) return false;
-    if (ctx.session.kind === 'owner') return true;
-    return ctx.session.kind === 'user' && ctx.access && ctx.access.mode === 'all';
-  }
+  function canAccessMetadata(ctx) {return ctx?.session?.kind==='owner'||require('../services/feature-permissions').currentPermissions(ctx?.session,accountService)?.metadataAccess===true;}
+  function canEdit(ctx) { return hasMetadataEditPermission(ctx?.session,accountService); }
+  function canPerformRequest(ctx,req) {const feature=require('../services/feature-permissions').metadataFeatureForRequest(req,req.params?.jobId ? metadataService.getJob(req.params.jobId) : null);return canAccessMetadata(ctx)&&(!feature||require('../services/feature-permissions').hasFeaturePermission(ctx.session,accountService,feature));}
   function actorKey(ctx) {
     const session = ctx && ctx.session || {};
     return `${String(session.kind || 'session')}:${String(session.userId || session.id || session.token || 'owner')}`;
@@ -215,12 +261,16 @@ function createMetadataRouter(options = {}) {
   }
   function publicJobForContext(ctx, job) {
     if (!job || typeof job !== 'object') return job || null;
-    if (ctx && ctx.session && ctx.session.kind === 'owner') return job;
-    const { requestedBy, requesters, dedupeKey, ...safeJob } = job;
+    const { retryableFailures, ...publicJob } = job;
+    if (job.type === 'collect-bulk') publicJob.retryableFailureCount = retryableFailures?.length ??
+      (job.recentFailures || []).filter(item => item.retryable && !item.actionRequired).length;
+    if (ctx?.session?.kind === 'owner') return publicJob;
+    const { requestedBy, requesters, dedupeKey, ...safeJob } = publicJob;
     return safeJob;
   }
   function queueStatusForContext(ctx, scopedJobs = null) {
     if (ctx && ctx.session && ctx.session.kind === 'owner') return metadataService.queueStatus();
+    if (typeof metadataService.queueStatusForRequester === 'function') return metadataService.queueStatusForRequester(jobRequesterId(ctx));
     const jobs = Array.isArray(scopedJobs)
       ? scopedJobs
       : (metadataService.listJobsForRequester ? metadataService.listJobsForRequester(jobRequesterId(ctx), 500) : []);
@@ -256,9 +306,9 @@ function createMetadataRouter(options = {}) {
     const ctx = resolveSessionContext(req, res, true);
     if (!ctx) return;
     if (!canAccessMetadata(ctx)) return res.status(403).json({ ok:false, error:'metadata_access_required', message:'메타데이터 화면 접근 권한이 필요합니다.' });
-    if (!canEdit(ctx)) return res.status(403).json({ ok:false, error:'metadata_editor_required', message:'메타데이터 변경은 전체 라이브러리 접근 사용자 또는 소유자만 가능합니다.' });
+    if (!canPerformRequest(ctx,req)) return res.status(403).json({ ok:false, error:'metadata_editor_required', message:'메타데이터 화면 접근 권한이 필요합니다.' });
     req.metadataContext = ctx;
-    next();
+    withMetadataWriteAuthority(() => canPerformRequest(ctx,req),next);
   }
 
   async function requireViewer(req, res, next) {
@@ -277,9 +327,9 @@ function createMetadataRouter(options = {}) {
       const ctx = await resolveContext(req, res, true);
       if (!ctx) return;
       if (!canAccessMetadata(ctx)) return res.status(403).json({ ok:false, error:'metadata_access_required', message:'메타데이터 화면 접근 권한이 필요합니다.' });
-      if (!canEdit(ctx)) return res.status(403).json({ ok:false, error:'metadata_editor_required', message:'메타데이터 변경은 전체 라이브러리 접근 사용자 또는 소유자만 가능합니다.' });
+      if (!canPerformRequest(ctx,req)) return res.status(403).json({ ok:false, error:'metadata_editor_required', message:'메타데이터 화면 접근 권한이 필요합니다.' });
       req.metadataContext = ctx;
-      next();
+      withMetadataWriteAuthority(() => canPerformRequest(ctx,req),next);
     } catch (error) {
       return sendError(res, error);
     }
@@ -300,22 +350,24 @@ function createMetadataRouter(options = {}) {
   }
 
   async function metadataMaintenanceContext() {
-    const library = typeof libraryService.getLibraryCachedForRequestAsync === 'function'
-      ? await libraryService.getLibraryCachedForRequestAsync()
-      : typeof libraryService.getLibraryCachedAsync === 'function'
-        ? await libraryService.getLibraryCachedAsync()
-        : libraryService.getLibraryCached();
+    const root = libraryService.safeJoinUnderLibrary('');
+    const rootStat = await fs.promises.stat(root);
+    if (!rootStat.isDirectory()) throw Object.assign(new Error('라이브러리 디렉터리를 확인할 수 없습니다.'), { statusCode:503 });
+    const library = await readLibraryForRequest(libraryService);
     const activeNovelIds = [];
     for (const novel of Array.isArray(library) ? library : []) {
       if (novel && novel.id) activeNovelIds.push(String(novel.id));
       for (const alias of Array.isArray(novel && novel.progressAliases) ? novel.progressAliases : []) if (alias) activeNovelIds.push(String(alias));
     }
-    return { activeNovelIds:Array.from(new Set(activeNovelIds)).slice(0, 500000) };
+    const ids = Array.from(new Set(activeNovelIds)).slice(0, 500000);
+    const cache = libraryService.getCacheStatus()?.libraryCache || {};
+    if (!cache.buildCount) throw Object.assign(new Error('라이브러리 스캔 완료 후 정리를 다시 시도해 주세요.'), { statusCode:503 });
+    return { activeNovelIds:ids, catalogHash:crypto.createHash('sha256').update(JSON.stringify([cache.buildCount, ids.slice().sort()])).digest('hex') };
   }
 
   function metadataCleanupPolicy(body = {}) {
     const input = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-    const allowed = new Set(['olderThanDays','orphanOlderThanDays','keepPerWork','keepPerProvider']);
+    const allowed = new Set(['olderThanDays','orphanOlderThanDays','keepPerWork','keepPerProvider','preview']);
     if (Object.keys(input).some(key => !allowed.has(key))) throw Object.assign(new Error('메타데이터 정리 요청에 허용되지 않은 항목이 있습니다.'), { code:'METADATA_MAINTENANCE_INVALID' });
     return {
       olderThanDays:Number(input.olderThanDays),
@@ -357,7 +409,11 @@ function createMetadataRouter(options = {}) {
     };
   }
   function classifyMetadataError(code) {
+    if(code==='METADATA_RECORD_NOT_FOUND')return {status:404};
+    if(['METADATA_BINDING_CHANGED','METADATA_TARGET_CHANGED','METADATA_RECORD_ALREADY_LINKED','METADATA_TARGET_HAS_METADATA'].includes(code))return {status:409};
     const value = String(code || 'METADATA_ERROR').toUpperCase();
+    if (value === 'METADATA_SELECTION_STALE') return { status:409 };
+    if (value === 'METADATA_FILTER_REQUIRED') return { status:400 };
     if (value.includes('SESSION_NOT_FOUND') || value.endsWith('_NOT_FOUND')) return { status:404 };
     if (value.includes('FORBIDDEN')) return { status:403 };
     if (value.includes('QUEUE_FULL')) return { status:503, retryAfter:30 };
@@ -371,6 +427,7 @@ function createMetadataRouter(options = {}) {
   }
   function sendError(res, error) {
     const code = String(error && error.code || 'METADATA_ERROR');
+    if (code === 'METADATA_PERMISSION_REVOKED') return res.status(403).json({ok:false,error:code.toLowerCase(),message:error.message});
     const classification = classifyMetadataError(code);
     const status = classification.status;
     if (classification.retryAfter) res.setHeader('Retry-After', String(classification.retryAfter));
@@ -437,14 +494,18 @@ function createMetadataRouter(options = {}) {
       ? await metadataService.planMetadataCandidateCleanup(policy, context)
       : null;
     if (!result) throw Object.assign(new Error('메타데이터 후보 정리 미리보기를 사용할 수 없습니다.'), { code:'METADATA_MAINTENANCE_UNAVAILABLE' });
-    res.json({ ok:true, result:publicCleanupResult(result) });
+    res.json({ ok:true, result:{ ...publicCleanupResult(result), catalogHash:context.catalogHash } });
   });
 
   router.post('/metadata/storage/cleanup', requireSameOrigin, requireCsrf, writeGuard('metadata-storage-cleanup', 4, 60 * 60 * 1000), requireMetadataOwner, async (req,res) => {
     setNoStore(res);
     const policy = metadataCleanupPolicy(req.body);
     const context = await metadataMaintenanceContext();
-    const result = await metadataService.cleanupMetadataCandidates(policy, context);
+    const expected = req.body?.preview;
+    if (!expected || expected.catalogHash !== context.catalogHash || !expected.removalHash || expected.candidateRevision == null || !Number.isFinite(Number(expected.removeCount))) {
+      throw Object.assign(new Error('라이브러리 또는 정리 대상이 바뀌었습니다. 다시 미리보기를 확인해 주세요.'), { code:'METADATA_CLEANUP_PLAN_STALE', statusCode:409 });
+    }
+    const result = await metadataService.cleanupMetadataCandidates(policy, { ...context, expectedCandidateRevision:expected.candidateRevision, expectedRemovalHash:expected.removalHash, expectedRemoveCount:expected.removeCount });
     res.json({ ok:true, result:publicCleanupResult(result) });
   });
 
@@ -454,22 +515,41 @@ function createMetadataRouter(options = {}) {
     res.json({ ok:true, storage });
   });
 
+  router.get('/metadata/orphans', requireEditorLight, async (req,res) => {
+    setNoStore(res);
+    try {
+      const library=await readLibraryForRequest(libraryService);
+      return sendJsonMaybeCompressed(req,res,{ok:true,...metadataService.listOrphanAppliedRecords(library,{query:req.query.q,offset:req.query.offset,limit:req.query.limit})});
+    }catch(error){sendError(res,error);}
+  });
+
+  router.post('/novels/:novelId/metadata/relink', requireSameOrigin, requireCsrf, writeGuard('metadata-relink',30), requireEditorLight, async(req,res)=>{
+    setNoStore(res);
+    try {
+      const ctx=await resolveNovel(req,res,true,req.metadataContext);if(!ctx)return;
+      const library=await readLibraryForRequest(libraryService);
+      const applied=await metadataService.relinkAppliedRecord(ctx.novel,String(req.body?.recordId||''),String(req.body?.bindingRevision||''),library);
+      return res.json({ok:true,applied,novelPatch:buildNovelPatch(ctx.sourceNovel||ctx.novel,applied)});
+    }catch(error){sendError(res,error);}
+  });
+
   router.get('/metadata/providers', requireViewerLight, async (req,res) => {
     setNoStore(res);
     const ctx = req.metadataContext;
-    res.json({ ok:true, pass:METADATA_ROUTES_PASS, enabled:metadataService.enabled, canAccess:true, canEdit:canEdit(ctx), canManageBrowserProfiles:!!(ctx.session && ctx.session.kind === 'owner'), canManageProviderSettings:!!(ctx.session && ctx.session.kind === 'owner'), providers:providerListForSession(ctx.session, req), queue:queueStatusForContext(ctx), manualCoverMaxBytes, ...metadataLocalePayload(req) });
+    return sendJsonMaybeCompressed(req,res,{ ok:true, pass:METADATA_ROUTES_PASS, enabled:metadataService.enabled, canAccess:true, canEdit:canEdit(ctx), featurePermissions:require('../services/feature-permissions').allowedFeatures(ctx.session,accountService), canManageBrowserProfiles:!!(ctx.session && ctx.session.kind === 'owner'), canManageProviderSettings:!!(ctx.session && ctx.session.kind === 'owner'), providers:providerListForSession(ctx.session, req), queue:queueStatusForContext(ctx), manualCoverMaxBytes, ...metadataLocalePayload(req) });
   });
 
-  router.get('/novels/:novelId/metadata', requireViewer, async (req,res) => {
+  router.get('/novels/:novelId/metadata', requireViewerLight, async (req,res) => {
     setNoStore(res);
     const ctx = await resolveNovel(req,res,true,req.metadataContext); if (!ctx) return;
     if (!canAccessMetadata(ctx)) return res.status(403).json({ ok:false, error:'metadata_access_required', message:'메타데이터 화면 접근 권한이 필요합니다.' });
     const metadata = metadataService.getNovelMetadata(ctx.novel, { includeProviders:false });
-    res.json({
+    return sendJsonMaybeCompressed(req,res,{
       ok:true,
       novelId:ctx.novel.id,
+      ...await metadataFileActions(ctx, { accountService, fileopsService:options.fileopsService }),
       canAccess:true,
-      canEdit:canEdit(ctx),
+      canEdit:canEdit(ctx), featurePermissions:require('../services/feature-permissions').allowedFeatures(ctx.session,accountService),
       canManageProviderSettings:!!(ctx.session && ctx.session.kind === 'owner'),
       ...metadata,
       novelPatch:buildNovelPatch(ctx.sourceNovel || ctx.novel, metadata && metadata.applied || null),
@@ -479,7 +559,7 @@ function createMetadataRouter(options = {}) {
     });
   });
 
-  router.post('/novels/:novelId/metadata/collect', requireSameOrigin, requireCsrf, writeGuard('metadata-collect', 20), requireEditor, requireMetadataKoreanLocale, async (req,res) => {
+  router.post('/novels/:novelId/metadata/collect', requireSameOrigin, requireCsrf, writeGuard('metadata-collect', 20), requireEditorLight, requireMetadataKoreanLocale, async (req,res) => {
     setNoStore(res);
     try {
       const ctx = await resolveNovel(req,res,true,req.metadataContext); if (!ctx) return;
@@ -488,42 +568,80 @@ function createMetadataRouter(options = {}) {
     } catch (error) { sendError(res,error); }
   });
 
-  router.post('/novels/:novelId/metadata/browser-capture/pairing', requireSameOrigin, requireCsrf, writeGuard('metadata-browser-capture-pairing', 20), requireEditor, requireMetadataKoreanLocale, async (req,res) => {
+  router.post('/novels/:novelId/metadata/candidates/:candidateId/cover/retry', requireSameOrigin, requireCsrf, writeGuard('metadata-cover-retry', 20), requireEditorLight, requireMetadataKoreanLocale, async (req,res) => {
     setNoStore(res);
     try {
       const ctx = await resolveNovel(req,res,true,req.metadataContext); if (!ctx) return;
-      const pairing = metadataService.createBrowserCapturePairing(ctx.novel, actorKey(ctx));
-      res.json({ ok:true, pass:METADATA_ROUTES_PASS, pairing });
+      const job = await metadataService.retryCandidateCover(ctx.novel, req.params.candidateId, ctx.session.userId || ctx.session.id || 'owner');
+      res.status(202).json({ ok:true, pass:METADATA_ROUTES_PASS, job:publicJobForContext(ctx, job) });
     } catch (error) { sendError(res,error); }
   });
 
-  router.post('/novels/:novelId/metadata/browser-capture/import', requireSameOrigin, requireCsrf, writeGuard('metadata-browser-capture-import', 30), requireEditor, requireMetadataKoreanLocale, async (req,res) => {
+  // Public edition does not ship the browser extension or its capture API.
+  router.post('/novels/:novelId/metadata/browser-capture/pairing', requireSameOrigin, requireCsrf, requireEditorLight, (_req,res)=>{setNoStore(res);res.status(403).json({ok:false,error:'metadata_browser_extension_unavailable'});});
+  router.post('/novels/:novelId/metadata/browser-capture/import', requireSameOrigin, requireCsrf, requireEditorLight, (_req,res)=>{setNoStore(res);res.status(403).json({ok:false,error:'metadata_browser_extension_unavailable'});});
+
+  async function resolveScopedCollection(ctx, body = {}) {
+    const input = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+    if (!['filtered','selected'].includes(input.scope)) throw Object.assign(new Error('수집 범위를 선택해 주세요.'), { statusCode:400, code:'METADATA_SCOPE_INVALID' });
+    const presentation = await getVariantPresentationAsync(ctx.filtered);
+    let items;
+    if (input.scope === 'selected') {
+      const raw = input.novelIds;
+      if (!Array.isArray(raw) || !raw.length || raw.length > 5000 || raw.some(id => typeof id !== 'string' || !id || sanitizeLibraryId(id)!==id)) {
+        throw Object.assign(new Error('선택 작품은 1~5000개까지 지정할 수 있습니다.'), { statusCode:400, code:'METADATA_SELECTION_INVALID' });
+      }
+      const byId = new Map();
+      for (const novel of presentation.items || []) for (const id of [novel.id, ...(novel.progressAliases || [])]) if (id) byId.set(String(id), novel);
+      items = Array.from(new Set(raw)).map(id => byId.get(id));
+      if (items.some(item => !item)) throw Object.assign(new Error('선택 작품이 현재 접근 가능한 서재에 없습니다. 목록을 새로고침해 주세요.'), { statusCode:409, code:'METADATA_SELECTION_STALE' });
+      items = Array.from(new Map(items.map(item => [String(item.id), item])).values());
+    } else {
+      if (typeof selectShelfNovelsForMetadata !== 'function') throw Object.assign(new Error('서재 필터를 사용할 수 없습니다.'), { statusCode:503, code:'METADATA_FILTER_UNAVAILABLE' });
+      const query = String(input.query || '').trim().slice(0,160);
+      const filters = input.filters && typeof input.filters === 'object' && !Array.isArray(input.filters) ? input.filters : {};
+      const statuses = Array.isArray(filters.metadataStatuses) ? filters.metadataStatuses.filter(value => ['applied','missing','failed','review'].includes(value)).slice(0,4) : [];
+      const providers = Array.isArray(filters.metadataProviderIds) ? filters.metadataProviderIds.map(String).filter(Boolean).slice(0,24) : [];
+      const folders = Array.isArray(filters.folderPaths) ? filters.folderPaths.map(String).filter(Boolean).slice(0,24) : [];
+      if (!query && !statuses.length && !providers.length && !folders.length) throw Object.assign(new Error('필터나 검색어를 먼저 지정해 주세요.'), { statusCode:400, code:'METADATA_FILTER_REQUIRED' });
+      items = selectShelfNovelsForMetadata(presentation, ctx.session, { q:query, metadataStatuses:statuses, metadataProviderIds:providers, folders });
+    }
+    const ids = items.map(item => String(item.id)).sort();
+    const mode = input.scope === 'filtered' && Array.isArray(input.filters?.metadataStatuses) && input.filters.metadataStatuses.includes('missing') ? 'missing' : 'refresh';
+    const selectionHash = crypto.createHash('sha256').update(JSON.stringify([input.scope, mode, ids])).digest('hex');
+    return { items, count:items.length, selectionHash, mode };
+  }
+
+  require('./metadata-move-routes').registerMetadataMoveRoutes({
+    router, accountService, fileopsService:options.fileopsService, requireViewer, requireViewerLight,
+    requireSameOrigin, requireCsrf, writeGuard, resolveScopedCollection, sendError, auditLogService:options.auditLogService
+  });
+
+  router.post('/metadata/collect-scope/preview', requireSameOrigin, requireCsrf, writeGuard('metadata-collect-scope-preview', 20), requireEditor, requireMetadataKoreanLocale, async (req,res) => {
     setNoStore(res);
     try {
-      const ctx = await resolveNovel(req,res,true,req.metadataContext); if (!ctx) return;
-      const input = validateBrowserCaptureBody(req.body);
-      const result = await metadataService.importBrowserCapture(ctx.novel, actorKey(ctx), input.pairingToken, input.capture);
-      res.status(201).json({
-        ok:true,
-        pass:METADATA_ROUTES_PASS,
-        candidate:result.candidate,
-        applied:result.applied || null,
-        autoApplied:!!result.autoApplied,
-        autoApplyReason:result.autoApplyReason || null,
-        autoApplyPass:result.autoApplyPass || null,
-        providerId:result.provider && result.provider.id,
-        providerName:result.provider && result.provider.name,
-        evidence:result.evidence,
-        warnings:result.warnings || [],
-        replayed:!!result.replayed
-      });
+      const selected = await resolveScopedCollection(req.metadataContext, req.body);
+      res.json({ ok:true, pass:'v908-metadata-scoped-collection-pass', count:selected.count, selectionHash:selected.selectionHash, mode:selected.mode });
+    } catch (error) { sendError(res,error); }
+  });
+
+  router.post('/metadata/collect-scope', requireSameOrigin, requireCsrf, writeGuard('metadata-collect-scope', 4, 5*60_000), requireEditor, requireMetadataKoreanLocale, async (req,res) => {
+    setNoStore(res);
+    try {
+      const selected = await resolveScopedCollection(req.metadataContext, req.body);
+      if (String(req.body?.selectionHash || '') !== selected.selectionHash) throw Object.assign(new Error('수집 대상 목록이 변경되었습니다. 다시 확인해 주세요.'), { statusCode:409, code:'METADATA_SELECTION_STALE' });
+      const options = { providerIds:req.body?.providerIds, bulkScope:`scope-${selected.selectionHash.slice(0,32)}` };
+      const result = selected.mode === 'missing'
+        ? await metadataService.collectMissing(selected.items, options, req.metadataContext.session.userId || 'owner')
+        : await metadataService.refreshAll(selected.items, { ...options, rediscoverAll:true }, req.metadataContext.session.userId || 'owner');
+      res.status(result.job ? 202 : 200).json({ ok:true, pass:'v908-metadata-scoped-collection-pass', count:result.count || 0, selectedCount:selected.count, reused:!!result.reused, job:publicJobForContext(req.metadataContext,result.job) });
     } catch (error) { sendError(res,error); }
   });
 
   router.post('/metadata/collect-missing', requireSameOrigin, requireCsrf, writeGuard('metadata-collect-missing', 4, 5*60_000), requireEditor, requireMetadataKoreanLocale, async (req,res) => {
     setNoStore(res);
     try {
-      const presentation = buildLibraryVariantPresentation(req.metadataContext.filtered);
+      const presentation = await getVariantPresentationAsync(req.metadataContext.filtered);
       const result = await metadataService.collectMissing(presentation.items, { providerIds:req.body && req.body.providerIds }, req.metadataContext.session.userId || 'owner');
       res.status(result.job ? 202 : 200).json({
         ok:true,
@@ -542,7 +660,7 @@ function createMetadataRouter(options = {}) {
   router.post('/metadata/refresh-all', requireSameOrigin, requireCsrf, writeGuard('metadata-refresh-all', 2, 5*60_000), requireEditor, requireMetadataKoreanLocale, async (req,res) => {
     setNoStore(res);
     try {
-      const presentation = buildLibraryVariantPresentation(req.metadataContext.filtered);
+      const presentation = await getVariantPresentationAsync(req.metadataContext.filtered);
       const result = await metadataService.refreshAll(presentation.items, {
         providerIds:req.body && req.body.providerIds,
         rediscoverAll:req.body && req.body.rediscoverAll === true
@@ -557,7 +675,7 @@ function createMetadataRouter(options = {}) {
   router.post('/metadata/apply-pending', requireSameOrigin, requireCsrf, writeGuard('metadata-apply-pending', 4, 5*60_000), requireEditor, requireMetadataKoreanLocale, async (req,res) => {
     setNoStore(res);
     try {
-      const presentation = buildLibraryVariantPresentation(req.metadataContext.filtered);
+      const presentation = await getVariantPresentationAsync(req.metadataContext.filtered);
       const result = await metadataService.applyPending(presentation.items, req.metadataContext.session.userId || 'owner');
       res.status(result.job ? 202 : 200).json({
         ok:true,
@@ -571,7 +689,7 @@ function createMetadataRouter(options = {}) {
     } catch (error) { sendError(res,error); }
   });
 
-  router.post('/novels/:novelId/metadata/apply', requireSameOrigin, requireCsrf, writeGuard('metadata-apply', 60), requireEditor, async (req,res) => {
+  router.post('/novels/:novelId/metadata/apply', requireSameOrigin, requireCsrf, writeGuard('metadata-apply', 60), requireEditorLight, async (req,res) => {
     setNoStore(res);
     try {
       const ctx = await resolveNovel(req,res,true,req.metadataContext); if (!ctx) return;
@@ -581,14 +699,14 @@ function createMetadataRouter(options = {}) {
       if (candidateGroupId) {
         const result = await metadataService.applyCandidateGroup(ctx.novel, candidateGroupId, req.body && req.body.fields);
         const applied = result && result.applied || null;
-        return res.json({ ok:true, pass:result && result.group && result.group.pass || METADATA_ROUTES_PASS, resolvePass:ctx.resolvePass, applied, candidateGroup:result && result.group || null, novelPatch:buildNovelPatch(ctx.sourceNovel || ctx.novel, applied) });
+        return res.json({ ok:true, pass:result && result.group && result.group.pass || METADATA_ROUTES_PASS, resolvePass:ctx.resolvePass, applied, candidateGroup:result && result.group || null, novelPatch:buildNovelPatch(ctx.sourceNovel || ctx.novel, applied, true) });
       }
       const applied = await metadataService.applyCandidate(ctx.novel, candidateId, req.body && req.body.fields);
-      res.json({ ok:true, pass:METADATA_ROUTES_PASS, resolvePass:ctx.resolvePass, applied, novelPatch:buildNovelPatch(ctx.sourceNovel || ctx.novel, applied) });
+      res.json({ ok:true, pass:METADATA_ROUTES_PASS, resolvePass:ctx.resolvePass, applied, novelPatch:buildNovelPatch(ctx.sourceNovel || ctx.novel, applied, true) });
     } catch (error) { sendError(res,error); }
   });
 
-  router.put('/novels/:novelId/metadata/manual', requireSameOrigin, requireCsrf, writeGuard('metadata-manual', 60), requireEditor, async (req,res) => {
+  router.put('/novels/:novelId/metadata/manual', requireSameOrigin, requireCsrf, writeGuard('metadata-manual', 60), requireEditorLight, async (req,res) => {
     setNoStore(res);
     try {
       const ctx = await resolveNovel(req,res,true,req.metadataContext); if (!ctx) return;
@@ -611,7 +729,7 @@ function createMetadataRouter(options = {}) {
           }
         }
       }
-      res.json({ ok:true, pass:METADATA_ROUTES_PASS, resolvePass:ctx.resolvePass, applied, novelPatch:buildNovelPatch(ctx.sourceNovel || ctx.novel, applied) });
+      res.json({ ok:true, pass:METADATA_ROUTES_PASS, resolvePass:ctx.resolvePass, applied, novelPatch:buildNovelPatch(ctx.sourceNovel || ctx.novel, applied, true) });
     } catch (error) { sendError(res,error); }
   });
 
@@ -620,7 +738,7 @@ function createMetadataRouter(options = {}) {
     requireSameOrigin,
     requireCsrf,
     writeGuard('metadata-manual-cover', 20, 5*60_000),
-    requireEditor,
+    requireEditorLight,
     express.raw({ type:['application/octet-stream','image/*'], limit:manualCoverMaxBytes }),
     async (req,res) => {
       setNoStore(res);
@@ -639,7 +757,7 @@ function createMetadataRouter(options = {}) {
     }
   );
 
-  router.delete('/novels/:novelId/metadata/candidate-groups/:candidateGroupId', requireSameOrigin, requireCsrf, writeGuard('metadata-candidate-group-delete', 30), requireEditor, async (req,res) => {
+  router.delete('/novels/:novelId/metadata/candidate-groups/:candidateGroupId', requireSameOrigin, requireCsrf, writeGuard('metadata-candidate-group-delete', 30), requireEditorLight, async (req,res) => {
     setNoStore(res);
     try {
       const ctx = await resolveNovel(req,res,true,req.metadataContext); if (!ctx) return;
@@ -648,7 +766,7 @@ function createMetadataRouter(options = {}) {
     } catch (error) { sendError(res,error); }
   });
 
-  router.delete('/novels/:novelId/metadata/candidates/:candidateId', requireSameOrigin, requireCsrf, writeGuard('metadata-candidate-delete', 60), requireEditor, async (req,res) => {
+  router.delete('/novels/:novelId/metadata/candidates/:candidateId', requireSameOrigin, requireCsrf, writeGuard('metadata-candidate-delete', 60), requireEditorLight, async (req,res) => {
     setNoStore(res);
     try {
       const ctx = await resolveNovel(req,res,true,req.metadataContext); if (!ctx) return;
@@ -657,7 +775,7 @@ function createMetadataRouter(options = {}) {
     } catch (error) { sendError(res,error); }
   });
 
-  router.delete('/novels/:novelId/metadata', requireSameOrigin, requireCsrf, writeGuard('metadata-delete', 30), requireEditor, async (req,res) => {
+  router.delete('/novels/:novelId/metadata', requireSameOrigin, requireCsrf, writeGuard('metadata-delete', 30), requireEditorLight, async (req,res) => {
     setNoStore(res);
     try {
       const ctx = await resolveNovel(req,res,true,req.metadataContext); if (!ctx) return;
@@ -674,11 +792,13 @@ function createMetadataRouter(options = {}) {
     const page = typeof metadataService.listJobsPage === 'function'
       ? metadataService.listJobsPage({
           owner:ctx.session.kind === 'owner', requestedBy:jobRequesterId(ctx), limit, offset,
-          status:req.query?.status, provider:req.query?.provider, type:req.query?.type, query:req.query?.q
+          status:req.query?.status, provider:req.query?.provider, type:req.query?.type, query:req.query?.q,
+          activeOnly:String(req.query?.active || '') === '1',
+          jobIds:String(req.query?.ids || '').split(',').map(value => value.trim()).filter(Boolean).slice(0,100)
         })
       : { jobs:ctx.session.kind === 'owner' ? metadataService.listJobs(limit) : metadataService.listJobsForRequester(jobRequesterId(ctx), limit), total:null, nextOffset:null };
     const jobs = Array.isArray(page.jobs) ? page.jobs : [];
-    res.json({ ok:true, pass:METADATA_ROUTES_PASS, queue:queueStatusForContext(ctx, jobs), jobs:jobs.map(job => publicJobForContext(ctx, job)), total:page.total, nextCursor:page.nextOffset == null ? '' : String(page.nextOffset) });
+    return sendJsonMaybeCompressed(req,res,{ ok:true, pass:METADATA_ROUTES_PASS, queue:queueStatusForContext(ctx, jobs), jobs:jobs.map(job => publicJobForContext(ctx, job)), total:page.total, nextCursor:page.nextOffset == null ? '' : String(page.nextOffset), activePoll:page.activeOnly === true, queryPass:page.pass || '' });
   });
 
   router.get('/metadata/jobs/:jobId', requireEditorLight, async (req,res) => {
@@ -686,7 +806,23 @@ function createMetadataRouter(options = {}) {
     const ctx = req.metadataContext; if (!ctx) return;
     const job = metadataService.getJob(req.params.jobId);
     if (!job || !canAccessJob(ctx, job)) return res.status(404).json({ ok:false, error:'metadata_job_not_found' });
-    res.json({ ok:true, pass:METADATA_ROUTES_PASS, job:publicJobForContext(ctx, job) });
+    return sendJsonMaybeCompressed(req,res,{ ok:true, pass:METADATA_ROUTES_PASS, job:publicJobForContext(ctx, job) });
+  });
+
+  router.post('/metadata/jobs/:jobId/retry-failures', requireSameOrigin, requireCsrf,
+    writeGuard('metadata-retry-failures', 4, 5*60_000), requireEditor, requireMetadataKoreanLocale, async (req,res) => {
+      setNoStore(res);
+      const ctx = req.metadataContext;
+      const job = metadataService.getJob(req.params.jobId);
+      if (!job || !canAccessJob(ctx, job)) return res.status(404).json({ok:false,error:'metadata_job_not_found'});
+      if (job.type !== 'collect-bulk' || !['completed','failed','cancelled'].includes(job.status)) {
+        return res.status(409).json({ok:false,error:'metadata_job_not_retryable',message:'종료된 일괄 수집 작업만 재시도할 수 있습니다.'});
+      }
+      try {
+        const presentation = await getVariantPresentationAsync(ctx.filtered);
+        const result = await metadataService.retryBulkFailures(job, presentation.items, jobRequesterId(ctx));
+        res.status(result.job ? 202 : 200).json({ok:true,count:result.count,job:publicJobForContext(ctx,result.job)});
+      } catch (error) { sendError(res,error); }
   });
 
   router.post('/metadata/jobs/:jobId/cancel', requireSameOrigin, requireCsrf, writeGuard('metadata-cancel', 60), requireEditorLight, async (req,res) => {
@@ -715,10 +851,21 @@ function createMetadataRouter(options = {}) {
     } catch (error) { sendError(res,error); }
   });
 
+  router.post('/metadata/providers/definition/preview', requireSameOrigin, requireCsrf, writeGuard('metadata-provider-definition-preview', 20), requireOwner, requireMetadataKoreanLocale, async (req,res) => {
+    setNoStore(res);
+    try { res.json({ok:true,preview:previewMetadataDefinition(req.body || {})}); }
+    catch(error){res.status(error.statusCode||400).json({ok:false,error:'metadata_definition_preview_invalid',message:String(error.message||'설정을 확인하지 못했습니다.').slice(0,1000),field:error.field||''});}
+  });
+
   router.post('/metadata/providers/custom', requireSameOrigin, requireCsrf, writeGuard('metadata-provider-custom-create', 20), requireOwner, requireMetadataKoreanLocale, async (req,res) => {
     setNoStore(res);
     try {
-      const provider = await metadataService.saveProviderDefinition(req.body && req.body.id, req.body || {});
+      const id=normalizeDefinition(req.body||{}).id;
+      if(pendingCustomCreates.has(id)||metadataService.listProviders().some(provider=>provider.id===id))return res.status(409).json({ok:false,error:'metadata_provider_exists',message:'이미 등록되었거나 저장 중인 공급자 ID입니다. 새 ID를 사용하거나 등록된 공급자 카드에서 설정을 수정하세요.'});
+      pendingCustomCreates.add(id);
+      let provider;
+      try { provider=await metadataService.saveProviderDefinition(id,{...(req.body||{}),id}); }
+      finally { pendingCustomCreates.delete(id); }
       res.status(201).json({ ok:true, pass:METADATA_ROUTES_PASS, provider, providers:metadataService.listProviders() });
     } catch (error) { sendError(res,error); }
   });
@@ -815,21 +962,46 @@ function createMetadataRouter(options = {}) {
           : metadataService.canAccessCover(req.params.assetId, scope);
       }
       if (!allowed) return res.status(404).end();
-      const opened = typeof coverService.openAssetForRead === 'function'
-        ? await coverService.openAssetForRead(req.params.assetId)
-        : null;
+      const assetId = String(req.params.assetId || '').toLowerCase();
+      const shelfVariant = String(req.query?.variant || '') === 'shelf-v1';
+      const originalEtag = `"${assetId}"`;
+      const shelfEtag = `"${assetId}-shelf-v1"`;
+      const expectedEtag = shelfVariant ? shelfEtag : originalEtag;
+      appendVaryCookie(res);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      const inm = String(req.get('if-none-match') || '').trim();
+      if (inm && inm.split(',').map(value => value.trim()).some(value => value === '*' || value === expectedEtag)) {
+        res.setHeader('Cache-Control', shelfVariant ? 'private, max-age=86400, immutable' : 'private, max-age=1800, immutable');
+        res.setHeader('ETag', expectedEtag);
+        res.setHeader('X-Txt-Reader-Asset', shelfVariant ? 'metadata-cover-v846-shelf-thumbnail' : 'metadata-cover-v845-fast-path');
+        return res.status(304).end();
+      }
+      let opened = null;
+      let servedShelfThumbnail = false;
+      if (shelfVariant && typeof coverService.openShelfThumbnailForRead === 'function') {
+        opened = await coverService.openShelfThumbnailForRead(assetId, { waitMs:0 });
+        servedShelfThumbnail = Boolean(opened);
+      }
+      if (!opened && typeof coverService.openAssetForRead === 'function') opened = await coverService.openAssetForRead(assetId);
       if (!opened) return res.status(404).end();
       try {
-        const etag = `"${String(req.params.assetId || '')}"`;
         res.setHeader('Content-Type', opened.mime);
         res.setHeader('Content-Length', String(opened.stat.size));
-        res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
-        appendVaryCookie(res);
-        res.setHeader('ETag', etag);
-        res.setHeader('X-Content-Type-Options', 'nosniff');
-        res.setHeader('X-Txt-Reader-Asset', 'metadata-cover-v677-nofollow');
-        const inm = String(req.get('if-none-match') || '').trim();
-        if (inm && inm.split(',').map(value => value.trim()).some(value => value === '*' || value === etag)) return res.status(304).end();
+        if (servedShelfThumbnail) {
+          res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
+          res.setHeader('ETag', shelfEtag);
+          res.setHeader('X-Txt-Reader-Asset', 'metadata-cover-v846-shelf-thumbnail');
+        } else if (shelfVariant) {
+          // A renderer failure must not pin the full original under the thumbnail URL.
+          // Revalidate soon so a later request can retry the generated rendition.
+          res.setHeader('Cache-Control', 'private, max-age=60, must-revalidate');
+          res.setHeader('ETag', originalEtag);
+          res.setHeader('X-Txt-Reader-Asset', 'metadata-cover-v846-shelf-original-fallback');
+        } else {
+          res.setHeader('Cache-Control', 'private, max-age=1800, immutable');
+          res.setHeader('ETag', originalEtag);
+          res.setHeader('X-Txt-Reader-Asset', 'metadata-cover-v845-fast-path');
+        }
         if (req.method === 'HEAD') return res.status(200).end();
         res.status(200);
         await pipeline(opened.handle.createReadStream({ start:0, autoClose:false }), res);

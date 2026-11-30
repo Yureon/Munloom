@@ -36,7 +36,7 @@ export function buildRecoveryLibraryDomSmokeMarkerReport(root = null) {
   const missingOptional = markers.filter(marker => !marker.critical && !marker.present);
   return {
     schemaVersion: RECOVERY_LIBRARY_DOM_SMOKE_MARKER_SCHEMA_VERSION,
-    version: 'rebuild-v769',
+    version: 'rebuild-v1222',
     generatedAt: Date.now(),
     available: true,
     status: missingCritical.length ? 'fail' : missingOptional.length ? 'partial' : 'pass',
@@ -54,7 +54,7 @@ export function buildRecoveryLibraryDomSmokeMarkerReport(root = null) {
 export function buildRecoveryLibraryDomSmokeStaticManifest() {
   return {
     schemaVersion: RECOVERY_LIBRARY_DOM_SMOKE_MARKER_SCHEMA_VERSION,
-    version: 'rebuild-v769',
+    version: 'rebuild-v1222',
     generatedAt: Date.now(),
     markerCount: RECOVERY_LIBRARY_DOM_SMOKE_MARKERS.length,
     criticalCount: RECOVERY_LIBRARY_DOM_SMOKE_MARKERS.filter(marker => marker.critical).length,

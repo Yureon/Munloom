@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { readLibraryForRequest, hasLibraryRequestReader } = require('./library-request-access');
 
 const TXT_READER_MULTI_ADMIN_DIAGNOSTICS_PASS = 'v411-admin-diagnostics-grade-pass';
 const TXT_READER_MULTI_ADMIN_DIAGNOSTICS_REMEDIATION_PASS = 'v411-admin-diagnostics-remediation-pass';
@@ -9,28 +10,8 @@ const TXT_READER_MULTI_ADMIN_CF_VISITOR_DIAGNOSTICS_PASS = 'v526-admin-cloudflar
 const TXT_READER_MULTI_CF_TUNNEL_EXPOSURE_DIAGNOSTICS_PASS = 'v528-cloudflare-tunnel-exposure-diagnostics-pass';
 const TXT_READER_MULTI_OWNER_PASSWORD_MIN_LENGTH_ENV_PASS = 'v531-owner-password-min-length-env-pass';
 const TXT_READER_MULTI_DISK_CACHE_AUTO_PRUNE_DIAGNOSTICS_PASS = 'v538-disk-cache-auto-prune-diagnostics-pass';
-
-function accessStatus(targetPath, mode) {
-  const out = { path: targetPath, exists: fs.existsSync(targetPath), ok: false, error: '' };
-  try {
-    fs.accessSync(targetPath, mode);
-    out.ok = true;
-  } catch (error) {
-    out.error = error && error.message || String(error);
-  }
-  return out;
-}
-
-function directoryWritableStatus(dirPath) {
-  try { fs.mkdirSync(dirPath, { recursive: true }); } catch (error) {}
-  return accessStatus(dirPath, fs.constants.R_OK | fs.constants.W_OK);
-}
-
-function fileParentWritableStatus(filePath) {
-  if (!filePath) return { path: '', exists: false, ok: false, error: 'path unavailable' };
-  return directoryWritableStatus(path.dirname(filePath));
-}
-
+const TXT_READER_MULTI_DISK_CACHE_CACHED_SUMMARY_DIAGNOSTICS_PASS = 'v816-admin-disk-cache-cached-summary-pass';
+const TXT_READER_MULTI_ADMIN_LIBRARY_CACHED_DIAGNOSTICS_PASS = 'v856-admin-library-cached-diagnostics-pass';
 
 async function accessStatusAsync(targetPath, mode) {
   const out = { path:targetPath, exists:false, ok:false, error:'' };
@@ -211,10 +192,10 @@ function safeCacheStatus(service) {
   }
 }
 
-function safeDiskCacheJanitorStatus(service) {
+function safeDiskCacheJanitorStatus(service, options = {}) {
   if (!service || typeof service.getStatus !== 'function') return { available: false };
   try {
-    const status = service.getStatus();
+    const status = service.getStatus(options);
     return status && typeof status === 'object'
       ? Object.assign({ diagnosticsPass: TXT_READER_MULTI_DISK_CACHE_AUTO_PRUNE_DIAGNOSTICS_PASS }, status)
       : { available: false };
@@ -331,7 +312,7 @@ function buildChecklist(findings) {
 }
 
 function createAdminDiagnosticsService(options = {}) {
-  const { paths, env, sessionStore, accountService, auditLogService, libraryService, contentService, blockManifestService, diskCacheJanitorService, libraryContentFingerprintService, libraryVariantPreferenceService, metadataService } = options;
+  const { paths, env, sessionStore, accountService, auditLogService, libraryService, contentService, blockManifestService, diskCacheJanitorService, runtimeDataMaintenanceService, libraryContentFingerprintService, libraryVariantPreferenceService, metadataService, runtimeHealthMonitorService, libraryTasksSnapshot } = options;
   if (!paths || !env) throw new Error('createAdminDiagnosticsService requires paths/env');
 
   async function buildDiagnostics(req) {
@@ -339,14 +320,20 @@ function createAdminDiagnosticsService(options = {}) {
     const libraryPath = env.LIBRARY_PATH || '';
     let libraryNovelCount = null;
     let libraryError = '';
-    if (libraryService && (typeof libraryService.getLibraryCachedAsync === 'function' || typeof libraryService.getLibraryCached === 'function')) {
+    const librarySummaryMode = String(req && req.query && req.query.librarySummary || '').trim().toLowerCase();
+    const refreshLibrarySummary = librarySummaryMode === 'full' || librarySummaryMode === 'exact' || librarySummaryMode === 'refresh';
+    const libraryCacheStatus = safeCacheStatus(libraryService);
+    const libraryCacheInfo = libraryCacheStatus && libraryCacheStatus.libraryCache || {};
+    const cachedLibraryCount = Number(libraryCacheInfo.count);
+    const cachedLibraryReady = Number(libraryCacheInfo.buildCount) > 0
+      || Number(libraryCacheInfo.lastBuildAt) > 0
+      || !!libraryCacheInfo.durableCatalogLoaded
+      || cachedLibraryCount > 0;
+    if (cachedLibraryReady && Number.isFinite(cachedLibraryCount)) libraryNovelCount = Math.max(0, cachedLibraryCount);
+    if (refreshLibrarySummary && hasLibraryRequestReader(libraryService)) {
       try {
-        const library = typeof libraryService.getLibraryCachedForRequestAsync === 'function'
-          ? await libraryService.getLibraryCachedForRequestAsync()
-          : typeof libraryService.getLibraryCachedAsync === 'function'
-            ? await libraryService.getLibraryCachedAsync()
-            : libraryService.getLibraryCached();
-        libraryNovelCount = Array.isArray(library) ? library.length : null;
+        const library = await readLibraryForRequest(libraryService);
+        libraryNovelCount = Array.isArray(library) ? library.length : libraryNovelCount;
       } catch (error) {
         libraryError = error && error.message || String(error);
       }
@@ -493,13 +480,28 @@ function createAdminDiagnosticsService(options = {}) {
     if (!storage.libraryPath.ok || libraryError) {
       pushFinding(findings, 'error', 'library_readable', '라이브러리 읽기/스캔 문제', storage.libraryPath.error || libraryError || 'library unavailable', 'LIBRARY_PATH가 실제 TXT 라이브러리 경로를 가리키고 컨테이너에서 읽을 수 있는지 확인하세요.', 'docs/deployment-guide.md#필수-환경변수');
     } else {
-      pushFinding(findings, 'ok', 'library_readable', '라이브러리 읽기', `cached novels: ${libraryNovelCount == null ? 'unknown' : libraryNovelCount}`, '', 'docs/deployment-guide.md#필수-환경변수');
+      const modeLabel = refreshLibrarySummary ? 'full-scan' : 'cached';
+      pushFinding(findings, 'ok', 'library_readable', '라이브러리 읽기', `${modeLabel} novels: ${libraryNovelCount == null ? 'unknown' : libraryNovelCount}`, '', 'docs/deployment-guide.md#필수-환경변수');
+    }
+
+    const runtimeHealth = runtimeHealthMonitorService && typeof runtimeHealthMonitorService.getStatus === 'function'
+      ? runtimeHealthMonitorService.getStatus()
+      : { available:false };
+    for (const warning of Array.isArray(runtimeHealth && runtimeHealth.warnings) ? runtimeHealth.warnings : []) {
+      pushFinding(findings, warning.grade || 'warn', warning.code || 'runtime_health', '장시간 런타임 상태', warning.message || 'runtime health warning', warning.action || 'runtime 상태를 확인하세요.', 'docs/production-diagnostics.md#v859-runtime-heap-pressure-signal');
     }
 
     const summary = summarizeFindings(findings);
+    const diskCacheSummaryMode = String(req && req.query && req.query.diskCacheSummary || '').trim().toLowerCase();
+    const refreshDiskCacheSummary = diskCacheSummaryMode === 'full' || diskCacheSummaryMode === 'exact' || diskCacheSummaryMode === 'refresh';
+    const diskCacheStatusOptions = { refreshSummary:refreshDiskCacheSummary };
     const diskCacheDiagnostics = diskCacheJanitorService && typeof diskCacheJanitorService.getStatusAsync === 'function'
-      ? await diskCacheJanitorService.getStatusAsync()
-      : safeDiskCacheJanitorStatus(diskCacheJanitorService);
+      ? await diskCacheJanitorService.getStatusAsync(diskCacheStatusOptions)
+      : safeDiskCacheJanitorStatus(diskCacheJanitorService, diskCacheStatusOptions);
+    if (diskCacheDiagnostics && typeof diskCacheDiagnostics === 'object') {
+      diskCacheDiagnostics.diagnosticsSummaryMode = refreshDiskCacheSummary ? 'full-scan' : 'cached';
+      diskCacheDiagnostics.cachedSummaryDiagnosticsPass = TXT_READER_MULTI_DISK_CACHE_CACHED_SUMMARY_DIAGNOSTICS_PASS;
+    }
 
     return {
       ok: summary.ok,
@@ -519,23 +521,35 @@ function createAdminDiagnosticsService(options = {}) {
       sessions: countSessions(sessionStore),
       library: {
         cachedNovelCount: libraryNovelCount,
+        cacheReady:cachedLibraryReady,
+        summaryMode:refreshLibrarySummary ? 'full-scan' : 'cached',
+        cachedDiagnosticsPass:TXT_READER_MULTI_ADMIN_LIBRARY_CACHED_DIAGNOSTICS_PASS,
         error: libraryError
       },
       ioDiagnostics: (() => {
         const ioDiagnostics = {
           marker: TXT_READER_MULTI_IO_DIAGNOSTICS_CACHE_STATUS_PASS,
-          library: safeCacheStatus(libraryService),
+          runtimeHealth,
+          resourceScheduler:options.resourceScheduler?.getStatus() || {enabled:false},
+          contentWarmup:options.contentWarmupStatus?.()||{enabled:false},
+          libraryTasks:(() => { try { return typeof libraryTasksSnapshot === 'function' ? libraryTasksSnapshot() : { available:false }; } catch { return { available:false, error:'task status unavailable' }; } })(),
+          library: libraryCacheStatus,
           content: safeCacheStatus(contentService),
           blockManifest: safeCacheStatus(blockManifestService),
           diskCacheJanitor: diskCacheDiagnostics,
+          runtimeDataMaintenance:runtimeDataMaintenanceService?.getStatus() || {available:false},
           libraryContentFingerprint: libraryContentFingerprintService && typeof libraryContentFingerprintService.getStatus === 'function'
             ? libraryContentFingerprintService.getStatus()
             : { available:false },
-          libraryVariantPreferences: libraryVariantPreferenceService && typeof libraryVariantPreferenceService.list === 'function'
-            ? { available:true, revision:libraryVariantPreferenceService.getRevision?.() || 0, ...libraryVariantPreferenceService.list() }
+          libraryVariantPreferences: libraryVariantPreferenceService && typeof libraryVariantPreferenceService.getSummary === 'function'
+            ? { available:true, ...libraryVariantPreferenceService.getSummary() }
+            : libraryVariantPreferenceService && typeof libraryVariantPreferenceService.list === 'function'
+              ? { available:true, revision:libraryVariantPreferenceService.getRevision?.() || 0, ...libraryVariantPreferenceService.list() }
             : { available:false },
-          metadataStorage: metadataService && typeof metadataService.metadataStorageStats === 'function'
-            ? { available:true, ...metadataService.metadataStorageStats() }
+          metadataStorage: metadataService && typeof metadataService.metadataStorageStatsSummary === 'function'
+            ? { available:true, ...metadataService.metadataStorageStatsSummary() }
+            : metadataService && typeof metadataService.metadataStorageStats === 'function'
+              ? { available:true, ...metadataService.metadataStorageStats() }
             : { available:false }
         };
         ioDiagnostics.thresholds = buildCacheMetricThresholds(ioDiagnostics);
@@ -555,6 +569,8 @@ module.exports = {
   TXT_READER_MULTI_ADMIN_CF_VISITOR_DIAGNOSTICS_PASS,
   TXT_READER_MULTI_CF_TUNNEL_EXPOSURE_DIAGNOSTICS_PASS,
   TXT_READER_MULTI_DISK_CACHE_AUTO_PRUNE_DIAGNOSTICS_PASS,
+  TXT_READER_MULTI_DISK_CACHE_CACHED_SUMMARY_DIAGNOSTICS_PASS,
+  TXT_READER_MULTI_ADMIN_LIBRARY_CACHED_DIAGNOSTICS_PASS,
   createAdminDiagnosticsService,
   getCloudflareVisitorScheme,
   isCloudflareVisitorHttpsTrusted,

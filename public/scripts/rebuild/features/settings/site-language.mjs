@@ -9,6 +9,7 @@ import {
   installSiteLanguageRuntime,
   isCustomSiteLanguage,
   isSiteLanguagePack,
+  isSafeCustomLanguageMapKey,
   loadSiteLanguagePacks,
   normalizeCustomLanguageId,
   normalizeCustomLanguageMap,
@@ -31,6 +32,7 @@ export {
   installSiteLanguageRuntime,
   isCustomSiteLanguage,
   isSiteLanguagePack,
+  isSafeCustomLanguageMapKey,
   loadSiteLanguagePacks,
   normalizeCustomLanguageId,
   normalizeCustomLanguageMap,
@@ -51,7 +53,7 @@ let englishTemplatePromise = null;
 function getEnglishTemplateMap() {
   if (!englishTemplatePromise) {
     englishTemplatePromise = import('./site-language-en.mjs')
-      .then(module => module.EN && typeof module.EN === 'object' ? module.EN : Object.freeze({}))
+      .then(module => module.EN_CORE || module.EN || Object.freeze({}))
       .catch(error => {
         englishTemplatePromise = null;
         console.warn?.('[txt-reader] language template load failed', error);
@@ -96,9 +98,7 @@ function selectedSiteLanguagePack(app) {
 }
 
 function serializeCustomLanguageMap(map = {}) {
-  return Object.entries(normalizeCustomLanguageMap(map))
-    .map(([key, value]) => `${key}=${value}`)
-    .join('\n');
+  return JSON.stringify(normalizeCustomLanguageMap(map), null, 2);
 }
 
 function parseCustomLanguageMap(raw = '') {
@@ -108,6 +108,10 @@ function parseCustomLanguageMap(raw = '') {
     const parsed = JSON.parse(text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('JSON 객체 형식이어야 합니다.');
     if (Object.keys(parsed).length > MAX_CUSTOM_LANGUAGE_ENTRIES) throw new Error(`문구는 최대 ${MAX_CUSTOM_LANGUAGE_ENTRIES}개까지 저장할 수 있습니다.`);
+    for (const rawKey of Object.keys(parsed)) {
+      const key = String(rawKey || '').trim().replace(/\s+/g, ' ').slice(0, 260);
+      if (!isSafeCustomLanguageMapKey(key)) throw new Error(`예약된 문구 키는 사용할 수 없습니다: ${key}`);
+    }
     return normalizeCustomLanguageMap(parsed);
   }
   const out = {};
@@ -120,6 +124,7 @@ function parseCustomLanguageMap(raw = '') {
     const key = trimmed.slice(0, index).trim().replace(/\s+/g, ' ').slice(0, 260);
     const value = trimmed.slice(index + separator.length).trim().slice(0, 800);
     if (!key || !value) continue;
+    if (!isSafeCustomLanguageMapKey(key)) throw new Error(`예약된 문구 키는 사용할 수 없습니다: ${key}`);
     if (!Object.prototype.hasOwnProperty.call(out, key) && Object.keys(out).length >= MAX_CUSTOM_LANGUAGE_ENTRIES) throw new Error(`문구는 최대 ${MAX_CUSTOM_LANGUAGE_ENTRIES}개까지 저장할 수 있습니다.`);
     out[key] = value;
   }
@@ -274,7 +279,7 @@ async function fillCustomLanguageTemplate(app) {
     els.map.value = Object.keys(english).map(key => `${key}=${english[key]}`).join('\n');
   }
   if (!els.name?.value) els.name.value = selected?.name || selectedSite?.name || 'Custom';
-  updateCustomLanguageUsage(app, '전체 템플릿을 채웠습니다. 오른쪽 값을 원하는 표시 문구로 바꾼 뒤 저장하세요.');
+  updateCustomLanguageUsage(app, '기본 템플릿을 채웠습니다. 수정한 문구만 저장하면 나머지는 내장 영어 번역을 사용합니다.');
 }
 
 export function bindSiteLanguageControl(app, { applyPrefs = null, on = null } = {}) {

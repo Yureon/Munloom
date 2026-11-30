@@ -2,30 +2,38 @@
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=auto">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#000000">
-  <link rel="preload" as="style" href="/styles/update-banner.css?v=rebuild-v769" data-update-banner-critical="v651">
-  <script data-cfasync="false" src="/service-worker-register.js?v=rebuild-v769"></script>
-  <script data-cfasync="false" src="/scripts/theme-boot.js?v=rebuild-v769"></script>
-  <link href="/styles/non-auth-autofill-guard.css?v=rebuild-v769" rel="stylesheet">
-  <script data-cfasync="false" src="/scripts/non-auth-autofill-guard.js?v=rebuild-v769"></script>
-  <link href="/styles/update-banner.css?v=rebuild-v769" rel="stylesheet" data-update-banner-full="v651">
-<link rel="manifest" href="/manifest.json?v=rebuild-v769">
-<link rel="icon" type="image/png" sizes="32x32" href="/icon/favicon-32x32.png?v=rebuild-v769">
+  <link rel="preload" as="style" href="/asset-revisions/9a0671e787e3/styles/update-banner.css?v=rebuild-v1222" data-update-banner-critical="v651">
+  <script data-cfasync="false" src="/service-worker-register.js?entryBuild=rebuild-v1222"></script>
+  <script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/pwa-status-bar.js?v=rebuild-v1222"></script>
+  <script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/theme-boot.js?v=rebuild-v1222"></script>
+  <link href="/asset-revisions/9a0671e787e3/styles/non-auth-autofill-guard.css?v=rebuild-v1222" rel="stylesheet">
+  <script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/non-auth-autofill-guard.js?v=rebuild-v1222"></script>
+  <link href="/asset-revisions/9a0671e787e3/styles/update-banner.css?v=rebuild-v1222" rel="stylesheet" data-update-banner-full="v651">
+<link rel="manifest" href="/manifest.json?v=rebuild-v1222">
+<link rel="icon" type="image/png" sizes="32x32" href="/icon/favicon-32x32.png?v=rebuild-v1222">
 <title>TXT Reader 메타데이터</title>
-<link href="/styles/app.css?v=rebuild-v769" rel="stylesheet">
-<link href="/styles/metadata-page.css?v=rebuild-v769" rel="stylesheet">
-<link href="/styles/theme-contract.css?v=rebuild-v769" rel="stylesheet" data-theme-contract="v726">
-  <link href="/styles/scroll-to-top.css?v=rebuild-v769" rel="stylesheet">
-  <script data-cfasync="false" src="/scripts/scroll-to-top.js?v=rebuild-v769" defer></script>
+<link href="/asset-revisions/9a0671e787e3/styles/app.css?v=rebuild-v1222" rel="stylesheet">
+<link href="/asset-revisions/9a0671e787e3/styles/app-late-overrides.css?v=rebuild-v1222" rel="stylesheet" data-app-late-overrides="v838">
+<link href="/asset-revisions/9a0671e787e3/styles/app-overlay-core.css?v=rebuild-v1222" rel="stylesheet" data-app-overlay-core="v793">
+<link href="/asset-revisions/9a0671e787e3/styles/metadata-page.css?v=rebuild-v1222" rel="stylesheet">
+<link href="/asset-revisions/9a0671e787e3/styles/theme-contract.css?v=rebuild-v1222" rel="stylesheet" data-theme-contract="v726">
+  <link href="/asset-revisions/9a0671e787e3/styles/scroll-to-top.css?v=rebuild-v1222" rel="stylesheet">
+  <script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/scroll-to-top.js?v=rebuild-v1222" defer></script>
+<link rel="stylesheet" href="/asset-revisions/9a0671e787e3/styles/server-connection-status.css?v=rebuild-v1222">
+<script data-cfasync="false" defer src="/asset-revisions/9a0671e787e3/scripts/server-connection-status.js?v=rebuild-v1222"></script>
+<link rel="stylesheet" href="/asset-revisions/9a0671e787e3/styles/dialog-layout.css?v=rebuild-v1222">
+  <script data-cfasync="false" src="/asset-revisions/9a0671e787e3/scripts/keyboard-navigation.js?v=rebuild-v1222" defer></script>
+<link rel="stylesheet" href="/asset-revisions/9a0671e787e3/styles/gamepad-navigation.css?v=rebuild-v1222">
 </head>
-<body data-client-profile="metadata" data-build-version="rebuild-v769" class="metadata-page-body">
+<body data-client-profile="metadata" data-build-version="rebuild-v1222" class="metadata-page-body">
 <div id="metadata-page" class="metadata-page-shell">
   <header class="metadata-page-header">
     <div class="metadata-page-title-block">
       <a class="metadata-page-back" href="/library.html" aria-label="작품 서재로 돌아가기">←</a>
-      <div><div class="metadata-page-title-row"><h1>웹 메타데이터 관리</h1><span class="metadata-build-badge" title="현재 실행 중인 프런트엔드 빌드">v769</span></div><p>표지·소개글·태그 수집 결과를 작품별로 검토합니다.</p></div>
+      <div><div class="metadata-page-title-row"><h1>웹 메타데이터 관리</h1><span class="metadata-build-badge" title="현재 실행 중인 프런트엔드 빌드">v1222</span></div><p>표지·소개글·태그 수집 결과를 작품별로 검토합니다.</p></div>
     </div>
     <div class="metadata-page-header-menu">
       <div class="metadata-page-overflow">
@@ -79,6 +87,8 @@
             <option value="all">전체</option>
             <option value="applied">메타데이터 있음</option>
             <option value="missing">메타데이터 없음</option>
+            <option value="failed">수집 실패</option>
+            <option value="review">검토 대기</option>
           </select></label>
           <label><span>적용 출처</span><select id="metadata-work-provider-filter"><option value="">전체 Provider</option><option value="manual">수동 입력 (직접 추가)</option></select></label>
           <details id="metadata-work-folder-disclosure" class="metadata-work-folder-disclosure">
@@ -95,9 +105,19 @@
           </details>
           <button id="metadata-work-filter-clear" class="metadata-page-button metadata-work-filter-clear" type="button" hidden>필터 초기화</button>
         </div>
+        <p id="metadata-work-status-help" class="metadata-work-filter-help" hidden></p>
         <div class="metadata-work-bulk-row">
           <span id="metadata-work-count">작품을 불러오는 중…</span>
           <span id="metadata-work-bulk-state">전체 수집 대기 없음</span>
+        </div>
+        <div class="metadata-scoped-actions">
+          <button id="metadata-move-filtered-btn" class="metadata-page-button" type="button" hidden>필터 결과 이동</button>
+          <button id="metadata-collect-filtered-btn" class="metadata-page-button" type="button">필터 결과 수집</button>
+          <button id="metadata-work-select-mode" class="metadata-page-button" type="button" aria-pressed="false">여러 작품 선택</button>
+          <button id="metadata-select-visible-btn" class="metadata-page-button" type="button" hidden>현재 목록 선택</button>
+          <button id="metadata-move-selected-btn" class="metadata-page-button" type="button" hidden><span>선택</span><span aria-hidden="true"> · </span><span>이동</span></button>
+          <button id="metadata-collect-selected-btn" class="metadata-page-button" type="button" hidden>선택 0개 수집</button>
+          <button id="metadata-clear-selected-btn" class="metadata-page-button" type="button" hidden>선택 해제</button>
         </div>
         <div id="metadata-work-list" class="metadata-work-list" role="listbox" aria-label="작품 목록"></div>
         <button id="metadata-work-more" class="metadata-page-button metadata-work-more" type="button" hidden>다음 작품 불러오기</button>
@@ -110,6 +130,7 @@
           <div class="metadata-detail-heading">
             <button id="metadata-detail-mobile-back" class="metadata-page-button metadata-detail-mobile-back" type="button" aria-label="작품 목록으로 돌아가기">← 목록</button>
             <div class="metadata-detail-title-copy"><h2 id="metadata-detail-title" tabindex="-1">작품</h2><p id="metadata-detail-subtitle"></p></div>
+            <button id="metadata-detail-delete-file" type="button" class="metadata-page-button danger" data-metadata-action="delete-file" hidden>파일 삭제</button>
             <a id="metadata-detail-reader-link" class="metadata-page-button" href="/library.html">서재에서 보기</a>
           </div>
           <div id="metadata-detail-status" class="metadata-page-status" role="status" aria-live="polite" hidden></div>
@@ -137,6 +158,7 @@
 </div>
 
 <div id="metadata-page-toast" class="metadata-page-toast" role="status" aria-live="polite" hidden><span id="metadata-page-toast-message"></span><span class="metadata-page-toast-actions"><button id="metadata-page-toast-retry" type="button" hidden>다시 시도</button><button id="metadata-page-toast-close" type="button" aria-label="알림 닫기">닫기</button></span></div>
-<script data-cfasync="false" type="module" src="/scripts/rebuild/metadata-page.mjs?v=rebuild-v769"></script>
+<script type="application/x-txt-reader-deferred-script" data-metadata-entry-guard="1" src="/asset-revisions/9a0671e787e3/scripts/metadata-entry-guard.js?v=rebuild-v1222"></script>
+<script type="application/x-txt-reader-deferred-module" data-metadata-entry-module="1" src="/asset-revisions/9a0671e787e3/scripts/rebuild/bundles/metadata-page.mjs?v=rebuild-v1222"></script>
 </body>
 </html>

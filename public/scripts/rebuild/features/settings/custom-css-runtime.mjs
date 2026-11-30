@@ -3,6 +3,7 @@ import { buildCustomCssText } from './custom-css-utils.mjs';
 const STYLE_ID = 'txt-reader-user-css';
 const CUSTOM_CSS_RUNTIME_PASS = 'v594-constructable-user-css-runtime-pass';
 let customCssSheet = null;
+let appliedCssText = null;
 
 function cssPrefs(app) {
   if (!app.state.prefs) app.state.prefs = {};
@@ -24,7 +25,7 @@ function getConstructableSheet() {
 }
 
 function removeAdoptedCustomSheet() {
-  if (!customCssSheet || !Array.isArray(document.adoptedStyleSheets)) return;
+  if (!customCssSheet || !Array.isArray(document.adoptedStyleSheets) || !document.adoptedStyleSheets.includes(customCssSheet)) return;
   document.adoptedStyleSheets = document.adoptedStyleSheets.filter(sheet => sheet !== customCssSheet);
 }
 
@@ -42,7 +43,10 @@ export function applyCustomCssRules(app) {
     return;
   }
   try {
-    sheet.replaceSync(text);
+    if (appliedCssText !== text) {
+      sheet.replaceSync(text);
+      appliedCssText = text;
+    }
     if (!document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
   } catch (error) {
     console.warn('사용자 CSS 적용 실패', error);

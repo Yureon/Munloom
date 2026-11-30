@@ -207,10 +207,10 @@ export function applyReadDataSnapshot(app, snapshot) {
   rerenderReadData(app);
 }
 
-export function persistReadDataState(app) {
-  app.reader?.persistProgress?.();
+export function persistReadDataState(app, { readerProgress = true, bookDataSync = true } = {}) {
+  if (readerProgress) app.reader?.persistProgress?.();
   persistBookData(app.state);
-  app.bookmarks?.persist?.();
+  if (bookDataSync) app.bookmarks?.persist?.({fields:['bookmarks','recents','favorites','userTags','novelUserTags']});
   app.bookmarks?.render?.();
   app.state.libraryShelfFacetsLoaded = false;
   app.state.libraryShelfFacets = { authors:[], categories:[], tags:[], publicationStatuses:[], groupKinds:[], metadataStatuses:[], metadataProviderIds:[], folderPaths:[] };

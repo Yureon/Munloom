@@ -1,6 +1,10 @@
 const { pickAllowedObject } = require('../utils/object');
 const stateNormalizer = require('./state-normalizer');
 const { createSyncPolicyService } = require('./sync-policy-service');
+const {sanitizeLibraryId}=require('../utils/library-identifiers');
+const {applySharedBookPatch}=require('./state-book-changes');
+
+const USER_STATE_READ_FAST_PATH_PASS = 'v803-user-state-read-fast-path-pass';
 
 function createHttpError(statusCode, message) {
   const err = new Error(message || 'state write failed');
@@ -26,12 +30,36 @@ function parseClientTimestamp(value) {
   return timestamp;
 }
 
+function progressIntent(body, current) {
+  if(body.expectedProgressVersion===undefined)return null;
+  const base=body.expectedProgressVersion,mutationId=body.snapshot.progressMutationId;
+  if(!Number.isSafeInteger(base)||base<0||typeof mutationId!=='string'||!/^[a-f0-9]{32}$/u.test(mutationId)){
+    throw createHttpError(400,'progress intent invalid');
+  }
+  if(current?.progressMutationId===mutationId)return {reason:'same_progress_intent'};
+  const incoming=body.snapshot;
+  const sameDevice=!!incoming.sourceDeviceId && incoming.sourceDeviceId===current?.sourceDeviceId;
+  const sameWriter=sameDevice && /^[a-f0-9]{32}$/u.test(String(incoming.progressWriterId||'')) && incoming.progressWriterId===current?.progressWriterId;
+  if(sameWriter && Number.isSafeInteger(incoming.progressWriterSequence) && incoming.progressWriterSequence<=current.progressWriterSequence)return {reason:'progress_superseded_on_same_device'};
+  const followsCurrent=!!current?.progressMutationId&&current.progressMutationId===body.previousProgressMutationId;
+  if(base!==(current?.serverProgressVersion||0)&&!followsCurrent){
+    return {reason:sameDevice?'progress_changed_on_same_device':'progress_changed_on_another_device'};
+  }
+  return {mutationId};
+}
+
 function createStateWriteService(options = {}) {
   const {
     syncStateService,
     normalizer = stateNormalizer,
     syncPolicyService = createSyncPolicyService({ normalizer })
   } = options;
+  const progressJournalBatchDelayMs = Math.max(0, Math.min(100, Number.isFinite(Number(options.progressJournalBatchDelayMs))
+    ? Number(options.progressJournalBatchDelayMs)
+    : Number(process.env.PROGRESS_JOURNAL_BATCH_DELAY_MS || 12)));
+  const progressJournalBatchMax = Math.max(1, Math.min(64, Number.isFinite(Number(options.progressJournalBatchMax))
+    ? Math.floor(Number(options.progressJournalBatchMax))
+    : Math.floor(Number(process.env.PROGRESS_JOURNAL_BATCH_MAX || 16))));
 
   if (!syncStateService || typeof syncStateService.get !== 'function' || typeof syncStateService.set !== 'function' || typeof syncStateService.saveSoon !== 'function') {
     throw new Error('createStateWriteService requires syncStateService with get/set/saveSoon methods');
@@ -99,6 +127,12 @@ function createStateWriteService(options = {}) {
   });
 
   let durableMutationChain = Promise.resolve();
+  let progressBatchTimer = null;
+  let pendingProgressRequests = [];
+  let progressBatchCount = 0;
+  let progressBatchRequestCount = 0;
+  let progressBatchMaxObserved = 0;
+  let durableMutationPending = 0;
 
   function getSyncData() {
     return syncStateService.get();
@@ -113,13 +147,19 @@ function createStateWriteService(options = {}) {
   }
 
   function getUserStateResponse(req) {
-    const raw = getSyncData();
+    // syncStateService normalizes state on load/set and journal replay mutates that
+    // normalized in-memory object incrementally. Re-normalizing the whole object
+    // here clones the entire progress map on every GET; only reconcile the small
+    // device collection for the requesting device instead.
+    const normalized = getSyncData();
     const hintedDeviceId = typeof syncPolicyService.safeDeviceId === 'function'
       ? syncPolicyService.safeDeviceId(req.get('x-device-id'))
       : '';
-    const normalized = normalizeUserState(raw, { currentDeviceId:hintedDeviceId });
+    reconcileDeviceCollections(normalized, {
+      currentDeviceId:hintedDeviceId,
+      createDeviceProfile:(updatedAt) => normalizeDeviceProfile({ updatedAt })
+    });
     const requestedDeviceId = getRequestedDeviceId(req, normalized);
-    setSyncData(normalized);
 
     return {
       version: normalized.version || 1,
@@ -132,7 +172,95 @@ function createStateWriteService(options = {}) {
       device: getDeviceProfileForResponse(normalized, requestedDeviceId),
       deviceProfiles: normalized.deviceProfiles || {},
       currentDeviceId: requestedDeviceId,
-      syncPolicySummary: syncPolicyService.buildSyncPolicySummary(normalized, requestedDeviceId)
+      syncPolicySummary: syncPolicyService.buildSyncPolicySummary(normalized, requestedDeviceId),
+      stateReadFastPathPass:USER_STATE_READ_FAST_PATH_PASS
+    };
+  }
+
+  function getUserStateProgressNovelResponse(req, routeNovelId, requestedEpisodeId = '', requestedWorkKey = '') {
+    const novelId = sanitizeLibraryId(routeNovelId);
+    const episodeId = sanitizeLibraryId(requestedEpisodeId);
+    if (!novelId) throw createHttpError(400, 'progress novel id invalid');
+    if (requestedEpisodeId && !episodeId) throw createHttpError(400, 'progress episode id invalid');
+    const normalized = getSyncData();
+    const progress = normalized?.shared?.progress && typeof normalized.shared.progress === 'object'
+      ? normalized.shared.progress
+      : {};
+    const byNovel = {};
+    const readMeta = {};
+    const positions = {};
+    const primary = progress.byNovel && Object.prototype.hasOwnProperty.call(progress.byNovel, novelId) ? progress.byNovel[novelId] : null;
+    if (primary) byNovel[novelId] = primary;
+    const lastRead = String(progress.lastRead?.novelId || '') === novelId ? progress.lastRead : null;
+    const episodeIds = new Set([episodeId, String(primary?.episodeId || ''), String(lastRead?.episodeId || '')].filter(Boolean));
+    const snapshots = [primary, lastRead].filter(Boolean);
+    for (const id of episodeIds) {
+      for (const key of [`${novelId}-${id}`, `${novelId}::${id}`]) {
+        const value = progress.readMeta?.[key];
+        if (value && String(value.novelId || '') === novelId) {
+          readMeta[key] = value;
+          snapshots.push(value);
+        }
+      }
+    }
+    const seenPositionKeys = new Set();
+    for (const snapshot of snapshots) {
+      if (!snapshot || String(snapshot.novelId || '') !== novelId) continue;
+      const id = String(snapshot.episodeId || 'single');
+      const baseKey = `pos-${novelId}-${id}`;
+      if (!seenPositionKeys.has(baseKey) && Object.prototype.hasOwnProperty.call(progress.positions || {}, baseKey)) {
+        positions[baseKey] = progress.positions[baseKey];
+        seenPositionKeys.add(baseKey);
+      }
+      if (Number.isFinite(Number(snapshot.chunk))) {
+        const chunkKey = `${baseKey}-${Math.max(1, Math.floor(Number(snapshot.chunk)))}`;
+        if (!seenPositionKeys.has(chunkKey) && Object.prototype.hasOwnProperty.call(progress.positions || {}, chunkKey)) {
+          positions[chunkKey] = progress.positions[chunkKey];
+          seenPositionKeys.add(chunkKey);
+        }
+      }
+    }
+    return {
+      version:normalized.version || 1,
+      updatedAt:normalized.updatedAt || Date.now(),
+      sharedUpdatedAt:getSharedSyncUpdatedAt(normalized),
+      sharedVersion:getSharedSyncVersion(normalized),
+      shared:{ progress:{ lastRead, byNovel, readMeta, positions, ...(/^[a-f0-9]{64}$/u.test(String(requestedWorkKey)) && progress.workAnchors?.[requestedWorkKey] ? {workAnchors:{[requestedWorkKey]:progress.workAnchors[requestedWorkKey]}} : {}) } },
+      progressNovelId:novelId,
+      progressEpisodeId:episodeId || null,
+      progressNovelPass:'v852-progress-novel-response-pass'
+    };
+  }
+
+  function getUserStateBootstrapResponse(req) {
+    const normalized = getSyncData();
+    const hintedDeviceId = typeof syncPolicyService.safeDeviceId === 'function'
+      ? syncPolicyService.safeDeviceId(req.get('x-device-id'))
+      : '';
+    reconcileDeviceCollections(normalized, {
+      currentDeviceId:hintedDeviceId,
+      createDeviceProfile:(updatedAt) => normalizeDeviceProfile({ updatedAt })
+    });
+    const requestedDeviceId = getRequestedDeviceId(req, normalized);
+    const shared = normalized.shared || createEmptyUserState().shared;
+    const progress = shared.progress && typeof shared.progress === 'object' ? shared.progress : {};
+    return {
+      version:normalized.version || 1,
+      updatedAt:normalized.updatedAt || Date.now(),
+      sharedUpdatedAt:getSharedSyncUpdatedAt(normalized),
+      sharedVersion:getSharedSyncVersion(normalized),
+      deviceUpdatedAt:getDeviceSyncUpdatedAt(normalized, requestedDeviceId),
+      deviceVersion:getDeviceSyncVersion(normalized, requestedDeviceId),
+      shared:{
+        ...shared,
+        progress:{ lastRead:progress.lastRead || null, byNovel:{}, readMeta:{}, positions:{} }
+      },
+      device:getDeviceProfileForResponse(normalized, requestedDeviceId),
+      deviceProfiles:normalized.deviceProfiles || {},
+      currentDeviceId:requestedDeviceId,
+      syncPolicySummary:syncPolicyService.buildSyncPolicySummary(normalized, requestedDeviceId),
+      stateReadFastPathPass:USER_STATE_READ_FAST_PATH_PASS,
+      stateBootstrapPass:'v850-user-state-bootstrap-pass'
     };
   }
 
@@ -162,7 +290,7 @@ function createStateWriteService(options = {}) {
       };
     }
 
-    state.shared = mergeSharedState(state.shared, nextShared);
+    applySharedBookPatch(state,nextShared,mergeSharedState);
     state.version = 1;
     state.updatedAt = Date.now();
     markSharedSyncUpdatedAt(state, Math.max(state.updatedAt, incomingUpdatedAt || 0));
@@ -226,25 +354,27 @@ function createStateWriteService(options = {}) {
   }
 
   function saveProgressDelta(body, routeNovelId) {
-    const nextProgress = pickAllowedObject(body, ['snapshot', 'updatedAt', 'syncVersion', '_accessDenied']);
+    const nextProgress = pickAllowedObject(body, ['snapshot', 'updatedAt', 'syncVersion', '_accessDenied','expectedProgressVersion','previousProgressMutationId']);
     if (nextProgress._accessDenied) throw createHttpError(403, 'library access denied');
     if (!ensurePlainObject(nextProgress.snapshot)) throw createHttpError(400, 'progress snapshot invalid');
 
     const state = normalizeUserState(getSyncData());
-    const merged = mergeProgressSnapshotDelta(state.shared.progress, nextProgress.snapshot, routeNovelId);
+    const current=state.shared.progress?.byNovel?.[sanitizeLibraryId(routeNovelId)];
+    const intent=progressIntent(nextProgress,current);
+    const merged = mergeProgressSnapshotDelta(state.shared.progress, {...nextProgress.snapshot,serverProgressVersion:0}, routeNovelId);
     if (!merged) throw createHttpError(400, 'progress snapshot invalid');
-    const incomingUpdatedAt = parseClientTimestamp(nextProgress.updatedAt);
+    const incomingUpdatedAt = intent ? 0 : parseClientTimestamp(nextProgress.updatedAt);
     const incomingVersion = parseSyncVersion(nextProgress.syncVersion);
     const sharedDecision = syncPolicyService.evaluateSharedWrite(state, { incomingUpdatedAt, incomingVersion });
     const currentUpdatedAt = sharedDecision.currentUpdatedAt;
     const currentVersion = sharedDecision.currentVersion;
 
-    if (sharedDecision.stale) {
+    if (sharedDecision.stale||intent?.reason) {
       setSyncData(state);
       return {
         success:true,
         skipped:true,
-        reason:sharedDecision.reason,
+        reason:intent?.reason||sharedDecision.reason,
         updatedAt:state.updatedAt,
         sharedUpdatedAt:currentUpdatedAt,
         sharedVersion:currentVersion,
@@ -253,11 +383,12 @@ function createStateWriteService(options = {}) {
       };
     }
 
-    state.shared.progress = merged.progress;
     state.version = 1;
     state.updatedAt = Date.now();
     const savedAt = markSharedSyncUpdatedAt(state, Math.max(state.updatedAt, incomingUpdatedAt || 0));
     const savedVersion = markSharedSyncVersion(state, incomingVersion || (currentVersion + 1));
+    const committed=mergeProgressSnapshotDelta(state.shared.progress,{...merged.snapshot,serverProgressVersion:savedVersion,progressMutationId:intent?.mutationId},routeNovelId);
+    state.shared.progress = committed.progress;
     setSyncData(state);
     saveSyncData();
 
@@ -266,7 +397,7 @@ function createStateWriteService(options = {}) {
       updatedAt:state.updatedAt,
       sharedUpdatedAt:savedAt,
       sharedVersion:savedVersion,
-      progressSnapshot:merged.snapshot,
+      progressSnapshot:committed.snapshot,
       progressDelta:{ novelId:merged.snapshot.novelId, readMetaKey:merged.readMetaKey, positionKeys:merged.positionKeys },
       syncPolicySummary:syncPolicyService.buildSyncPolicySummary(state, merged.snapshot.sourceDeviceId)
     };
@@ -334,6 +465,232 @@ function createStateWriteService(options = {}) {
   }
 
 
+  function appendDurableOperation(task) {
+    durableMutationPending += 1;
+    const operation = durableMutationChain.catch(() => {}).then(task);
+    operation.then(
+      () => { durableMutationPending = Math.max(0, durableMutationPending - 1); },
+      () => { durableMutationPending = Math.max(0, durableMutationPending - 1); }
+    );
+    durableMutationChain = operation.catch(() => {});
+    return operation;
+  }
+
+  function evaluateProgressSharedWrite(shadowState, incomingUpdatedAt, incomingVersion) {
+    return syncPolicyService.evaluateSharedWrite(shadowState, { incomingUpdatedAt, incomingVersion });
+  }
+
+  async function persistProgressJournalItems(items) {
+    if (!items.length) return { results:[], batchSize:0 };
+    if (typeof syncStateService.appendProgressJournalBatch === 'function') {
+      return syncStateService.appendProgressJournalBatch(items);
+    }
+    const results = [];
+    for (const item of items) {
+      const result = await syncStateService.appendProgressJournal(item.entry, item.applyMutation);
+      results.push(result && Object.prototype.hasOwnProperty.call(result, 'result') ? result.result : result);
+    }
+    return { results, batchSize:items.length };
+  }
+
+  async function processProgressRequestBatch(requests) {
+    const state = getSyncData();
+    const shadowState = {
+      shared: {
+        updatedAt:getSharedSyncUpdatedAt(state),
+        syncVersion:getSharedSyncVersion(state)
+      },
+      syncMeta: {
+        sharedUpdatedAt:getSharedSyncUpdatedAt(state),
+        sharedVersion:getSharedSyncVersion(state)
+      }
+    };
+    const outcomes = new Array(requests.length);
+    const accepted = [];
+    const latestByNovel=new Map();
+
+    requests.forEach((request, index) => {
+      try {
+        const nextProgress = pickAllowedObject(request.body, ['snapshot', 'updatedAt', 'syncVersion', '_accessDenied','expectedProgressVersion','previousProgressMutationId']);
+        if (nextProgress._accessDenied) throw createHttpError(403, 'library access denied');
+        if (!ensurePlainObject(nextProgress.snapshot)) throw createHttpError(400, 'progress snapshot invalid');
+        const routeId = sanitizeLibraryId(request.routeNovelId);
+        const snapshot = normalizeProgressSnapshotInput({...nextProgress.snapshot,serverProgressVersion:0}, routeId, nextProgress.snapshot.episodeId);
+        if (!snapshot || !routeId || snapshot.novelId !== routeId) throw createHttpError(400, 'progress snapshot invalid');
+
+        const current=latestByNovel.get(routeId)??state.shared?.progress?.byNovel?.[routeId];
+        const intent=progressIntent(nextProgress,current);
+        const incomingUpdatedAt = intent ? 0 : parseClientTimestamp(nextProgress.updatedAt);
+        const incomingVersion = parseSyncVersion(nextProgress.syncVersion);
+        const sharedDecision = evaluateProgressSharedWrite(shadowState, incomingUpdatedAt, incomingVersion);
+        if (sharedDecision.stale||intent?.reason) {
+          outcomes[index] = {
+            type:'stale',
+            snapshot,
+            reason:intent?.reason||sharedDecision.reason,
+            currentUpdatedAt:sharedDecision.currentUpdatedAt,
+            currentVersion:sharedDecision.currentVersion
+          };
+          return;
+        }
+
+        const stateUpdatedAt = Date.now();
+        const savedAt = Math.max(stateUpdatedAt, incomingUpdatedAt || 0);
+        const savedVersion = incomingVersion || (sharedDecision.currentVersion + 1);
+        snapshot.serverProgressVersion=savedVersion;
+        if(intent?.mutationId)snapshot.progressMutationId=intent.mutationId;
+        latestByNovel.set(routeId,snapshot);
+        markSharedSyncUpdatedAt(shadowState, savedAt);
+        markSharedSyncVersion(shadowState, savedVersion);
+        const item = {
+          index,
+          routeId,
+          snapshot,
+          stateUpdatedAt,
+          savedAt,
+          savedVersion,
+          merged:null,
+          entry: {
+            schemaVersion:1,
+            op:'progress-delta',
+            routeNovelId:routeId,
+            snapshot,
+            stateUpdatedAt,
+            sharedUpdatedAt:savedAt,
+            sharedVersion:savedVersion
+          }
+        };
+        accepted.push(item);
+        outcomes[index] = { type:'accepted', item };
+      } catch (error) {
+        outcomes[index] = { type:'error', error };
+      }
+    });
+
+    if (accepted.length) {
+      const journalItems = accepted.map((item) => ({
+        entry:item.entry,
+        applyMutation:() => {
+          const merged = mergeProgressSnapshotDeltaIncremental(state.shared.progress, item.snapshot, item.routeId);
+          if (!merged) throw createHttpError(400, 'progress snapshot invalid');
+          state.shared.progress = merged.progress;
+          state.version = 1;
+          state.updatedAt = item.stateUpdatedAt;
+          markSharedSyncUpdatedAt(state, item.savedAt);
+          markSharedSyncVersion(state, item.savedVersion);
+          item.merged = merged;
+          return merged;
+        }
+      }));
+      try {
+        await persistProgressJournalItems(journalItems);
+      } catch (error) {
+        const wrapped = error && error.statusCode ? error : createHttpError(503, 'state persistence failed');
+        if (!wrapped.code) wrapped.code = 'STATE_PROGRESS_JOURNAL_FAILED';
+        if (!wrapped.cause && wrapped !== error) wrapped.cause = error;
+        throw wrapped;
+      }
+    }
+
+    return outcomes.map((outcome) => {
+      if (outcome.type === 'error') return { ok:false, error:outcome.error };
+      if (outcome.type === 'stale') {
+        return {
+          ok:true,
+          value: {
+            success:true,
+            skipped:true,
+            reason:outcome.reason,
+            updatedAt:state.updatedAt,
+            sharedUpdatedAt:getSharedSyncUpdatedAt(state),
+            sharedVersion:getSharedSyncVersion(state),
+            progressSnapshot:state.shared?.progress?.byNovel?.[outcome.snapshot.novelId] || null,
+            syncPolicySummary:syncPolicyService.buildSyncPolicySummary(state, outcome.snapshot.sourceDeviceId)
+          }
+        };
+      }
+      const item = outcome.item;
+      const merged = item.merged;
+      return {
+        ok:true,
+        value: {
+          success:true,
+          persisted:true,
+          persistence:'progress-journal',
+          updatedAt:item.stateUpdatedAt,
+          sharedUpdatedAt:item.savedAt,
+          sharedVersion:item.savedVersion,
+          progressSnapshot:merged.snapshot,
+          progressDelta:{ novelId:merged.snapshot.novelId, readMetaKey:merged.readMetaKey, positionKeys:merged.positionKeys },
+          syncPolicySummary:syncPolicyService.buildSyncPolicySummary(state, merged.snapshot.sourceDeviceId)
+        }
+      };
+    });
+  }
+
+  function flushPendingProgressBatchesNow() {
+    if (progressBatchTimer) clearTimeout(progressBatchTimer);
+    progressBatchTimer = null;
+    const operations = [];
+    while (pendingProgressRequests.length) {
+      const batch = pendingProgressRequests.splice(0, progressJournalBatchMax);
+      progressBatchCount += 1;
+      progressBatchRequestCount += batch.length;
+      progressBatchMaxObserved = Math.max(progressBatchMaxObserved, batch.length);
+      const operation = appendDurableOperation(() => processProgressRequestBatch(batch));
+      operation.then((results) => {
+        batch.forEach((request, index) => {
+          const result = results[index];
+          if (result && result.ok) request.resolve(result.value);
+          else request.reject(result?.error || createHttpError(503, 'state persistence failed'));
+        });
+      }).catch((error) => batch.forEach((request) => request.reject(error)));
+      operations.push(operation);
+    }
+    return operations.length ? Promise.allSettled(operations) : Promise.resolve([]);
+  }
+
+  function scheduleProgressBatchFlush() {
+    if (progressBatchTimer || !pendingProgressRequests.length) return;
+    if (progressJournalBatchDelayMs === 0) {
+      queueMicrotask(() => flushPendingProgressBatchesNow());
+      return;
+    }
+    progressBatchTimer = setTimeout(() => flushPendingProgressBatchesNow(), progressJournalBatchDelayMs);
+  }
+
+  function enqueueProgressDeltaRequest(body, routeNovelId) {
+    return new Promise((resolve, reject) => {
+      pendingProgressRequests.push({ body, routeNovelId, resolve, reject });
+      if (pendingProgressRequests.length >= progressJournalBatchMax) flushPendingProgressBatchesNow();
+      else scheduleProgressBatchFlush();
+    });
+  }
+
+  function enqueueDurableOperation(task) {
+    flushPendingProgressBatchesNow();
+    return appendDurableOperation(task);
+  }
+
+  async function flushPendingJournalBatches() {
+    await flushPendingProgressBatchesNow();
+    await durableMutationChain.catch(() => {});
+    return true;
+  }
+
+  function getMutationStatus() {
+    return {
+      pendingProgressRequests:pendingProgressRequests.length,
+      progressBatchScheduled:!!progressBatchTimer,
+      progressJournalBatchDelayMs,
+      progressJournalBatchMax,
+      progressBatchCount,
+      progressBatchRequestCount,
+      progressBatchMaxObserved,
+      durableMutationPending
+    };
+  }
+
   async function persistMutationResult(result) {
     if (!result || result.skipped) return result;
     if (typeof syncStateService.flushAndWait !== 'function') return result;
@@ -349,7 +706,7 @@ function createStateWriteService(options = {}) {
   }
 
   function runDurableMutation(mutate) {
-    const operation = durableMutationChain.catch(() => {}).then(async () => {
+    return enqueueDurableOperation(async () => {
       const previous = normalizeUserState(getSyncData());
       try {
         return await persistMutationResult(mutate());
@@ -361,15 +718,13 @@ function createStateWriteService(options = {}) {
         throw error;
       }
     });
-    durableMutationChain = operation.catch(() => {});
-    return operation;
   }
 
   function saveSharedStateAsync(nextShared) {
     if (typeof syncStateService.appendStateJournal !== 'function') {
       return runDurableMutation(() => saveSharedState(nextShared));
     }
-    const operation = durableMutationChain.catch(() => {}).then(async () => {
+    return enqueueDurableOperation(async () => {
       const check = validateSharedState(nextShared);
       if (!check.ok) throw createHttpError(400, check.error);
 
@@ -393,10 +748,10 @@ function createStateWriteService(options = {}) {
       }
 
       const sharedPatch = pickAllowedObject(nextShared, [
-        'favorites', 'bookmarks', 'recents', 'userTags', 'novelUserTags', 'searchHistory',
-        'progress', 'theme', 'viewerPrefs', 'lastOpenedNovelId', 'syncPolicy'
+        'favorites', 'bookmarks', 'bookChanges', 'recents', 'recentChanges', 'userTags', 'novelUserTags', 'searchHistory',
+        'progress', 'theme', 'viewerPrefs', 'lastOpenedNovelId', 'syncPolicy', 'controlLayout', 'controlLayoutMigration'
       ]);
-      state.shared = mergeSharedState(state.shared, sharedPatch);
+      applySharedBookPatch(state,sharedPatch,mergeSharedState);
       state.version = 1;
       state.updatedAt = Date.now();
       const savedAt = markSharedSyncUpdatedAt(state, Math.max(state.updatedAt, incomingUpdatedAt || 0));
@@ -429,8 +784,6 @@ function createStateWriteService(options = {}) {
         syncPolicySummary:syncPolicyService.buildSyncPolicySummary(state, null)
       };
     });
-    durableMutationChain = operation.catch(() => {});
-    return operation;
   }
 
   function saveProgressStateAsync(body) {
@@ -441,85 +794,14 @@ function createStateWriteService(options = {}) {
     if (typeof syncStateService.appendProgressJournal !== 'function') {
       return runDurableMutation(() => saveProgressDelta(body, routeNovelId));
     }
-    const operation = durableMutationChain.catch(() => {}).then(async () => {
-      const nextProgress = pickAllowedObject(body, ['snapshot', 'updatedAt', 'syncVersion', '_accessDenied']);
-      if (nextProgress._accessDenied) throw createHttpError(403, 'library access denied');
-      if (!ensurePlainObject(nextProgress.snapshot)) throw createHttpError(400, 'progress snapshot invalid');
-      const routeId = String(routeNovelId || '').trim().slice(0, 160);
-      const snapshot = normalizeProgressSnapshotInput(nextProgress.snapshot, routeId, nextProgress.snapshot.episodeId);
-      if (!snapshot || !routeId || snapshot.novelId !== routeId) throw createHttpError(400, 'progress snapshot invalid');
-
-      const state = getSyncData();
-      const incomingUpdatedAt = parseClientTimestamp(nextProgress.updatedAt);
-      const incomingVersion = parseSyncVersion(nextProgress.syncVersion);
-      const sharedDecision = syncPolicyService.evaluateSharedWrite(state, { incomingUpdatedAt, incomingVersion });
-      const currentUpdatedAt = sharedDecision.currentUpdatedAt;
-      const currentVersion = sharedDecision.currentVersion;
-      if (sharedDecision.stale) {
-        return {
-          success:true,
-          skipped:true,
-          reason:sharedDecision.reason,
-          updatedAt:state.updatedAt,
-          sharedUpdatedAt:currentUpdatedAt,
-          sharedVersion:currentVersion,
-          progressSnapshot:state.shared?.progress?.byNovel?.[snapshot.novelId] || null,
-          syncPolicySummary:syncPolicyService.buildSyncPolicySummary(state, snapshot.sourceDeviceId)
-        };
-      }
-
-      const stateUpdatedAt = Date.now();
-      const savedAt = Math.max(stateUpdatedAt, incomingUpdatedAt || 0);
-      const savedVersion = incomingVersion || (currentVersion + 1);
-      const entry = {
-        schemaVersion:1,
-        op:'progress-delta',
-        routeNovelId:routeId,
-        snapshot,
-        stateUpdatedAt,
-        sharedUpdatedAt:savedAt,
-        sharedVersion:savedVersion
-      };
-      let merged = null;
-      try {
-        await syncStateService.appendProgressJournal(entry, () => {
-          merged = mergeProgressSnapshotDeltaIncremental(state.shared.progress, snapshot, routeId);
-          if (!merged) throw createHttpError(400, 'progress snapshot invalid');
-          state.shared.progress = merged.progress;
-          state.version = 1;
-          state.updatedAt = stateUpdatedAt;
-          markSharedSyncUpdatedAt(state, savedAt);
-          markSharedSyncVersion(state, savedVersion);
-          return merged;
-        });
-      } catch (error) {
-        if (error && error.statusCode) throw error;
-        const wrapped = createHttpError(503, 'state persistence failed');
-        wrapped.code = 'STATE_PROGRESS_JOURNAL_FAILED';
-        wrapped.cause = error;
-        throw wrapped;
-      }
-      return {
-        success:true,
-        persisted:true,
-        persistence:'progress-journal',
-        updatedAt:state.updatedAt,
-        sharedUpdatedAt:savedAt,
-        sharedVersion:savedVersion,
-        progressSnapshot:merged.snapshot,
-        progressDelta:{ novelId:merged.snapshot.novelId, readMetaKey:merged.readMetaKey, positionKeys:merged.positionKeys },
-        syncPolicySummary:syncPolicyService.buildSyncPolicySummary(state, merged.snapshot.sourceDeviceId)
-      };
-    });
-    durableMutationChain = operation.catch(() => {});
-    return operation;
+    return enqueueProgressDeltaRequest(body, routeNovelId);
   }
 
   function saveDeviceStateAsync(req, nextDevice) {
     if (typeof syncStateService.appendStateJournal !== 'function') {
       return runDurableMutation(() => saveDeviceState(req, nextDevice));
     }
-    const operation = durableMutationChain.catch(() => {}).then(async () => {
+    return enqueueDurableOperation(async () => {
       const check = validateDeviceState(nextDevice);
       if (!check.ok) throw createHttpError(400, check.error);
 
@@ -589,8 +871,6 @@ function createStateWriteService(options = {}) {
         syncPolicySummary:syncPolicyService.buildSyncPolicySummary(state, deviceId)
       };
     });
-    durableMutationChain = operation.catch(() => {});
-    return operation;
   }
 
   function saveRecoveryImportState(req, input = {}) {
@@ -652,8 +932,66 @@ function createStateWriteService(options = {}) {
     };
   }
 
+  async function cleanupReadDataAsync(body, resolveCatalog) {
+    const { prepareReadDataCleanup, cleanupError } = require('./read-data-cleanup-service');
+    return enqueueDurableOperation(async () => {
+      const catalog = await resolveCatalog();
+      const state = body?.checksOnly === true ? getSyncData() : normalizeUserState(getSyncData());
+      const prepared = await prepareReadDataCleanup(state.shared, body, catalog);
+      if (body.checksOnly === true) return prepared;
+      const result = { success:true, catalogRevision:prepared.catalogRevision, previewToken:prepared.previewToken, counts:prepared.plan.counts, total:prepared.plan.total, backup:prepared.backup };
+      if (body.apply !== true) return result;
+      if (!body.previewToken || body.previewToken !== prepared.previewToken) throw cleanupError(409, '독서 데이터가 변경되었습니다. 자동 정리를 다시 실행해 주세요.');
+      const previous = normalizeUserState(getSyncData());
+      prepared.rules.applyReadDataCleanup(state.shared, prepared.plan);
+      if (prepared.plan.total) {
+        state.updatedAt = Date.now();
+        markSharedSyncUpdatedAt(state, state.updatedAt);
+        markSharedSyncVersion(state, getSharedSyncVersion(state) + 1);
+        setSyncData(state);
+        saveSyncData();
+        try { await persistMutationResult({ success:true }); }
+        catch (error) { setSyncData(previous); saveSyncData(); throw error; }
+      }
+      return { ...result, persisted:true, sharedVersion:getSharedSyncVersion(state), sharedUpdatedAt:getSharedSyncUpdatedAt(state) };
+    });
+  }
+
   function saveRecoveryImportStateAsync(req, input) {
     return runDurableMutation(() => saveRecoveryImportState(req, input));
+  }
+
+  function removeRegisteredDevices(req, targetId = null) {
+    const currentId = syncPolicyService.safeDeviceId(req.get('x-device-id'));
+    if (!currentId) throw createHttpError(400, 'current device id is required');
+    const selectedId = targetId === null ? null : syncPolicyService.safeDeviceId(targetId);
+    if (targetId !== null && !selectedId) throw createHttpError(400, 'invalid device id');
+    if (selectedId === currentId) throw createHttpError(400, 'current device cannot be removed');
+    const state = normalizeUserState(getSyncData());
+    const policy = state.shared.syncPolicy;
+    const ids = new Set([
+      ...policy.devices.map(device => device.id),
+      ...Object.keys(state.deviceProfiles || {}),
+      ...Object.keys(state.syncMeta?.deviceUpdatedAt || {}),
+      ...Object.keys(state.syncMeta?.deviceVersions || {})
+    ]);
+    const removed = Array.from(ids).filter(id => id !== currentId && (selectedId === null || id === selectedId));
+    if (selectedId && !removed.length) throw createHttpError(404, 'device not found');
+    removed.forEach(id => {
+      delete state.deviceProfiles[id];
+      delete state.syncMeta.deviceUpdatedAt[id];
+      delete state.syncMeta.deviceVersions[id];
+    });
+    policy.devices = policy.devices.filter(device => !removed.includes(device.id));
+    if (removed.includes(policy.preferredDeviceId)) policy.preferredDeviceId = null;
+    state.updatedAt = Date.now();
+    setSyncData(state);
+    saveSyncData();
+    return { success:true, removed, syncPolicySummary:syncPolicyService.buildSyncPolicySummary(state, currentId) };
+  }
+
+  function removeRegisteredDevicesAsync(req, targetId = null) {
+    return runDurableMutation(() => removeRegisteredDevices(req, targetId));
   }
 
   function getLegacySyncState() {
@@ -664,6 +1002,8 @@ function createStateWriteService(options = {}) {
 
   return {
     getUserStateResponse,
+    getUserStateBootstrapResponse,
+    getUserStateProgressNovelResponse,
     saveSharedState,
     saveSharedStateAsync,
     saveProgressState,
@@ -674,6 +1014,10 @@ function createStateWriteService(options = {}) {
     saveDeviceStateAsync,
     saveRecoveryImportState,
     saveRecoveryImportStateAsync,
+    cleanupReadDataAsync,
+    removeRegisteredDevicesAsync,
+    flushPendingJournalBatches,
+    getMutationStatus,
     getLegacySyncState
   };
 }

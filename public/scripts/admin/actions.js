@@ -8,7 +8,7 @@
   function credentials(){ return global.AdminOneTimeCredential || {}; }
   function findUser(ctx, id){ var list = ctx && ctx.getUsers ? ctx.getUsers() : []; return (list || []).find(function(u){ return u.id === id; }); }
   function labelFor(ctx, id){ var u = findUser(ctx, id); return (u && u.username) || id || ''; }
-  function appPermissionsPayload(ctx, prefix){ var $ = ctx.$; var fullSearch = $(prefix + '-full-search'); var metadataAccess = $(prefix + '-metadata-access'); return { fullSearch: !fullSearch || fullSearch.checked !== false, metadataAccess: !!(metadataAccess && metadataAccess.checked === true) }; }
+  function appPermissionsPayload(ctx, prefix){ var $ = ctx.$; var fullSearch = $(prefix + '-full-search'); var metadataAccess = $(prefix + '-metadata-access'); var subAdmin = $(prefix + '-sub-admin'); return { fullSearch: !fullSearch || fullSearch.checked !== false, metadataAccess: !!(metadataAccess && metadataAccess.checked === true), subAdmin: !!(subAdmin && subAdmin.checked === true), features:global.AdminFeaturePermissions.payload(prefix) }; }
   function updateUser(ctx, id, payload){ return ctx.jf('/api/admin/users/' + encodeURIComponent(id), { method:'PATCH', body:JSON.stringify(payload) }); }
   function createUserFromForm(ctx){
     var $ = ctx.$;

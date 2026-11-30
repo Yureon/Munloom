@@ -1,9 +1,11 @@
-import { buildVirtualLayoutCopyLabel, buildVirtualLayoutExportShapeReport, buildVirtualLayoutReportSummary } from './virtual-layout-report-labels.mjs';
+import {readerControlPrefs} from './control-prefs.mjs';
+import { buildVirtualLayoutExportShapeReport } from './virtual-layout-report-labels.mjs';
 import { buildReaderManualDiagnosticsSnapshot } from './manual-diagnostics-snapshot.mjs';
 
 export const READER_VIRTUAL_LAYOUT_DIAGNOSTICS_HELPER_PASS = 'v220-reader-virtual-layout-diagnostics-helper-pass';
 export const READER_VIRTUAL_LAYOUT_DIAGNOSTICS_BOUNDARY_PASS = 'v222-reader-virtual-layout-diagnostics-boundary-pass';
 export const READER_VIRTUAL_LAYOUT_DIAGNOSTICS_REPORT_SURFACE_PASS = 'v223-reader-virtual-layout-diagnostics-report-surface-pass';
+export const READER_DIAGNOSTICS_CONSISTENCY_PASS = 'reader-diagnostics-consistency-v1214';
 export const READER_ANCHOR_TRACE_DIAGNOSTICS_PASS = 'v444-reader-anchor-trace-diagnostics-pass';
 export const READER_ROW_MEASURE_CACHE_DIAGNOSTICS_PASS = 'v453-reader-row-measure-cache-diagnostics-pass';
 export const READER_DEBUG_SNAPSHOT_PROGRESS_PASS = 'v487-reader-debug-snapshot-progress-pass';
@@ -56,8 +58,10 @@ function normalizeAnchorTraceEvent(event = {}) {
     reason: String(event.reason || ''),
     suppressedBy: String(event.suppressedBy || ''),
     rowId: String(event.rowId || ''),
+    rowType: String(event.rowType || ''),
     rowIndex: Number.isFinite(Number(event.rowIndex)) ? Number(event.rowIndex) : -1,
     capturedRowId: String(event.capturedRowId || ''),
+    capturedRowType: String(event.capturedRowType || ''),
     capturedRowIndex: Number.isFinite(Number(event.capturedRowIndex)) ? Number(event.capturedRowIndex) : -1,
     bodyAnchorAdjusted: event.bodyAnchorAdjusted === true,
     deltaPx: Math.round(Number(event.deltaPx) || 0),
@@ -81,20 +85,23 @@ function normalizeAnchorTraceEvent(event = {}) {
   };
 }
 
-function summarizeAnchorTrace(trace = [], current = null) {
-  const events = (Array.isArray(trace) ? trace : []).map(normalizeAnchorTraceEvent);
+function summarizeAnchorTrace(events = [], current = null, totalCount = events.length) {
   const recent = events.slice(-16);
   const singleFileEvents = recent.filter(event => event.mode === 'single-file').length;
   const multiFileEvents = recent.filter(event => event.mode === 'multi-file').length;
   const appliedCount = recent.filter(event => event.applied === true).length;
-  const suppressedCount = recent.filter(event => /suppress|freeze|guard|missing|skipped/i.test(event.reason + ' ' + event.suppressedBy)).length;
+  const suppressedCount = recent.filter(event => !!event.suppressedBy || /suppress|freeze|guard|missing|skipped/i.test(event.reason)).length;
   const last = recent.at?.(-1) || null;
-  const currentMode = current?.novel?.isMultiFile && current?.episode ? 'multi-file' : 'single-file';
+  const currentMode = current ? (current.novel?.isMultiFile && current.episode ? 'multi-file' : 'single-file') : '';
   return {
     pass: READER_ANCHOR_TRACE_DIAGNOSTICS_PASS,
     currentMode,
     count: recent.length,
-    totalCount: events.length,
+    totalCount,
+    summaryWindow: 16,
+    retainedCount: events.length,
+    retainedAppliedCount: events.filter(event => event.applied === true).length,
+    retainedSuppressedCount: events.filter(event => !!event.suppressedBy || /suppress|freeze|guard|missing|skipped/i.test(event.reason)).length,
     singleFileEvents,
     multiFileEvents,
     appliedCount,
@@ -131,7 +138,10 @@ export function buildVirtualLayoutDiagnosticsSnapshot({ app = null, v = null, co
   const rowElementPoolSize = v?.rowElementPool instanceof Map ? v.rowElementPool.size : 0;
   const rowElementPoolStats = v?.rowElementPoolStats || createRowElementPoolStats?.() || null;
   const rowMeasureCacheDiagnostics = buildRowMeasureCacheDiagnostics({ rows, liveMeasureCacheSize, measureCacheSize: measureKeys.length, rowElementPoolStats, rowElementPoolSize, mountedRows });
+  const rawTrace = Array.isArray(v?.anchorTrace) ? v.anchorTrace : [];
+  const anchorTrace = rawTrace.slice(-Math.max(1, Number(constants.anchorTraceLimit) || 32)).map(normalizeAnchorTraceEvent);
   const diagnostics = {
+    diagnosticsConsistencyPass: READER_DIAGNOSTICS_CONSISTENCY_PASS,
     available: true,
     rows: rows.length,
     bodyRows,
@@ -159,6 +169,7 @@ export function buildVirtualLayoutDiagnosticsSnapshot({ app = null, v = null, co
     multiFileNativeScrollSettleExactAnchorPass: v?.multiFileNativeScrollSettleExactAnchorPass || constants.multiFileNativeScrollSettleExactAnchorPass || '',
     lastMultiFileNativeScrollSettleExactAnchor: v?.lastMultiFileNativeScrollSettleExactAnchor || null,
     scrollSettleExactAnchorRestorePass: v?.scrollSettleExactAnchorRestorePass || constants.scrollSettleExactAnchorRestorePass || '',
+    lastChapterSettleDomAnchor: v?.lastChapterSettleDomAnchor || null,
     lastScrollSettleExactAnchorRestore: v?.lastScrollSettleExactAnchorRestore || null,
     lastMultiFileNativeExactAnchor: v?.lastMultiFileNativeExactAnchor || null,
     lastMultiFileBottomAnchorNativeGuard: v?.lastMultiFileBottomAnchorNativeGuard || null,
@@ -215,8 +226,8 @@ export function buildVirtualLayoutDiagnosticsSnapshot({ app = null, v = null, co
       dropped: Math.max(0, Number(v.anchorTraceStats.dropped) || 0),
       maxEvents: Math.max(1, Number(v.anchorTraceStats.maxEvents) || Math.max(1, Number(constants.anchorTraceLimit) || 32))
     } : null,
-    anchorTrace: (Array.isArray(v?.anchorTrace) ? v.anchorTrace : []).slice(-Math.max(1, Number(constants.anchorTraceLimit) || 32)).map(normalizeAnchorTraceEvent),
-    anchorTraceSummary: summarizeAnchorTrace(v?.anchorTrace, app?.state?.current || null),
+    anchorTrace,
+    anchorTraceSummary: summarizeAnchorTrace(anchorTrace, app?.state?.current || null, rawTrace.length),
     lastAnchorTraceEvent: v?.lastAnchorTraceEvent ? normalizeAnchorTraceEvent(v.lastAnchorTraceEvent) : null,
     lastScrollStability: v?.lastScrollStability || null,
     lastUserScrollSource: v?.lastUserScrollSource || '',
@@ -270,6 +281,10 @@ export function buildVirtualLayoutDiagnosticsSnapshot({ app = null, v = null, co
     pendingFocusTries: Number(v?.pendingFocusTries) || 0,
     renderScheduled: !!v?.renderRaf,
     measureScheduled: !!v?.measureRaf,
+    idleWorkPass: v?.idleWorkPass || '',
+    idleWorkPaused: v?.idleWorkPaused === true,
+    idleMeasurePending: !!v?.measureIdleTimerDeadline,
+    idleCompactionPending: !!v?.activeRenderWindowIdleTimerDeadline,
     measureIdleScheduled: !!v?.measureIdleTimer,
     scrollActiveGraceMs: constants.scrollActiveGraceMs,
     measureIdleGraceMs: constants.measureIdleGraceMs,
@@ -277,13 +292,27 @@ export function buildVirtualLayoutDiagnosticsSnapshot({ app = null, v = null, co
     renderReuseMarginViewportMultiplier: constants.renderReuseMarginViewportMultiplier,
     layoutRevision: Number(v?.layoutRevision) || 0
   };
+  diagnostics.spreadNavigation=buildSpreadNavigationDiagnostics(app,reader);
   diagnostics.manualDiagnosticsSnapshot = buildReaderManualDiagnosticsSnapshot(app, diagnostics);
   return diagnostics;
 }
 
 
+export function buildSpreadNavigationDiagnostics(app,reader=app?.els?.reader){
+  const prefs=readerControlPrefs(app),page=app?.readerPages?.getContentCursorDiagnostics?.(),chapter=app?.state?.current?.chapterView;
+  return {reportPass:'spread-report-v1207',localStorageWork:app?.api?.storageWorkDiagnostics?.()||null,controllerRuntimePass:page?.runtimePass||null,
+    controllerAvailable:!!page,bridgeAvailable:!!app?.readerPages,readingMode:prefs.readerReadingMode||null,pageCount:Number(prefs.readerPageCount)||null,
+    pagedClass:!!reader?.classList?.contains('reader-paged'),spreadClass:!!reader?.classList?.contains('reader-spread'),
+    enabled:page?.enabled??null,active:page?.active??null,committed:page?.committed??null,staging:page?.staging??null,
+    chapter:chapter?{id:chapter.id,start:chapter.start,end:chapter.end,firstChunk:chapter.firstChunk,lastChunk:chapter.lastChunk}:null,
+    scrollEvents:app?.state?.readerPagedScrollStats?{...app.state.readerPagedScrollStats}:null,
+    lastTurnFailure:page?.lastTurnFailure||null,recentTurns:page?.recentSpreadTurns||[],chapterIndex:page?.chapterIndex||null,
+    pageTurnLatency:page?.pageTurnLatency||null,openLatency:app?.state?.lastReaderTransactionalOpen?.phase==='committed'?{firstContentReadyMs:app.state.lastReaderTransactionalOpen.firstContentReadyMs??null,openCommitMs:app.state.lastReaderTransactionalOpen.openCommitMs??null,firstFrameOpportunityMs:app.state.lastReaderTransactionalOpen.frameTiming?.firstFrameOpportunityMs??null,frameIntervalMs:app.state.lastReaderTransactionalOpen.frameTiming?.frameIntervalMs??null,frameSamples:app.state.lastReaderTransactionalOpen.frameTiming?.samples??0,maxFrameGapMs:app.state.lastReaderTransactionalOpen.frameTiming?.maxFrameGapMs??null,slowFrameGaps:app.state.lastReaderTransactionalOpen.frameTiming?.slowFrameGaps??null,estimatedFrameIntervalMs:app.state.lastReaderTransactionalOpen.frameTiming?.estimatedFrameIntervalMs??null}:null,
+    spreadRebaseUnresolved:!!page?.spreadRebaseUnresolved,lastSettleFrames:page?.lastSettleFrames||0};
+}
+
 export function buildVirtualLayoutDiagnosticsBoundary({ app = null, v = null, content = null, reader = null, constants = {}, createVelocityBufferStats = null, createRowElementPoolStats = null } = {}) {
-  if (!v) return attachVirtualLayoutDiagnosticsReportSurface(createVirtualLayoutUnavailableDiagnostics(content));
+  if (!v) return attachVirtualLayoutDiagnosticsReportSurface({...createVirtualLayoutUnavailableDiagnostics(content),spreadNavigation:buildSpreadNavigationDiagnostics(app,reader)});
   return attachVirtualLayoutDiagnosticsReportSurface(buildVirtualLayoutDiagnosticsSnapshot({
     app,
     v,
@@ -296,12 +325,11 @@ export function buildVirtualLayoutDiagnosticsBoundary({ app = null, v = null, co
 }
 
 export function buildVirtualLayoutDiagnosticsReportSurface(diagnostics = {}) {
-  const summary = buildVirtualLayoutReportSummary(diagnostics);
+  const exportShapeReport = buildVirtualLayoutExportShapeReport(diagnostics);
   return {
     pass: READER_VIRTUAL_LAYOUT_DIAGNOSTICS_REPORT_SURFACE_PASS,
-    ...summary,
-    copyLabel: buildVirtualLayoutCopyLabel(diagnostics),
-    exportShapeReport: buildVirtualLayoutExportShapeReport(diagnostics)
+    ...exportShapeReport.summary,
+    exportShapeReport
   };
 }
 

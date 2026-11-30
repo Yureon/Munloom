@@ -32,6 +32,9 @@ const PUBLIC_AUTH_PATHS = new Set([
   '/api/register',
   '/login.html',
   '/offline.html',
+  '/local-library.html',
+  '/local-reader.html',
+  '/local-offline-assets.json',
   '/sw.js',
   '/scripts/login.js',
   '/scripts/theme-boot.js',
@@ -40,10 +43,10 @@ const PUBLIC_AUTH_PATHS = new Set([
   '/scripts/non-auth-autofill-guard.js',
   '/styles/login.css',
   '/styles/update-banner.css',
+  '/styles/app-overlay-core.css',
+  '/scripts/keyboard-navigation.js',
   '/styles/scroll-to-top.css',
   '/styles/non-auth-autofill-guard.css',
-  '/styles/deferred-ui.css',
-  '/fragments/deferred-ui.html',
   '/manifest.json',
   '/favicon.ico',
   '/apple-touch-icon.png',
@@ -59,6 +62,11 @@ const PUBLIC_AUTH_PATHS = new Set([
 ]);
 
 function isPublicAuthPath(reqPath) {
+  // Public executable files needed by the offline reader, including language
+  // packs and its search worker. Keep other scripts/admin paths authenticated.
+  if(/^\/local-assets\/[a-f0-9]{12}\/scripts\/offline-packs\/\d{2}\.json$/.test(String(reqPath||'')))return true;
+  if(/^\/local-assets\/[a-f0-9]{12}\/scripts\/(?:standalone-language(?:-ja|-zh)?\.mjs|(?:offline-language|language-bootstrap)\/[a-z0-9-]+\.mjs|rebuild\/features\/search\/search-worker\.js)$/.test(String(reqPath||'')))return true;
+  if(/^\/local-assets\/[a-f0-9]{12}\/(?:scripts\/rebuild\/[^?]+\.mjs|scripts\/(?:theme-boot|local-appearance-boot|pwa-status-bar|non-auth-autofill-guard|keyboard-navigation|reader-entry-guard|scroll-to-top)\.js|styles\/[^?]+\.css|fragments\/[^?]+\.html)$/.test(String(reqPath||'')))return true;
   return PUBLIC_AUTH_PATHS.has(String(reqPath || ''));
 }
 
@@ -104,6 +112,15 @@ function createAuthGate({ sessionStore, publicPathPredicate = isPublicAuthPath, 
         return res.status(401).json({ error: '로그인이 필요합니다.' });
       }
       return res.redirect('/login.html');
+    }
+
+    if (session && req.path.startsWith('/api/')) {
+      const identity = encodeURIComponent(JSON.stringify([session.kind, session.kind === 'user' ? String(session.userId || '') : '']));
+      res.setHeader?.('X-Txt-Reader-Session', identity);
+      const expected = String(req.get?.('X-Txt-Reader-Session') || '');
+      if (expected && expected !== identity) {
+        return res.status(409).json({ error:'account_context_changed', message:'Account session changed. Reload this page.' });
+      }
     }
 
     next();

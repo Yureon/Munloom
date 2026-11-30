@@ -8,6 +8,10 @@
   var previewPollTimer = 0;
   var previewPollCount = 0;
   var previewController = null;
+  var previewQueue = 0;
+  var previewPaused = false;
+  var previewPanel = null;
+  var cleanupPlanDirty = false;
   var MAX_PREVIEW_POLLS = 20;
   var AUTO_GROUP_BATCH = 24;
   var REVIEW_GROUP_BATCH = 12;
@@ -53,16 +57,19 @@
     if (previewPollTimer) clearTimeout(previewPollTimer);
     previewPollTimer = 0;
     if (abortRequest && previewController) {
-      try { previewController.abort(); } catch (_) {}
-      previewController = null;
+      previewController.abort();
     }
   }
-  function nextPreviewSignal(){
-    if (previewController) {
-      try { previewController.abort(); } catch (_) {}
-    }
-    previewController = typeof AbortController === 'function' ? new AbortController() : null;
-    return previewController ? previewController.signal : undefined;
+  function nextPreviewRequest(){
+    previewController?.abort();
+    previewController = new AbortController();
+    return previewController;
+  }
+  function previewVisible(){
+    return !previewPaused && !previewPanel?.hidden && document.visibilityState !== 'hidden' && navigator.onLine !== false;
+  }
+  function ownsPreview(request){
+    return previewController === request && !request.signal.aborted;
   }
   function resetRenderLimits(){
     renderedAutoGroupCount = AUTO_GROUP_BATCH;
@@ -135,7 +142,8 @@
 
 
   function syncFilterStates(ctx){
-    var scriptTargets = new Set(['library-cleanup-duplicates','library-cleanup-superseded']);
+    var scriptTargets = new Set(['library-cleanup-duplicates','library-cleanup-superseded']);if(groupedPolicy(ctx))scriptTargets.add('library-cleanup-alternate');
+    var alternate=document.querySelector('[data-cleanup-filter-state="library-cleanup-alternate"]')?.closest('label')?.querySelector('small');if(alternate)alternate.textContent=groupedPolicy(ctx)?'묶음 기준 정리 대상':'검토 전용 · 자동 격리 안 함';
     ['library-cleanup-duplicates','library-cleanup-superseded','library-cleanup-alternate','library-cleanup-suspected'].forEach(function(id){
       var input = ctx.$(id);
       var target = document.querySelector('[data-cleanup-filter-state="' + id + '"]');
@@ -148,10 +156,14 @@
     });
   }
 
+  function groupedPolicy(ctx){return ctx.$('library-cleanup-policy')?.value==='grouped';}
+  function planGroups(ctx){return groupedPolicy(ctx)?plan?.verificationGroups||plan?.groups||[]:plan?.groups||[];}
+
   function selectedRelations(ctx){
     var relations = [];
     if (ctx.$('library-cleanup-duplicates') && ctx.$('library-cleanup-duplicates').checked) relations.push('duplicate-copy');
     if (ctx.$('library-cleanup-superseded') && ctx.$('library-cleanup-superseded').checked) relations.push('superseded');
+    if(groupedPolicy(ctx)&&ctx.$('library-cleanup-alternate')?.checked)relations.push('alternate-edition');
     return relations;
   }
 
@@ -164,23 +176,26 @@
 
   function selectedCounts(ctx){
     var relations = new Set(selectedRelations(ctx));
-    var groups = Array.isArray(plan && plan.groups) ? plan.groups : [];
+    var groups = planGroups(ctx);
     var candidates = groups.flatMap(function(group){ return Array.isArray(group.candidates) ? group.candidates : []; })
-      .filter(function(candidate){ return relations.has(String(candidate.relation || '')); });
+      .filter(function(candidate){ return (groupedPolicy(ctx)||candidate.cleanupEligible === true) && relations.has(String(candidate.relation || '')); });
     return {
-      groups:groups.filter(function(group){ return (group.candidates || []).some(function(candidate){ return relations.has(String(candidate.relation || '')); }); }).length,
+      groups:groups.filter(function(group){ return (group.candidates || []).some(function(candidate){ return (groupedPolicy(ctx)||candidate.cleanupEligible === true) && relations.has(String(candidate.relation || '')); }); }).length,
       candidates:candidates.length
     };
   }
 
   function refreshSelectionState(ctx){
     syncFilterStates(ctx);
+    var manual=groupedPolicy(ctx),note=ctx.$('library-cleanup-policy-note');if(note)note.hidden=!manual;var safe=ctx.$('library-cleanup-safe-only');if(safe)safe.hidden=manual;var verifiedNote=ctx.$('library-cleanup-verified-note');if(verifiedNote)verifiedNote.hidden=manual;
+    var verify=ctx.$('library-cleanup-bulk-verify');if(verify)verify.textContent=manual?'파일 상태 확인':'전체 내용 검증';
+    var apply=ctx.$('library-cleanup-bulk-apply');if(apply)apply.textContent=manual?'선택한 파일 휴지통 이동':'검증된 파일 휴지통 이동';
     var counts = selectedCounts(ctx);
     var relations = selectedRelations(ctx);
     var button = ctx.$('library-cleanup-download-btn');
     if (button) button.disabled = !plan || !relations.length || !counts.candidates;
     if (plan && ctx.$('library-cleanup-summary')) {
-      ctx.$('library-cleanup-summary').textContent = '자동 묶음 ' + formatNumber(plan.summary && plan.summary.groupCount)
+      ctx.$('library-cleanup-summary').textContent = '자동 묶음 ' + formatNumber(planGroups(ctx).length)
         + '개 · 격리 선택 ' + formatNumber(counts.groups) + '개 묶음 / ' + formatNumber(counts.candidates)
         + '개 파일 · 검토 후보 ' + formatNumber(plan.summary && plan.summary.suspectedMatchCount) + '쌍';
     }
@@ -205,14 +220,21 @@
     var status = ctx.$('library-cleanup-status');
     if (status) status.textContent = statusText;
     return ctx.jf('/api/admin/library-cleanup/preferences', { method:'POST', body:JSON.stringify(body) })
-      .then(function(){ return preview(ctx); })
+      .then(function(){ return refreshChangedPlan(ctx); })
       .catch(function(error){
         if (status) status.textContent = '설정 저장에 실패했습니다: ' + String(error && (error.message || error.error) || error);
         throw error;
       });
   }
 
-  function buildGroupBody(ctx, group, visibleCandidates){
+  function refreshChangedPlan(ctx){
+    cleanupPlanDirty = true;
+    previewPollCount = 0;
+    return preview(ctx, { automatic:true });
+  }
+
+  function buildGroupBody(ctx, group, visibleCandidates, shown){
+    shown=shown||40;
     var body = el('div', { class:'library-cleanup-group-body' });
     var canonicalQuality = group.representativeQuality || {};
     var canonicalHeadChildren=[
@@ -228,7 +250,7 @@
       el('small',{ class:'muted', text:(canonicalQuality.reasons || []).join(' · ') || '파일명·회차·크기·decode 품질로 선정' })
     ]));
     var candidates = el('ul', { class:'library-cleanup-candidates' });
-    visibleCandidates.slice(0, 40).forEach(function(candidate){
+    visibleCandidates.slice(0, shown).forEach(function(candidate){
       var actions = el('div',{ class:'library-cleanup-candidate-actions' },[
         el('button',{ type:'button', text:'대표로 지정', onclick:function(){
           preferenceRequest(ctx,{ action:'representative', groupKey:group.preferenceKey, novelId:candidate.id, planHash:String(plan && plan.planHash || '') },'대표 파일 설정을 저장하는 중입니다.').catch(function(){});
@@ -237,21 +259,23 @@
           preferenceRequest(ctx,{ action:'exclude-pair', leftId:group.canonical && group.canonical.id, rightId:candidate.id, excluded:true },'묶음 제외 설정을 저장하는 중입니다.').catch(function(){});
         }})
       ]);
-      var quarantineTarget = candidate.relation === 'duplicate-copy' || candidate.relation === 'superseded';
+      var quarantineTarget = groupedPolicy(ctx)||candidate.cleanupEligible === true;
+      var canVerify = candidate.relation === 'duplicate-copy' || candidate.relation === 'superseded';
       candidates.appendChild(el('li', { class:'library-cleanup-candidate', 'data-cleanup-candidate-state':quarantineTarget ? 'selected' : 'review' }, [
         el('div',{ class:'library-cleanup-candidate-head' },[
           el('span', { class:'library-cleanup-candidate-badges' },[
             el('span', { class:'library-cleanup-relation relation-' + String(candidate.relation || ''), text:relationLabel(candidate.relation) }),
-            el('span', { class:'library-cleanup-candidate-state state-' + (quarantineTarget ? 'selected' : 'review'), text:quarantineTarget ? '격리 대상' : '검토 전용' })
+            el('span', { class:'library-cleanup-candidate-state state-' + (quarantineTarget ? 'selected' : 'review'), text:groupedPolicy(ctx)?'묶음 기준 정리 대상':quarantineTarget ? '스크립트 격리 대상' : canVerify ? '전체 내용 검증 필요' : '검토 전용' })
           ]),
           el('code', { text:String(candidate.relativePath || '') })
         ]),
         similarityGrid(candidate.similarity),
-        el('small',{ class:'muted', text:'크기 ' + formatNumber(candidate.bytes) + ' bytes · 수정 ' + (candidate.mtimeMs ? new Date(candidate.mtimeMs).toLocaleString('ko-KR') : '—') }),
+        el('small',{ class:'muted', text:'크기 ' + formatNumber(candidate.bytes) + ' bytes · 수정 ' + (candidate.mtimeMs ? new Date(candidate.mtimeMs).toLocaleString((document.documentElement.dataset.siteLanguage==='en'?'en-US':'ko-KR')) : '—') }),
         actions
       ]));
     });
     body.appendChild(candidates);
+    if(visibleCandidates.length>shown)body.appendChild(loadMoreButton('다음 작품 묶음 표시',visibleCandidates.length-shown,function(){body.replaceWith(buildGroupBody(ctx,group,visibleCandidates,shown+40));}));
     return body;
   }
 
@@ -353,6 +377,11 @@
     var nextHash = String(normalizedNext && normalizedNext.planHash || '');
     if (options.resetPagination === true || previousHash !== nextHash) resetRenderLimits();
     plan = normalizedNext;
+    if (ctx.$('library-cleanup-plan-hash')) {
+      ctx.$('library-cleanup-plan-hash').dataset.verificationHash = String(plan && plan.verificationHash || '');
+      ctx.$('library-cleanup-plan-hash').dataset.groupedHash = String(plan && plan.groupedHash || '');
+      if (!plan) ctx.$('library-cleanup-plan-hash').title = '';
+    }
     var list = ctx.$('library-cleanup-list');
     if (!list) return;
     if (options.preserveDomOnSamePlan === true && previousHash && previousHash === nextHash) {
@@ -375,10 +404,10 @@
       return;
     }
     var displayRelations = selectedDisplayRelations(ctx);
-    var visibleGroups = plan.groups.filter(function(group){
+    var visibleGroups = planGroups(ctx).filter(function(group){
       return (Array.isArray(group.candidates) ? group.candidates : []).some(function(candidate){ return displayRelations.has(String(candidate && candidate.relation || '')); });
     });
-    var groupLimit = 200;
+    var groupLimit = visibleGroups.length;
     var boundedGroups = visibleGroups.slice(0, groupLimit);
     var renderedGroups = boundedGroups.slice(0, Math.min(renderedAutoGroupCount, boundedGroups.length));
     var fragment = document.createDocumentFragment();
@@ -431,69 +460,98 @@
     var status = ctx.$('library-cleanup-status');
     var fp = fingerprint || fingerprintStatus(normalized);
     var queue = Math.max(0, Number(fp && fp.queueLength) || 0);
-    if (status) status.textContent = '미리보기 완료 · 중복 ' + formatNumber(normalized.summary && normalized.summary.duplicateCopyCount)
+    var summary = '미리보기 완료 · 중복 ' + formatNumber(normalized.summary && normalized.summary.duplicateCopyCount)
       + ' · 이전본 ' + formatNumber(normalized.summary && normalized.summary.supersededCount)
+      + ' · 격리 대상 ' + formatNumber(normalized.summary && normalized.summary.candidateCount) + '개'
+      + ' / ' + (Math.max(0, Number(normalized.summary && normalized.summary.candidateBytes) || 0) / (1024 * 1024)).toLocaleString('ko-KR', { maximumFractionDigits:2 }) + ' MiB'
+      + ' · 회차 폴더 포함 표시 전용 묶음 ' + formatNumber(normalized.summary && normalized.summary.multiFileDisplayOnlyGroupCount)
+      + ' · 제목 기준 표시 전용 묶음 ' + formatNumber(normalized.summary && normalized.summary.titleOnlyGroupCount)
       + ' · 다른 판본 ' + formatNumber(normalized.summary && normalized.summary.alternateEditionCount)
       + ' · 의심 ' + formatNumber(normalized.summary && normalized.summary.suspectedMatchCount)
       + (fp ? ' · fingerprint ' + formatNumber(fp.entryCount) + '개 / 대기 ' + formatNumber(queue) : '')
       + (normalized.skipped.length ? ' · 건너뜀 ' + formatNumber(normalized.skipped.length) : '');
+    if (status && status.textContent !== summary) status.textContent = summary;
     return queue;
   }
 
   function scheduleStatusPoll(ctx){
-    clearPreviewPoll(false);
-    if (previewPollCount >= MAX_PREVIEW_POLLS || document.visibilityState === 'hidden') return;
-    previewPollCount += 1;
-    previewPollTimer = setTimeout(function(){ pollPreviewStatus(ctx).catch(function(){}); }, 1500);
+    if (previewPollTimer || previewPollCount >= MAX_PREVIEW_POLLS || !previewVisible()) return;
+    previewPollTimer = setTimeout(function(){
+      previewPollTimer = 0;
+      if (!previewVisible()) return;
+      previewPollCount += 1;
+      pollPreviewStatus(ctx).catch(function(){});
+    }, 1500);
   }
 
   function pollPreviewStatus(ctx){
-    if (!plan || document.visibilityState === 'hidden') return Promise.resolve(null);
-    var signal = nextPreviewSignal();
-    return ctx.jf('/api/admin/library-cleanup/status?planHash=' + encodeURIComponent(String(plan.planHash || '')), { signal:signal })
+    if (!plan || !previewVisible() || groupedPolicy(ctx)) return Promise.resolve(null);
+    var request = nextPreviewRequest();
+    var hash = plan.planHash;
+    return ctx.jf('/api/admin/library-cleanup/status?planHash=' + encodeURIComponent(String(hash || '')), { signal:request.signal })
       .then(function(result){
-        var fp = result && result.fingerprintStatus && typeof result.fingerprintStatus === 'object' ? result.fingerprintStatus : fingerprintStatus(plan);
+        if (!ownsPreview(request) || !previewVisible() || groupedPolicy(ctx) || hash !== plan?.planHash) return null;
+        var previous = fingerprintStatus(plan);
+        var fp = result && result.fingerprintStatus && typeof result.fingerprintStatus === 'object' ? result.fingerprintStatus : previous;
         var queue = updatePreviewStatus(ctx, plan, fp);
-        if (result && result.refreshRecommended) return preview(ctx, { automatic:true, force:true });
-        if (queue > 0) scheduleStatusPoll(ctx);
+        if (result && result.refreshRecommended) {
+          cleanupPlanDirty = true;
+          return preview(ctx, { automatic:true, fingerprint:true });
+        }
+        if (fp && (queue !== previewQueue || fp.entryCount !== previous?.entryCount)) {
+          plan.summary.fingerprintStatus = fp;
+          renderProgress(ctx, plan);
+        }
+        previewQueue = queue;
+        if (queue > 0&&!groupedPolicy(ctx)) scheduleStatusPoll(ctx);
         return result;
       }).catch(function(error){
-        if (error && (error.name === 'AbortError' || error.code === 'ABORT_ERR')) return null;
+        if (!ownsPreview(request) || !previewVisible() || groupedPolicy(ctx)) return null;
         var status = ctx.$('library-cleanup-status');
         if (status) status.textContent = 'fingerprint 진행 상태를 확인하지 못했습니다. 미리보기를 다시 실행하십시오.';
         throw error;
-      });
+      }).finally(function(){ if (previewController === request) previewController = null; });
   }
 
   function preview(ctx, options){
     options = options || {};
     var automatic = options.automatic === true;
     var force = options.force !== false;
+    if (!previewVisible()) return Promise.resolve(null);
     var button = ctx.$('library-cleanup-preview-btn');
     var status = ctx.$('library-cleanup-status');
-    if (!automatic) { clearPreviewPoll(true); previewPollCount = 0; }
-    if (button && !automatic) button.disabled = true;
-    if (status) status.textContent = automatic
+    var previousStatus = status?.textContent;
+    clearPreviewPoll(true);
+    if (!automatic) previewPollCount = 0;
+    if (button) button.disabled = true;
+    var loadingStatus = options.fingerprint
       ? '완료된 fingerprint를 반영해 정리 후보를 한 번 갱신하는 중입니다.'
       : '메타데이터, 본문 fingerprint와 현재 파일 상태를 확인하는 중입니다.';
-    var signal = nextPreviewSignal();
+    if (status) status.textContent = loadingStatus;
+    var request = nextPreviewRequest();
     var url = '/api/admin/library-cleanup/plan' + (force ? '?refresh=1' : '');
-    return ctx.jf(url, { signal:signal }).then(function(result){
+    return ctx.jf(url, { signal:request.signal }).then(function(result){
+      if (!ownsPreview(request) || !previewVisible()) return null;
+      cleanupPlanDirty = false;
       var normalized = normalizePlan(result);
       renderPlan(ctx, normalized, { resetPagination:!automatic, preserveDomOnSamePlan:automatic });
-      var queue = updatePreviewStatus(ctx, normalized);
+      previewQueue = updatePreviewStatus(ctx, normalized);
       clearPreviewPoll(false);
-      if (queue > 0) scheduleStatusPoll(ctx);
+      if (previewQueue > 0&&!groupedPolicy(ctx)) scheduleStatusPoll(ctx);
       return normalized;
     }).catch(function(error){
-      if (error && (error.name === 'AbortError' || error.code === 'ABORT_ERR')) return null;
+      if (!ownsPreview(request) || !previewVisible()) return null;
+      cleanupPlanDirty = false;
       plan = null;
+      previewQueue = 0;
       renderPlan(ctx, null);
       if (status) status.textContent = '미리보기에 실패했습니다: ' + String(error && (error.message || error.error) || error);
       if (ctx.log) ctx.log(error);
       throw error;
     }).finally(function(){
-      if (button && !automatic) button.disabled = false;
+      if (previewController !== request) return;
+      if (request.signal.aborted && status?.textContent === loadingStatus) status.textContent = previousStatus;
+      if (button) button.disabled = false;
       previewController = null;
     });
   }
@@ -505,9 +563,9 @@
     var status = ctx.$('library-cleanup-status');
     if (button) button.disabled = true;
     if (status) status.textContent = '현재 파일 상태를 다시 확인하고 격리 스크립트를 생성하는 중입니다.';
-    return ctx.jf('/api/admin/library-cleanup/script', { method:'POST', body:JSON.stringify({ relations:relations }) })
+    return ctx.jf('/api/admin/library-cleanup/script', { method:'POST', body:JSON.stringify({ relations:relations, planHash:plan.planHash,verificationHash:plan.verificationHash,groupedHash:plan.groupedHash,policy:groupedPolicy(ctx)?'grouped':'verified',scriptFormat:ctx.$('library-cleanup-script-format')?.value||'ps1' }) })
       .then(function(result){
-        var blob = new Blob(['\ufeff', String(result.script || '')], { type:result.contentType || 'text/plain;charset=utf-8' });
+        var blob = new Blob([result.scriptFormat==='node'?'':'\ufeff', String(result.script || '')], { type:result.contentType || 'text/plain;charset=utf-8' });
         var url = URL.createObjectURL(blob);
         var anchor = document.createElement('a');
         anchor.href = url;
@@ -528,18 +586,33 @@
     bound = true;
     syncFilterStates(ctx);
     var previewButton = ctx.$('library-cleanup-preview-btn');
+    previewPanel = previewButton?.closest?.('[data-admin-section]');
+    global.AdminLibraryCleanupBulk?.bind(ctx, { onComplete:function(){
+      if (plan) return refreshChangedPlan(ctx);
+    } });
     var downloadButton = ctx.$('library-cleanup-download-btn');
     if (previewButton) previewButton.addEventListener('click', function(){ preview(ctx).catch(function(){}); });
     if (downloadButton) downloadButton.addEventListener('click', function(){ downloadScript(ctx).catch(function(){}); });
-    ['library-cleanup-duplicates','library-cleanup-superseded','library-cleanup-alternate','library-cleanup-suspected'].forEach(function(id){
+    ['library-cleanup-policy','library-cleanup-duplicates','library-cleanup-superseded','library-cleanup-alternate','library-cleanup-suspected'].forEach(function(id){
       var input = ctx.$(id);
-      if (input) input.addEventListener('change', function(){ if (plan) renderPlan(ctx,plan,{ resetPagination:true }); else refreshSelectionState(ctx); });
+      if (input) input.addEventListener('change', function(){
+        if (groupedPolicy(ctx)) clearPreviewPoll(false);
+        if (plan) renderPlan(ctx,plan,{ resetPagination:true }); else refreshSelectionState(ctx);
+        if (id === 'library-cleanup-policy') syncVisibility();
+      });
     });
-    global.addEventListener('pagehide', function(){ clearPreviewPoll(true); }, { once:false });
-    document.addEventListener('visibilitychange', function(){
-      if (document.visibilityState === 'hidden') clearPreviewPoll(true);
-      else if (plan && Math.max(0, Number(fingerprintStatus(plan) && fingerprintStatus(plan).queueLength) || 0) > 0) scheduleStatusPoll(ctx);
-    });
+    function syncVisibility(){
+      if (!previewVisible()) { clearPreviewPoll(true); return; }
+      if (previewController && !previewController.signal.aborted) return;
+      if (cleanupPlanDirty) preview(ctx, { automatic:true }).catch(function(){});
+      else if (!groupedPolicy(ctx) && plan && previewQueue > 0) scheduleStatusPoll(ctx);
+    }
+    previewPanel?.addEventListener('admin-section-visibilitychange',syncVisibility);
+    global.addEventListener('pagehide', function(){ previewPaused = true; syncVisibility(); });
+    global.addEventListener('pageshow', function(){ if (previewPaused) { previewPaused = false; syncVisibility(); } });
+    global.addEventListener('online',syncVisibility);
+    global.addEventListener('offline',syncVisibility);
+    document.addEventListener('visibilitychange',syncVisibility);
   }
 
   global.AdminLibraryCleanup = { PASS:PASS, LEGACY_VISIBLE_CANDIDATES_PASS:LEGACY_VISIBLE_CANDIDATES_PASS, bind:bind, preview:preview, renderPlan:renderPlan };

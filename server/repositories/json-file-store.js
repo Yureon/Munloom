@@ -43,19 +43,21 @@ async function parseJsonFileAsync(filePath) {
   return JSON.parse(text);
 }
 
-function loadJsonWithBackup(filePath, fallbackValue) {
+function loadJsonWithBackup(filePath, fallbackValue, { strictIO = false } = {}) {
   const fallback = typeof fallbackValue === 'undefined' ? null : fallbackValue;
   const targets = [filePath, `${filePath}.bak`];
   for (const targetPath of targets) {
     try {
-      if (!fs.existsSync(targetPath)) continue;
+      if (!strictIO && !fs.existsSync(targetPath)) continue;
       return {
         ok: true,
         data: parseJsonFileSync(targetPath),
         source: targetPath === filePath ? 'primary' : 'backup',
         path: targetPath
       };
-    } catch (_error) {}
+    } catch (error) {
+      if (strictIO && error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+    }
   }
   return {
     ok: false,
@@ -65,7 +67,7 @@ function loadJsonWithBackup(filePath, fallbackValue) {
   };
 }
 
-async function loadJsonWithBackupAsync(filePath, fallbackValue) {
+async function loadJsonWithBackupAsync(filePath, fallbackValue, { strictIO = false } = {}) {
   const fallback = typeof fallbackValue === 'undefined' ? null : fallbackValue;
   const targets = [filePath, `${filePath}.bak`];
   for (const targetPath of targets) {
@@ -77,7 +79,7 @@ async function loadJsonWithBackupAsync(filePath, fallbackValue) {
         path: targetPath
       };
     } catch (error) {
-      if (error && error.code === 'ENOENT') continue;
+      if (strictIO && error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
     }
   }
   return {
@@ -169,11 +171,11 @@ function durableRemoveSync(filePath, options = { force:true }) {
   }
 }
 
-function backupValidPrimarySync(filePath, bakPath, dir) {
+function backupValidPrimarySync(filePath, bakPath, dir, strictIO) {
   try {
     parseJsonFileSync(filePath);
   } catch (error) {
-    if (error && error.code === 'ENOENT') return false;
+    if (strictIO && error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
     return false;
   }
   const bakTmp = `${bakPath}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`;
@@ -194,11 +196,11 @@ function backupValidPrimarySync(filePath, bakPath, dir) {
   }
 }
 
-async function backupValidPrimaryAsync(filePath, bakPath, dir) {
+async function backupValidPrimaryAsync(filePath, bakPath, dir, strictIO) {
   try {
     await parseJsonFileAsync(filePath);
   } catch (error) {
-    if (error && error.code === 'ENOENT') return false;
+    if (strictIO && error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
     return false;
   }
   const bakTmp = `${bakPath}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`;
@@ -260,7 +262,7 @@ function atomicWriteFileSync(filePath, data, options = {}) {
   }
 }
 
-async function atomicWriteJsonPromise(filePath, value) {
+async function atomicWriteJsonPromise(filePath, value, { strictIO = false } = {}) {
   const dir = path.dirname(filePath);
   const tmp = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   const bak = `${filePath}.bak`;
@@ -273,7 +275,7 @@ async function atomicWriteJsonPromise(filePath, value) {
     await handle.sync();
     await handle.close();
     handle = null;
-    await backupValidPrimaryAsync(filePath, bak, dir);
+    await backupValidPrimaryAsync(filePath, bak, dir, strictIO);
     await fs.promises.rename(tmp, filePath);
     await fsyncDirectoryAsync(dir);
   } catch (error) {
@@ -288,7 +290,7 @@ function atomicWriteJson(filePath, value, callback) {
   atomicWriteJsonPromise(filePath, value).then(() => done(null), done);
 }
 
-function atomicWriteJsonSync(filePath, value) {
+function atomicWriteJsonSync(filePath, value, { strictIO = false } = {}) {
   const dir = path.dirname(filePath);
   const tmp = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   const bak = `${filePath}.bak`;
@@ -301,7 +303,7 @@ function atomicWriteJsonSync(filePath, value) {
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = null;
-    backupValidPrimarySync(filePath, bak, dir);
+    backupValidPrimarySync(filePath, bak, dir, strictIO);
     fs.renameSync(tmp, filePath);
     fsyncDirectorySync(dir);
   } catch (error) {
@@ -311,8 +313,8 @@ function atomicWriteJsonSync(filePath, value) {
   }
 }
 
-function atomicWriteJsonAsync(filePath, value) {
-  return atomicWriteJsonPromise(filePath, value);
+function atomicWriteJsonAsync(filePath, value, options) {
+  return atomicWriteJsonPromise(filePath, value, options);
 }
 
 module.exports = {

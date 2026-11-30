@@ -25,6 +25,30 @@
     'data-keeper-ignore': 'true'
   });
   var generatedNameSerial = 0;
+  var searchFields = new WeakMap();
+
+  function searchField(control) {
+    if (!control || control.getAttribute('data-autofill-search') === null) return null;
+    var state = searchFields.get(control);
+    if (!state) {
+      state = { value:String(control.defaultValue || ''), readQuery:null };
+      searchFields.set(control, state);
+    }
+    return state;
+  }
+
+  function registerSearchQuery(control, readQuery) {
+    var state = searchField(control);
+    if (state) state.readQuery = readQuery;
+  }
+
+  function restoreSearchQuery(control, state) {
+    var query = state.readQuery?.();
+    if (query != null && state.value.trim() !== String(query).trim()) state.value = String(query);
+    if (control.value === state.value) return false;
+    control.value = state.value;
+    return true;
+  }
 
   function isElement(node) {
     return !!node && node.nodeType === 1;
@@ -65,7 +89,7 @@
   function armReadonly(element) {
     if (!element || element.tagName !== 'INPUT') return false;
     var type = String(element.getAttribute('type') || element.type || '').toLowerCase();
-    if (!READONLY_TYPES.has(type) || element.disabled || element.readOnly || element.getAttribute('data-autofill-user-edited') === 'true') return false;
+    if (!READONLY_TYPES.has(type) || element.disabled || element.readOnly || !searchField(element) && element.getAttribute('data-autofill-user-edited') === 'true') return false;
     element.readOnly = true;
     element.setAttribute('readonly', '');
     element.setAttribute('data-autofill-readonly-lock', GUARD_VERSION);
@@ -176,14 +200,19 @@
     if (event && event.isTrusted === false) return;
     var control = eventControl(event);
     if (!control) return;
+    var search = searchField(control);
     var previousValue = String(control.value || '');
+    if (search) restoreSearchQuery(control, search);
     control.setAttribute('data-autofill-user-intent', String(Date.now()));
     unlockControl(control);
-    schedulePostUnlockScrub(control, previousValue);
+    if (!search) schedulePostUnlockScrub(control, previousValue);
   }
 
   function unlockForKeyboard(event) {
     if (event && event.isTrusted === false) return;
+    var target = event.target;
+    var search = isGuardableControl(target) && searchField(target);
+    if (search && !event.isComposing && event.keyCode !== 229) restoreSearchQuery(target, search);
     var control = eventControl(event);
     if (control) {
       control.setAttribute('data-autofill-user-intent', String(Date.now()));
@@ -228,14 +257,28 @@
   function clearDetectedAutofill(event) {
     if (!event || event.animationName !== AUTOFILL_ANIMATION) return false;
     var target = event.target;
-    if (!isGuardableControl(target) || target.getAttribute('data-autofill-user-edited') === 'true') return false;
+    if (!isGuardableControl(target)) return false;
+    var search = searchField(target);
+    if (search) return restoreSearchQuery(target, search);
+    if (target.getAttribute('data-autofill-user-edited') === 'true') return false;
     return clearControlValue(target);
   }
 
   function blockUnexpectedFill(event) {
     var target = event && event.target;
-    if (!isGuardableControl(target) || target.getAttribute('data-autofill-user-edited') === 'true') return false;
+    if (!isGuardableControl(target)) return false;
     var inputType = String(event.inputType || '');
+    var search = searchField(target);
+    if (search) {
+      if (event.isTrusted && (!target.value || event.isComposing || inputType && !/(?:replacement|autofill)/i.test(inputType))) {
+        search.value = target.value;
+        return false;
+      }
+      if (!restoreSearchQuery(target, search)) return false;
+      event.stopImmediatePropagation?.();
+      return true;
+    }
+    if (target.getAttribute('data-autofill-user-edited') === 'true') return false;
     var likelyAutofill = !inputType || /(?:replacement|history|autofill)/i.test(inputType);
     if (!likelyAutofill || !target.value) return false;
     return clearControlValue(target);
@@ -243,7 +286,14 @@
 
   function rearmEmptyControl(event) {
     var target = event && event.target;
-    if (!isGuardableControl(target) || target.value) return;
+    if (!isGuardableControl(target)) return;
+    var search = searchField(target);
+    if (search) {
+      restoreSearchQuery(target, search);
+      armReadonly(target);
+      return;
+    }
+    if (target.value) return;
     target.removeAttribute('data-autofill-user-edited');
     target.removeAttribute('data-autofill-user-intent');
     window.setTimeout(function () { if (!target.value && document.activeElement !== target) armReadonly(target); }, 0);
@@ -261,6 +311,11 @@
     document.addEventListener('drop', markDirectEdit, true);
     document.addEventListener('input', blockUnexpectedFill, true);
     document.addEventListener('change', blockUnexpectedFill, true);
+    document.addEventListener('focusin', function (event) {
+      var control = event.target;
+      var search = isGuardableControl(control) && searchField(control);
+      if (search) restoreSearchQuery(control, search);
+    }, true);
     document.addEventListener('focusout', rearmEmptyControl, true);
     document.addEventListener('animationstart', clearDetectedAutofill, true);
     document.addEventListener('DOMContentLoaded', function () { guardTree(document); }, { once:true });
@@ -297,6 +352,7 @@
     unlockControl:unlockControl,
     clearDetectedAutofill:clearDetectedAutofill,
     blockUnexpectedFill:blockUnexpectedFill,
+    registerSearchQuery:registerSearchQuery,
     scrubUnexpectedPostUnlock:scrubUnexpectedPostUnlock,
     isCredentialAllowed:isCredentialAllowed,
     releaseGuard:releaseGuard

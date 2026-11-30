@@ -6,6 +6,7 @@ import { putDevicePatch } from '../sync/device-state-write.mjs';
 import { showConfirmDialog } from '../ui/dialog-prompts.mjs';
 import { getPendingPreferenceSyncStatus, PREFERENCE_SYNC_PENDING_EVENT } from '../sync/preference-sync-pending.mjs';
 import { retryPendingPreferenceSync } from '../sync/preference-change-sync.mjs';
+import { isSettingsSyncEnabled } from '../sync/settings-sync-toggle.mjs';
 import { formatRelativeTime } from '../sync/sync-formatters.mjs';
 import { t, tf } from './site-language-runtime.mjs';
 
@@ -16,7 +17,7 @@ export const SETTINGS_PENDING_SYNC_UX_PASS = 'v767-settings-pending-sync-ux-pass
 export const SETTINGS_PENDING_SYNC_I18N_PASS = 'v768-settings-pending-sync-i18n-pass';
 
 const APPEARANCE_RESET_KEYS = Object.freeze([
-  'themeMode','uiFontSize','readerFontSize','lineHeight','width','padH','padV','brightness',
+  'themeMode','uiFontSize','uiFontFamily','readerFontSize','lineHeight','width','padH','padV','brightness',
   'readerBg','readerText','fontFamily','fontFamilyShared','fontFamilyDevice','animationsMs',
   'themeColors','themePresetId','themeCustomThemes','customCssShared','customCssDevice'
 ]);
@@ -42,6 +43,7 @@ export function bindDataTools(app, { applyPrefs, on } = {}) {
     toast(app, 'success', '설정 내보내기 완료', '독서 위치·북마크·최근 항목은 포함하지 않았습니다.');
   });
   listen(app.els.settingsImportBtn, 'click', () => app.els.settingsImportFile?.click());
+  listen(app.els.settingsImportFileChoose, 'click', () => app.els.settingsImportFile?.click());
   listen(app.els.settingsImportFile, 'change', ev => {
     const file = ev.target.files && ev.target.files[0];
     ev.target.value = '';
@@ -186,7 +188,7 @@ export function bindDataTools(app, { applyPrefs, on } = {}) {
     toast(app, 'success', '화면 설정 초기화 완료', '조작·동기화·단축키·전처리 설정은 유지했습니다.');
   });
   listen(app.els.settingsResetControlsBtn, 'click', () => {
-    ['tapNavEnabled','tapDirection','tapScrollPercent','tapAnim','tapSpeed','swipeNav','swipeThreshold','textSelectionMode','showClock','showProgress','showNetwork','safeClockPos','safeProgressPos','safeNetworkPos','safeRemainingShow','safeViewportAutoFit','safeTopInsetExtra','safeBottomInsetExtra','clockHour12','clockAmPm','timezone','timezoneOffset'].forEach(key => { app.state.prefs[key] = cloneSettingValue(app.state.defaults[key]); });
+    ['imageReaderControls','readerReadingMode','readerPageCount','readerPageAnimationMs','readerSinglePageAnimation','readerSpreadPageAnimation','readerAppearanceGestures','readerBrightnessGesture','tapNavEnabled','tapDirection','tapScrollPercent','tapAnim','tapSpeed','swipeNav','swipeThreshold','textSelectionMode','showIllustrations','readerIllustrationWidthPercent','showClock','showProgress','showNetwork','safeClockPos','safeProgressPos','safeNetworkPos','safeRemainingShow','safeViewportAutoFit','safeTopInsetExtra','safeBottomInsetExtra','clockHour12','clockAmPm','timezone','timezoneOffset'].forEach(key => { app.state.prefs[key] = cloneSettingValue(app.state.defaults[key]); });
     applyPrefs(app);
     toast(app, 'success', '조작/표시 설정 초기화', '기본값으로 되돌렸습니다.');
   });
@@ -205,7 +207,8 @@ function settingValuesEqual(left, right) {
 
 function formatSettingKeyPreview(keys = []) {
   const labels = {
-    themeMode:'테마 모드', siteLanguage:'사이트 언어', uiFontSize:'UI 글자 크기', readerFontSize:'본문 글자 크기',
+    uiFontFamily:'UI 글꼴',
+    imageReaderControls:'이미지 리더', readerReadingMode:'읽기 방식', readerPageCount:'페이지 보기 수', readerPageAnimationMs:'페이지 넘김 시간', readerSinglePageAnimation:'한 페이지 전환 효과', readerSpreadPageAnimation:'두 페이지 전환 효과', readerAppearanceGestures:'글자 크기·행간 제스처', readerBrightnessGesture:'오른쪽 밝기 제스처', themeMode:'테마 모드', siteLanguage:'사이트 언어', uiFontSize:'UI 글자 크기', readerFontSize:'본문 글자 크기',
     lineHeight:'줄 간격', width:'본문 너비', padH:'좌우 여백', padV:'상하 여백', brightness:'밝기',
     readerBg:'본문 배경', readerText:'본문 글자색', fontFamilyShared:'공유 글꼴', fontFamilyDevice:'기기 글꼴',
     animationsMs:'애니메이션', shortcuts:'단축키', preprocess:'전처리', readerEpisodeBoundaryMode:'회차 경계 동작',
@@ -234,7 +237,7 @@ async function resetSyncedSettings(app, { scope = 'all', applyPrefs } = {}) {
     applyPrefs(app);
 
     const requests = [];
-    if (includeShared) requests.push(['공유 설정', putSharedPatch(app, { viewerPrefs:cloneSettingValue(defaults.sharedPrefs) })]);
+    if (includeShared && Object.keys(defaults.sharedPrefs).length) requests.push(['공유 설정', putSharedPatch(app, { viewerPrefs:cloneSettingValue(defaults.sharedPrefs) })]);
     if (includeDevice) requests.push(['이 기기 설정', putDevicePatch(app, {
       deviceId:app.state.deviceId,
       deviceName:app.state.deviceName,
@@ -283,13 +286,13 @@ export function renderSettingsPendingSync(app) {
   }
   if (summary) {
     const age = status.updatedAt ? formatRelativeTime(status.updatedAt, tf) : '';
-    summary.textContent = pending
+    summary.textContent = !isSettingsSyncEnabled() ? '설정 동기화 꺼짐 · 변경사항은 이 기기에 보관됩니다.' : pending
       ? [tf('{count}개 변경 대기', { count:status.count }), t('이 기기에 보관됨'), age].filter(Boolean).join(' · ')
       : t('대기 중인 변경사항이 없습니다.');
   }
   if (retry) {
-    retry.hidden = !pending;
-    retry.disabled = !pending;
+    retry.hidden = !pending || !isSettingsSyncEnabled();
+    retry.disabled = !pending || !isSettingsSyncEnabled();
     retry.dataset.syncPendingRetryPass = SETTINGS_PENDING_SYNC_UX_PASS;
   }
   return status;

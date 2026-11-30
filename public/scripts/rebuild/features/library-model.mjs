@@ -651,13 +651,15 @@ function progressSnapshotTimestamp(snap) {
 export function findProgressSnapshotForNovel(state, novel) {
   const byNovel = state?.progress?.byNovel || {};
   const representativeId = String(novel?.id || '');
-  return getProgressAliasesForNovel(novel)
+  const file=getProgressAliasesForNovel(novel)
     .map(id => ({ id, snap:byNovel[id] }))
     .filter(item => item.snap)
     .sort((left, right) =>
       progressSnapshotTimestamp(right.snap) - progressSnapshotTimestamp(left.snap)
         || Number(right.id === representativeId) - Number(left.id === representativeId)
     )[0]?.snap || null;
+  const work=novel?.workKey ? state?.progress?.workAnchors?.[novel.workKey] : null;
+  return work && (!file || Number(work.ts || 0)>Number(file.ts || 0)) ? work : file;
 }
 
 export function isNovelFavoriteForState(state, novel) {

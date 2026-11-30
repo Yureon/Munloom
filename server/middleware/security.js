@@ -11,6 +11,8 @@ function buildContentSecurityPolicy(options = {}) {
   const allowBlobWorker = Object.prototype.hasOwnProperty.call(options, 'allowBlobWorker')
     ? !!options.allowBlobWorker
     : !!ALLOW_BLOB_WORKER;
+  const localStyleHashes = Array.isArray(options.inlineStyleHashes)
+    ? options.inlineStyleHashes.filter(value=>/^'sha256-[A-Za-z0-9+/]{43}='$/.test(value)) : [];
   const scriptSrc = ["'self'"];
   const workerSrc = ["'self'"];
   const connectSrc = ["'self'"];
@@ -22,9 +24,9 @@ function buildContentSecurityPolicy(options = {}) {
 
   return [
     "default-src 'self'",
-    "img-src 'self' data:",
-    "style-src 'self' https://fonts.googleapis.com",
-    "style-src-elem 'self' https://fonts.googleapis.com",
+    "img-src 'self' data: blob:",
+    "style-src 'self' https://fonts.googleapis.com" + (localStyleHashes.length ? ' ' + localStyleHashes.join(' ') : ''),
+    "style-src-elem 'self' https://fonts.googleapis.com" + (localStyleHashes.length ? ' ' + localStyleHashes.join(' ') : ''),
     "style-src-attr 'none'",
     "font-src 'self' https://fonts.gstatic.com data:",
     "script-src " + scriptSrc.join(' '),

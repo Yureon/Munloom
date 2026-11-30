@@ -50,7 +50,7 @@
       return;
     }
     var info = plan.summary || {};
-    if (summary) summary.textContent = '작품 ' + formatNumber(info.novelCount) + '개 · 변환 파일 ' + formatNumber(info.moveCount) + '개 · 유지 ' + formatNumber(info.unchangedCount) + '개 · 제외 ' + formatNumber(info.skippedCount) + '개';
+    if (summary) summary.textContent = '작품 ' + formatNumber(info.novelCount) + '개 · 변환 파일 ' + formatNumber(info.moveCount) + '개 · 상대 경로 동일 ' + formatNumber(info.unchangedCount) + '개 · 제외 ' + formatNumber(info.skippedCount) + '개';
     if (hash) {
       hash.textContent = '계획 ' + String(plan.planHash || '').slice(0, 12);
       hash.title = String(plan.planHash || '');
@@ -100,7 +100,7 @@
     var cfg = config(ctx);
     if (button) button.disabled = true;
     setStatus(ctx, '전체 변환 계획을 다시 계산하고 PowerShell 스크립트를 생성하는 중입니다.');
-    return ctx.jf('/api/admin/library-organization/script', { method:'POST', body:JSON.stringify(cfg) }).then(function(result){
+    return ctx.jf('/api/admin/library-organization/script', { method:'POST', body:JSON.stringify(Object.assign({}, cfg, { planHash:plan.planHash })) }).then(function(result){
       var blob = new Blob(['\ufeff', String(result.script || '')], { type:result.contentType || 'text/plain;charset=utf-8' });
       var url = URL.createObjectURL(blob);
       var anchor = document.createElement('a');

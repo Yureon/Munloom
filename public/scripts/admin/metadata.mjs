@@ -1,3 +1,4 @@
+import {bindProviderGuide} from './metadata-provider-guide.mjs';
 import { ApiClient } from '../rebuild/core/api.mjs';
 import { activateModalFocus } from '../rebuild/features/ui/modal-focus-manager.mjs';
 import { showConfirmDialog } from '../rebuild/features/ui/dialog-prompts.mjs';
@@ -10,6 +11,10 @@ const state = {
   providers:[],
   login:null,
   loginTimer:0,
+  loginRefreshPromise:null,
+  loginRefreshPending:false,
+  loginGeneration:0,
+  loginPagePaused:false,
   screenshotSerial:0,
   loading:false,
   providerReturnFocus:null,
@@ -22,7 +27,8 @@ const state = {
   requestedSiteLanguage:'ko',
   refreshPending:false,
   activeTab:'basic',
-  providerDirtyIds:new Set()
+  providerDirtyIds:new Set(),
+  customEditor:null
 };
 
 function clean(value, max = 1000) {
@@ -183,6 +189,10 @@ function providerDefinitionEditor(provider) {
       definitionInput('detailUrlTemplate','상세정보 URL 템플릿', definition.detailUrlTemplate || '', { type:'url', wide:true, placeholder:'https://example.com/novel/{id} 또는 {url}' }),
       definitionInput('coverHosts','표지 CDN host', Array.isArray(definition.coverHosts) ? definition.coverHosts.join(', ') : '', { wide:true, maxlength:1000, placeholder:'img.example.com, cdn.example.com' })
     ]),
+    custom ? node('div', { class:'owner-metadata-definition-grid compact' }, [
+      definitionInput('browserLoginUrl','로그인 URL', definition.browserLoginUrl || '', {type:'url',placeholder:'https://example.com/login'}),
+      definitionInput('browserAuthHosts','인증 호스트', (definition.browserAuthHosts || []).join(', '), {placeholder:'login.example.com, accounts.example.com'})
+    ]) : null,
     node('div', { class:'owner-metadata-selector-grid' }, DEFINITION_SELECTOR_FIELDS.map(([field,label]) => definitionInput(field,label,selectors[field] || '', { selector:true, maxlength:240 }))),
     node('div', { class:'owner-metadata-definition-grid compact attributes' }, [
       definitionInput('searchLink','상세 링크 속성', attributes.searchLink || 'href', { attribute:true, maxlength:40 }),
@@ -191,6 +201,50 @@ function providerDefinitionEditor(provider) {
       definitionInput('detailCover','상세 표지 속성', attributes.detailCover || 'src', { attribute:true, maxlength:40 })
     ]),
     node('div', { class:'owner-metadata-definition-actions' }, actions)
+  ]);
+}
+
+function normalizationTokensText(value) {
+  return (Array.isArray(value) ? value : []).map(item => clean(item, 40)).filter(Boolean).join('\n');
+}
+
+function normalizationTokensFromInput(value) {
+  return String(value == null ? '' : value)
+    .split(/[\n\r,;]+/u)
+    .map(item => clean(item, 40))
+    .filter(Boolean)
+    .slice(0, 64);
+}
+
+function titleNormalizationEditor(provider) {
+  const normalization = provider?.titleNormalization && typeof provider.titleNormalization === 'object' ? provider.titleNormalization : {};
+  const defaults = normalization.defaults && typeof normalization.defaults === 'object' ? normalization.defaults : {};
+  return node('details', { class:'owner-metadata-title-normalization-editor' }, [
+    node('summary', {}, [
+      node('strong', { text:'제목 정규화' }),
+      node('span', { class:'owner-metadata-normalization-summary', text:normalization.enabled === false ? '사용 안 함' : `제거 ${Array.isArray(normalization.stripTokens) ? normalization.stripTokens.length : 0}개 · 판본 ${Array.isArray(normalization.editionTokens) ? normalization.editionTokens.length : 0}개` })
+    ]),
+    node('p', { class:'owner-metadata-definition-note', text:'검색·상세 제목의 앞/뒤 괄호 배지를 정리합니다. 제거할 배지는 실제 후보 제목에서 제거되고, 판본형 배지는 표지 없는 단행본·합본 계열 후보의 자동선택 품질 판단에도 사용됩니다. 공급자마다 독립적으로 저장됩니다.' }),
+    node('label', { class:'checkline owner-metadata-normalization-enabled' }, [
+      node('input', { type:'checkbox', checked:normalization.enabled !== false, dataset:{ ownerMetadataTitleNormalizationEnabled:'1' } }),
+      node('span', { text:'이 공급자에서 제목 정규화 사용' })
+    ]),
+    node('div', { class:'owner-metadata-normalization-grid' }, [
+      node('label', {}, [
+        node('span', { text:'제거할 배지' }),
+        node('textarea', { rows:7, maxlength:1600, spellcheck:false, dataset:{ ownerMetadataTitleNormalizationStrip:'1' }, value:normalizationTokensText(normalization.stripTokens), placeholder:'독점\n단행본\n이용권\n세트' }),
+        node('small', { text:'한 줄에 하나씩 입력합니다. [단행본]처럼 괄호를 붙여 입력해도 저장 시 토큰으로 정리됩니다.' })
+      ]),
+      node('label', {}, [
+        node('span', { text:'판본형 배지' }),
+        node('textarea', { rows:7, maxlength:1600, spellcheck:false, dataset:{ ownerMetadataTitleNormalizationEdition:'1' }, value:normalizationTokensText(normalization.editionTokens), placeholder:'단행본\n합본\n세트\ne-book' }),
+        node('small', { text:'표지가 없는 후보일 때만 제한적인 품질 감점에 사용합니다. 제거할 배지와 반드시 같을 필요는 없습니다.' })
+      ])
+    ]),
+    node('div', { class:'actions owner-metadata-normalization-actions' }, [
+      node('button', { type:'button', dataset:{ ownerMetadataAction:'reset-title-normalization' }, text:'기본 규칙 채우기' })
+    ]),
+    node('div', { hidden:true, dataset:{ ownerMetadataNormalizationDefaults:'1', stripTokens:normalizationTokensText(defaults.stripTokens), editionTokens:normalizationTokensText(defaults.editionTokens) } })
   ]);
 }
 
@@ -214,7 +268,7 @@ function providerCard(provider) {
         node('span', { class:'owner-metadata-provider-kind', text:custom ? '고급 사용자 정의' : provider.definitionMode === 'selector' ? '기본 공급자 · selector override' : provider.definitionMode === 'request' ? '기본 공급자 · URL override' : '기본 공급자 · 내장 엔진' }),
         node('small', { text:`우선순위 ${provider.priority} · ${formatProviderPacing(provider)}` })
       ]),
-      node('span', { class:`owner-metadata-profile-state status-${status}`, text:custom ? '제한 selector' : profileLabel(profile) })
+      node('span', { class:`owner-metadata-profile-state status-${status}`, text:profileLabel(profile) })
     ]),
     provider.browserProfileSupported ? node('div', { class:'owner-metadata-auth-panel' }, [
       node('div', {}, [node('strong', { text:'서버 Playwright 영구 프로필' }), node('p', { text:status === 'ready' ? '메타데이터 수집이 이 공급자 전용 로그인 프로필을 우선 사용합니다.' : provider.browserVerificationHint || '서버 브라우저 화면에서 직접 로그인하면 로그인·성인 작품 수집에 사용됩니다.' })]),
@@ -234,6 +288,7 @@ function providerCard(provider) {
       ]),
       node('div', { class:'actions owner-metadata-provider-actions' }, actions)
     ]),
+    titleNormalizationEditor(provider),
     providerDefinitionEditor(provider)
   ]);
 }
@@ -452,7 +507,12 @@ async function applyCleanup() {
   if (!confirmed) return;
   setStorageStatus('미사용 후보를 삭제하고 압축 저장소를 갱신하는 중입니다.');
   try {
-    const payload = await api.cleanupMetadataCandidates(metadataCleanupPolicy(), { noRedirect:true });
+    const payload = await api.cleanupMetadataCandidates({ ...metadataCleanupPolicy(), preview:{
+      catalogHash:state.cleanupPlan.catalogHash,
+      candidateRevision:state.cleanupPlan.candidateRevision,
+      removalHash:state.cleanupPlan.removalHash,
+      removeCount:state.cleanupPlan.removeCount
+    } }, { noRedirect:true });
     renderCleanupPlan(null);
     state.storage = payload.result?.storage || state.storage;
     renderStorage();
@@ -504,27 +564,39 @@ function stopLoginPolling() {
 
 async function refreshLoginScreen() {
   const current = state.login;
+  const generation = state.loginGeneration;
   const elements = modalElements();
-  if (!current || !elements.modal || elements.modal.hidden) return;
-  try {
+  if (!current || !elements.modal || elements.modal.hidden || document.hidden || state.loginPagePaused || navigator.onLine === false) return;
+  if (state.loginRefreshPromise) { state.loginRefreshPending = true; return state.loginRefreshPromise; }
+  stopLoginPolling();
+  let successful = false;
+  state.loginRefreshPromise = (async () => { try {
     const payload = await api.metadataProviderBrowserLoginSession(current.providerId, current.sessionId, { noRedirect:true });
+    if (generation !== state.loginGeneration || state.login?.sessionId !== current.sessionId || state.login?.providerId !== current.providerId || elements.modal.hidden || document.hidden || state.loginPagePaused || navigator.onLine === false) return;
     state.login = { ...current, ...(payload.session || {}) };
     if (elements.url) elements.url.textContent = payload.session?.currentUrl || '-';
     state.screenshotSerial += 1;
     if (elements.screen) elements.screen.src = api.metadataProviderBrowserScreenshotUrl(current.providerId, current.sessionId, state.screenshotSerial);
     setLoginStatus('화면에서 로그인을 완료한 뒤 “로그인 완료 및 프로필 저장”을 누르십시오.');
+    successful = true;
   } catch (error) {
-    setLoginStatus(`브라우저 화면 갱신 실패: ${error.message || error}`, true);
-    return;
-  }
-  stopLoginPolling();
-  state.loginTimer = window.setTimeout(() => void refreshLoginScreen(), 1400);
+    if (generation === state.loginGeneration && state.login?.sessionId === current.sessionId && !document.hidden && !state.loginPagePaused && navigator.onLine !== false && !elements.modal.hidden) setLoginStatus(`브라우저 화면 갱신 실패: ${error.message || error}`, true);
+  } finally {
+    state.loginRefreshPromise = null;
+    const pending = state.loginRefreshPending;
+    state.loginRefreshPending = false;
+    if ((successful || pending) && state.login && !elements.modal.hidden && !document.hidden && !state.loginPagePaused && navigator.onLine !== false) state.loginTimer = window.setTimeout(() => void refreshLoginScreen(), pending ? 0 : 1400);
+  } })();
+  return state.loginRefreshPromise;
 }
 
 async function openLogin(providerId) {
   const provider = state.providers.find(item => item.id === providerId);
   const elements = modalElements();
   if (!elements.modal) return;
+  const generation = ++state.loginGeneration;
+  stopLoginPolling();
+  state.login = null;
   state.loginReturnFocusElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   state.loginDeactivateFocus?.();
   state.loginDeactivateFocus = null;
@@ -549,10 +621,15 @@ async function openLogin(providerId) {
   setLoginStatus('Playwright 브라우저를 시작하는 중입니다.');
   try {
     const result = await api.startMetadataProviderBrowserLogin(providerId, {}, { noRedirect:true });
+    if (generation !== state.loginGeneration) {
+      if (result.session?.sessionId) await api.cancelMetadataProviderBrowserLogin(providerId, result.session.sessionId, { noRedirect:true }).catch(() => {});
+      return;
+    }
     state.login = result.session || null;
     if (!state.login?.sessionId) throw new Error('로그인 세션 ID를 받지 못했습니다.');
     await refreshLoginScreen();
   } catch (error) {
+    if (generation !== state.loginGeneration) return;
     state.login = null;
     setLoginStatus(`브라우저 시작 실패: ${error.message || error}`, true);
   }
@@ -560,12 +637,15 @@ async function openLogin(providerId) {
 
 async function sendLoginAction(payload) {
   const current = state.login;
+  const generation = state.loginGeneration;
   if (!current) return;
   try {
     const result = await api.metadataProviderBrowserLoginAction(current.providerId, { sessionId:current.sessionId, ...payload }, { noRedirect:true });
+    if (generation !== state.loginGeneration) return;
     state.login = { ...current, ...(result.session || {}) };
     await refreshLoginScreen();
   } catch (error) {
+    if (generation !== state.loginGeneration) return;
     setLoginStatus(`브라우저 조작 실패: ${error.message || error}`, true);
   }
 }
@@ -575,12 +655,11 @@ async function closeLogin(cancel = false) {
   stopLoginPolling();
   const current = state.login;
   state.login = null;
+  ++state.loginGeneration;
+  state.loginRefreshPending = false;
   state.loginDeactivateFocus?.();
   state.loginDeactivateFocus = null;
   state.loginReturnFocusElement = null;
-  if (cancel && current) {
-    try { await api.cancelMetadataProviderBrowserLogin(current.providerId, current.sessionId, { noRedirect:true }); } catch {}
-  }
   if (elements.modal) {
     elements.modal.hidden = true;
     elements.modal.classList.remove('open');
@@ -591,18 +670,24 @@ async function closeLogin(cancel = false) {
   if (elements.password) elements.password.value = '';
   const returnFocus = state.providerReturnFocus;
   state.providerReturnFocus = null;
+  if (cancel && current) {
+    try { await api.cancelMetadataProviderBrowserLogin(current.providerId, current.sessionId, { noRedirect:true }); } catch {}
+  }
   await loadProviders({ preserveView:true, returnFocus });
 }
 
 async function finishLogin() {
   const current = state.login;
+  const generation = state.loginGeneration;
   if (!current) return;
   try {
     setLoginStatus('로그인 상태를 확인하고 프로필을 저장하는 중입니다.');
     await api.finishMetadataProviderBrowserLogin(current.providerId, current.sessionId, { noRedirect:true });
+    if (generation !== state.loginGeneration) return;
     setStatus('Playwright 로그인 프로필을 저장했습니다.');
     await closeLogin(false);
   } catch (error) {
+    if (generation !== state.loginGeneration) return;
     setLoginStatus(`로그인 완료 확인 실패: ${error.message || error}`, true);
   }
 }
@@ -619,56 +704,12 @@ function definitionPayloadFrom(root, fallback = {}) {
     description:field('description'),
     searchUrlTemplate:field('searchUrlTemplate'),
     detailUrlTemplate:field('detailUrlTemplate'),
+    browserLoginUrl:field('browserLoginUrl'),
+    browserAuthHosts:field('browserAuthHosts').split(/[\s,]+/u).filter(Boolean),
     coverHosts:field('coverHosts').split(/[\s,]+/u).filter(Boolean),
     selectors,
     attributes
   };
-}
-
-function customFormPayload() {
-  const form = document.getElementById('owner-metadata-custom-form');
-  return {
-    id:clean(document.getElementById('owner-metadata-custom-id')?.value, 64),
-    name:clean(document.getElementById('owner-metadata-custom-name')?.value, 100),
-    description:clean(document.getElementById('owner-metadata-custom-description')?.value, 500),
-    searchUrlTemplate:clean(document.getElementById('owner-metadata-custom-search-url')?.value, 2400),
-    detailUrlTemplate:clean(document.getElementById('owner-metadata-custom-detail-url')?.value, 2400),
-    coverHosts:clean(document.getElementById('owner-metadata-custom-cover-hosts')?.value, 1000).split(/[\s,]+/u).filter(Boolean),
-    selectors:Object.fromEntries(Array.from(form?.querySelectorAll?.('[data-definition-selector]') || []).map(input => [input.dataset.definitionSelector, clean(input.value, 240)])),
-    attributes:Object.fromEntries(Array.from(form?.querySelectorAll?.('[data-definition-attribute]') || []).map(input => [input.dataset.definitionAttribute, clean(input.value, 40)]))
-  };
-}
-
-function setCustomStatus(message, error = false) {
-  const target = document.getElementById('owner-metadata-custom-status');
-  if (!target) return;
-  target.textContent = clean(message, 1200);
-  target.classList.toggle('error', !!error);
-}
-
-function resetCustomForm() {
-  const form = document.getElementById('owner-metadata-custom-form');
-  form?.reset();
-  const defaults = { searchLink:'href', searchCover:'src', detailCover:'src' };
-  Object.entries(defaults).forEach(([field,value]) => {
-    const input = form?.querySelector?.(`[data-definition-attribute="${field}"]`);
-    if (input) input.value = value;
-  });
-  setCustomStatus('입력 대기');
-}
-
-async function createCustomProvider(event) {
-  event?.preventDefault?.();
-  const payload = customFormPayload();
-  setCustomStatus('고급 공급자 정의를 검증하고 저장하는 중입니다.');
-  try {
-    await api.createCustomMetadataProvider(payload, { noRedirect:true });
-    resetCustomForm();
-    setCustomStatus('고급 공급자를 추가했습니다.');
-    await loadProviders({ preserveView:false });
-  } catch (error) {
-    setCustomStatus(`고급 공급자 추가 실패: ${error.message || error}`, true);
-  }
 }
 
 function selectMetadataTab(tabName) {
@@ -723,9 +764,27 @@ async function handleProviderAction(card, action) {
         priority:Math.max(1, Math.min(999, Number(card.querySelector('[data-owner-metadata-priority]')?.value) || 999)),
         autoApplyThreshold:thresholdPercent / 100,
         requestIntervalMs:Math.round(intervalSeconds * 1000),
-        searchLimit:Math.max(1, Math.min(10, Math.floor(Number(card.querySelector('[data-owner-metadata-search-limit]')?.value) || 5)))
+        searchLimit:Math.max(1, Math.min(10, Math.floor(Number(card.querySelector('[data-owner-metadata-search-limit]')?.value) || 5))),
+        titleNormalization:{
+          enabled:!!card.querySelector('[data-owner-metadata-title-normalization-enabled]')?.checked,
+          stripTokens:normalizationTokensFromInput(card.querySelector('[data-owner-metadata-title-normalization-strip]')?.value),
+          editionTokens:normalizationTokensFromInput(card.querySelector('[data-owner-metadata-title-normalization-edition]')?.value)
+        }
       }, { noRedirect:true });
-      setStatus('공급자 운영 설정을 저장했습니다.');
+      clearProviderDirty(providerId);
+      setStatus('공급자 운영 설정과 제목 정규화 규칙을 저장했습니다.');
+    } else if (action === 'reset-title-normalization') {
+      const defaults = card.querySelector('[data-owner-metadata-normalization-defaults]');
+      const enabled = card.querySelector('[data-owner-metadata-title-normalization-enabled]');
+      const strip = card.querySelector('[data-owner-metadata-title-normalization-strip]');
+      const edition = card.querySelector('[data-owner-metadata-title-normalization-edition]');
+      if (enabled) enabled.checked = true;
+      if (strip) strip.value = defaults?.dataset?.stripTokens || '';
+      if (edition) edition.value = defaults?.dataset?.editionTokens || '';
+      markProviderDirty(card);
+      setStatus(`${providerId} 제목 정규화 기본 규칙을 입력했습니다. 저장 버튼을 눌러 적용하십시오.`);
+      state.providerReturnFocus = null;
+      return;
     } else if (action === 'save-definition') {
       const editor = card.querySelector('.owner-metadata-definition-editor');
       await api.updateMetadataProviderDefinition(providerId, definitionPayloadFrom(editor), { noRedirect:true });
@@ -771,8 +830,7 @@ function bindEvents() {
       next.focus();
     });
   });
-  document.getElementById('owner-metadata-custom-form')?.addEventListener('submit', event => void createCustomProvider(event));
-  document.getElementById('owner-metadata-custom-reset')?.addEventListener('click', resetCustomForm);
+  state.customEditor=bindProviderGuide({api,getProviders:()=>state.providers,onSaved:()=>loadProviders({preserveView:false})});
   document.addEventListener('txt-reader-site-language-changed', () => void (async () => {
     if (!await confirmDiscardProviderChanges('사이트 언어 변경으로 공급자 화면을 다시 불러와야 합니다. 저장하지 않은 변경을 버리고 계속할까요?')) return;
     clearProviderDirty();
@@ -780,6 +838,9 @@ function bindEvents() {
   })());
   document.getElementById('owner-metadata-storage-refresh')?.addEventListener('click', () => void loadStorage());
   document.getElementById('owner-metadata-cleanup-preview')?.addEventListener('click', () => void previewCleanup());
+  for (const id of ['owner-metadata-cleanup-days','owner-metadata-orphan-days','owner-metadata-keep-work','owner-metadata-keep-provider']) {
+    document.getElementById(id)?.addEventListener('input', () => renderCleanupPlan(null));
+  }
   document.getElementById('owner-metadata-cleanup-apply')?.addEventListener('click', () => void applyCleanup());
   document.getElementById('owner-metadata-storage-rewrite')?.addEventListener('click', () => void rewriteCompressedStore());
   document.addEventListener('click', event => {
@@ -787,7 +848,7 @@ function bindEvents() {
     if (action) void handleProviderAction(action.closest('[data-owner-metadata-provider]'), action.dataset.ownerMetadataAction);
   });
 
-  const dirtySelector = '[data-owner-metadata-enabled],[data-owner-metadata-auto],[data-owner-metadata-priority],[data-owner-metadata-threshold],[data-owner-metadata-interval],[data-owner-metadata-search-limit],[data-definition-field],[data-definition-selector],[data-definition-attribute]';
+  const dirtySelector = '[data-owner-metadata-enabled],[data-owner-metadata-auto],[data-owner-metadata-priority],[data-owner-metadata-threshold],[data-owner-metadata-interval],[data-owner-metadata-search-limit],[data-owner-metadata-title-normalization-enabled],[data-owner-metadata-title-normalization-strip],[data-owner-metadata-title-normalization-edition],[data-definition-field],[data-definition-selector],[data-definition-attribute]';
   const onProviderFieldChange = event => {
     const field = event.target?.closest?.(dirtySelector);
     const card = field?.closest?.('[data-owner-metadata-provider]');
@@ -796,7 +857,7 @@ function bindEvents() {
   document.addEventListener('input', onProviderFieldChange);
   document.addEventListener('change', onProviderFieldChange);
   window.addEventListener('beforeunload', event => {
-    if (!hasProviderDirty()) return;
+    if (!hasProviderDirty()&&!state.customEditor?.isDirty()) return;
     event.preventDefault();
     event.returnValue = '';
   });
@@ -846,6 +907,12 @@ function bindEvents() {
 function start() {
   document.documentElement.dataset.ownerMetadataSettingsPass = OWNER_METADATA_SETTINGS_PASS;
   bindEvents();
+  const resumeLogin = () => { if (!document.hidden && navigator.onLine !== false) void refreshLoginScreen(); else stopLoginPolling(); };
+  document.addEventListener('visibilitychange', resumeLogin);
+  window.addEventListener('online', resumeLogin);
+  window.addEventListener('offline', stopLoginPolling);
+  window.addEventListener('pagehide', () => { state.loginPagePaused = true; stopLoginPolling(); });
+  window.addEventListener('pageshow', () => { state.loginPagePaused = false; resumeLogin(); });
   selectMetadataTab('basic');
   void loadProviders({ preserveView:false });
 }

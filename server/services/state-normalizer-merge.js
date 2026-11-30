@@ -3,6 +3,11 @@ const { normalizeDevicePrefs, normalizeViewerPrefs, sanitizeThemeBucket } = requ
 const { normalizeProgressStateInput } = require('./state-normalizer-progress');
 const { sanitizeBookmarkList, sanitizeCollapsedFolders, sanitizeRecentList, sanitizeUserTagList, sanitizeNovelUserTags } = require('./state-normalizer-lists');
 
+const { mergeControlLayout } = require('./state-normalizer-control-layout');
+const { applyRecentChanges } = require('./state-recent-changes');
+const { applyBookChanges } = require('./state-book-changes');
+const {sanitizeLibraryIds}=require('../utils/library-identifiers');
+
 const STATE_NORMALIZER_MERGE_SPLIT_PASS = 'v205-server-state-normalizer-merge-split-pass';
 
 function mergeSharedStateInput(prevShared = {}, nextShared = {}, options = {}) {
@@ -12,9 +17,12 @@ function mergeSharedStateInput(prevShared = {}, nextShared = {}, options = {}) {
     : (value) => value || {};
   const merged = assignSafeRecord({}, prevShared || {}, nextShared || {});
 
-  merged.favorites = Array.isArray(nextShared.favorites) ? sanitizeStringList(nextShared.favorites, 2000, 200) : (prevShared.favorites || []);
+  merged.favorites = Array.isArray(nextShared.favorites) ? sanitizeLibraryIds(nextShared.favorites) : (prevShared.favorites || []);
   merged.bookmarks = Array.isArray(nextShared.bookmarks) ? sanitizeBookmarkList(nextShared.bookmarks) : (prevShared.bookmarks || []);
-  merged.recents = Array.isArray(nextShared.recents) ? sanitizeRecentList(nextShared.recents) : (prevShared.recents || []);
+  merged.recents = nextShared.recentChanges
+    ? applyRecentChanges(prevShared.recents, nextShared.recentChanges)
+    : Array.isArray(nextShared.recents) ? sanitizeRecentList(nextShared.recents) : (prevShared.recents || []);
+  delete merged.recentChanges;
   merged.userTags = Array.isArray(nextShared.userTags) ? sanitizeUserTagList(nextShared.userTags) : sanitizeUserTagList(prevShared.userTags || []);
   merged.novelUserTags = nextShared.novelUserTags && typeof nextShared.novelUserTags === 'object' && !Array.isArray(nextShared.novelUserTags)
     ? sanitizeNovelUserTags(nextShared.novelUserTags, merged.userTags)
@@ -61,7 +69,13 @@ function mergeSharedStateInput(prevShared = {}, nextShared = {}, options = {}) {
     merged.syncPolicy = prevShared.syncPolicy || baseShared.syncPolicy || { preferredDeviceId:null, devices:[], share:{} };
   }
 
-  return merged;
+  if (ensurePlainObject(nextShared.controlLayout) && !(nextShared.controlLayoutMigration === true && ensurePlainObject(prevShared.controlLayout))) {
+    merged.controlLayout = mergeControlLayout(prevShared.controlLayout, nextShared.controlLayout);
+  } else if (ensurePlainObject(prevShared.controlLayout)) merged.controlLayout = prevShared.controlLayout;
+  delete merged.controlLayoutMigration;
+  const result=nextShared.bookChanges?applyBookChanges(merged,nextShared.bookChanges):merged;
+  delete result.bookChanges;
+  return result;
 }
 
 function mergeDeviceStateInput(prevDevice = {}, nextDevice = {}, options = {}) {

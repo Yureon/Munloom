@@ -1,3 +1,4 @@
+import {getUiLocale} from '../../core/ui-locale.mjs';
 export const SYNC_FORMATTERS_REFACTOR_PASS = 'v177-sync-formatters-pass';
 
 export function formatDeviceName(device, fallback = '이름 없는 기기') {
@@ -22,5 +23,5 @@ export function formatRelativeTime(ts, translateTemplate = null) {
   if (diff < 60_000) return format('방금');
   if (diff < 3_600_000) return format('{count}분 전', { count:Math.floor(diff / 60_000) });
   if (diff < 86_400_000) return format('{count}시간 전', { count:Math.floor(diff / 3_600_000) });
-  return new Date(value).toLocaleString();
+  return new Date(value).toLocaleString(getUiLocale());
 }

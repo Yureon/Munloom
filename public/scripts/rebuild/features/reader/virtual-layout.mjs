@@ -1,49 +1,54 @@
-import { clamp, createEl, escapeHtml } from '../../core/utils.mjs';
-import { splitContentBlocks } from './text-blocks.mjs';
-import { getVirtualChunkHeading, hasVirtualChunkHeading } from './chunk-headings.mjs';
-import { decorateRowsWithGlobalBlocks, chunkCharToFileChar, chunkStateToDocumentRatio, fileCharToChunkAddress, fileCharToDocumentRatio, hasBlockManifest, READER_FULL_FILE_CHAR_PROGRESS_PASS } from './coordinates.mjs';
-import { buildVirtualLayoutDiagnosticsBoundary } from './virtual-layout-diagnostics.mjs';
+import { readerControlPrefs } from './control-prefs.mjs';
+import { deferPassiveSpreadAnchor } from './spread-anchor-ownership.mjs';
+import {captureChapterSettleAnchor,restoreChapterSettleAnchor} from './chapter-settle-anchor.mjs';
+import { clamp, createEl } from '../../core/utils.mjs';
+import { decorateRowsWithGlobalBlocks, chunkCharToFileChar, fileCharToChunkAddress, READER_FULL_FILE_CHAR_PROGRESS_PASS } from './coordinates.mjs';
+import { renderVirtualRow, SEARCH_TARGET_CLASS } from './virtual-row-renderer.mjs';
 import { buildVirtualRowDomSignature } from './virtual-row-signature.mjs';
 import { READER_MULTI_FILE_BODY_ANCHOR_PASS, READER_VIRTUAL_SCROLL_STABILITY_PASS, applyVirtualScrollAnchor, captureVirtualScrollAnchor } from './virtual-scroll-stability.mjs';
 import { READER_RENDER_WINDOW_ANCHOR_PASS, captureVirtualRenderWindowAnchor, syncVirtualSpacerHeights } from './virtual-render-stability.mjs';
 import { READER_ACTIVE_RENDER_WINDOW_PIN_PASS, resolveStableVirtualRenderRange } from './virtual-window-range-stability.mjs';
+import { READER_VIRTUAL_ANCHOR_UTILS_PASS, estimateVirtualAnchorDeltaCore, pruneVirtualMeasureCacheByIds, pruneVirtualRowElementPoolByIds, resolveAnchorRowSnapshot, shiftRenderedIndex, pruneVirtualMeasureCacheState, pruneVirtualRowElementPoolState } from './virtual-layout-anchor-utils.mjs';
+import { READER_ANCHOR_TRACE_EXPORT_PASS, READER_ANCHOR_TRACE_LOW_OVERHEAD_PASS, READER_ANCHOR_TRACE_LIMIT, READER_VIRTUAL_ANCHOR_TRACE_MODULE_PASS, nowForDiagnostics, traceAnchorResult, traceCapturedAnchor } from './virtual-anchor-trace.mjs';
+import { READER_ROW_MEASURED_MARGIN_HEIGHT_PASS, READER_VIRTUAL_ROW_MEASUREMENT_MODULE_PASS, collectVirtualMeasureUpdates, estimateRowHeight } from './virtual-row-measurement.mjs';
+import { READER_VELOCITY_BUFFER_PASS, READER_VIRTUAL_RENDER_WINDOW_MODULE_PASS, canReuseRenderedWindow, findVisibleRange, getVirtualOverscanPx } from './virtual-render-window.mjs';
+import { READER_CONTAINED_VISIBLE_ROW_PROGRESS_PASS, READER_PROGRAMMATIC_SCROLL_ISOLATION_PASS, READER_SLIDER_PROGRAMMATIC_SCROLL_ISOLATION_PASS, READER_VIRTUAL_VIEWPORT_PROGRESS_DIAGNOSTICS_MODULE_PASS } from './virtual-viewport-progress-diagnostics.mjs';
+import { READER_VIRTUAL_VIEWPORT_CONTROLLER_PASS, configureVirtualViewportController, getChunkBounds, getChunkViewportState, getViewportAddress as getViewportAddressCore, getVisibleChunk, getVisibleRow, hasVirtualChunkRows, isProgrammaticReaderScrollEvent, isProgrammaticSliderScrollEvent, markProgrammaticReaderScroll } from './virtual-viewport-controller.mjs';
+import { READER_VIRTUAL_LAYOUT_STATE_MANAGER_PASS, configureVirtualLayoutStateManager, ensureVirtualStateCore, createScrollInputStatsCore, createRowElementPoolStatsCore, markVirtualLayoutDirtyCore, markVirtualLayoutSynchronizedCore, resetVirtualDocumentCore } from './virtual-layout-state-manager.mjs';
+import { READER_VIRTUAL_TARGET_RESOLUTION_MODULE_PASS, resolveVirtualAddressCore, resolveNearestBodyRowByChar, estimateInRowOffset, cssEscape } from './virtual-target-resolution.mjs';
+import { READER_VIRTUAL_ROW_INDEX_UTILS_PASS, buildRowsForLoadedEntry, collectRenderedChunkSet, rebuildVirtualRowIndexes, getLoadedChunkNumbers } from './virtual-row-index-utils.mjs';
+import {activeChapterView,buildChapterViewRows,selectChapterView,getChapterViewportAddress} from './chapter-view.mjs';
+import { READER_VIRTUAL_APPEND_POLICY_UTILS_PASS, isForwardScrollBufferAppendSourceCore, resolveRecentForwardScrollBufferAppendCore, isAppendCorrectionGuardWindowActiveCore, isVirtualScrollActiveCore, isUserScrollSourceCore, resolveRecentBackwardScrollBufferPrependCore } from './virtual-append-policy-utils.mjs';
+import { READER_VIRTUAL_APPEND_MUTATION_UTILS_PASS, syncDeferredAppendSpacersCore, appendVirtualRowsDeltaCore } from './virtual-append-mutation-utils.mjs';
+import { READER_VIRTUAL_DIAGNOSTIC_RECORDER_PASS, createVirtualDiagnosticRecorder } from './virtual-diagnostic-recorder.mjs';
+import { READER_VIRTUAL_NATIVE_SCROLL_POLICY_MODULE_PASS, READER_SCROLL_SETTLE_NATIVE_FREEZE_PASS, READER_NATIVE_FORWARD_MEASURE_FREEZE_PASS, READER_NATIVE_BACKWARD_MEASURE_FREEZE_PASS, READER_MULTI_FILE_NATIVE_EXACT_ANCHOR_PASS, READER_MULTI_FILE_BOTTOM_ANCHOR_NATIVE_GUARD_PASS, READER_MULTI_FILE_NATIVE_SCROLL_SETTLE_EXACT_ANCHOR_PASS, READER_SCROLL_SETTLE_EXACT_ANCHOR_RESTORE_PASS, createVirtualNativeScrollPolicy } from './virtual-native-scroll-policy.mjs';
+import { READER_VIRTUAL_RENDER_MAINTENANCE_MODULE_PASS, READER_SCROLL_SETTLE_COMPACTION_PASS, READER_ACTIVE_RENDER_PATCH_PASS, READER_SETTLED_MEASURE_FLUSH_PASS, createVirtualRenderMaintenance } from './virtual-render-maintenance.mjs';
 
-export const READER_ANCHOR_TRACE_EXPORT_PASS = 'v444-reader-anchor-trace-export-pass';
-export const READER_ANCHOR_TRACE_LOW_OVERHEAD_PASS = 'v450-reader-anchor-trace-low-overhead-pass';
+export { READER_ANCHOR_TRACE_EXPORT_PASS, READER_ANCHOR_TRACE_LOW_OVERHEAD_PASS, READER_VIRTUAL_ANCHOR_TRACE_MODULE_PASS, READER_VIRTUAL_ROW_MEASUREMENT_MODULE_PASS, READER_VIRTUAL_RENDER_WINDOW_MODULE_PASS, READER_VIRTUAL_VIEWPORT_PROGRESS_DIAGNOSTICS_MODULE_PASS, READER_VIRTUAL_VIEWPORT_CONTROLLER_PASS, getChunkBounds, getChunkViewportState, getVisibleChunk, getVisibleRow, hasVirtualChunkRows, isProgrammaticReaderScrollEvent, isProgrammaticSliderScrollEvent, markProgrammaticReaderScroll , READER_VIRTUAL_LAYOUT_STATE_MANAGER_PASS };
+export function getViewportAddress(app) {
+  return getChapterViewportAddress(app, getViewportAddressCore);
+}
 export const READER_BODY_ANCHOR_INERTIA_RETAIN_PASS = 'v445-reader-body-anchor-inertia-retain-pass';
+export { READER_VIRTUAL_ANCHOR_UTILS_PASS, READER_VIRTUAL_TARGET_RESOLUTION_MODULE_PASS, READER_VIRTUAL_ROW_INDEX_UTILS_PASS };
+export { READER_VIRTUAL_APPEND_POLICY_UTILS_PASS, READER_VIRTUAL_APPEND_MUTATION_UTILS_PASS, READER_VIRTUAL_DIAGNOSTIC_RECORDER_PASS, READER_VIRTUAL_NATIVE_SCROLL_POLICY_MODULE_PASS, READER_VIRTUAL_RENDER_MAINTENANCE_MODULE_PASS };
 export const READER_INERTIA_FIXTURE_EXPANSION_PASS = 'v446-reader-inertia-fixture-expansion-pass';
-const READER_ANCHOR_TRACE_LIMIT = 32;
 const READER_SCROLL_BUFFER_PASS = 'v147-reader-scroll-buffer-pass';
 const READER_CHUNK_WINDOW_BUFFER_PASS = 'v147-reader-chunk-window-buffer-pass';
 const READER_ROW_DOM_POOL_PASS = 'v148-reader-row-dom-pool-pass';
-const READER_VELOCITY_BUFFER_PASS = 'v149-reader-velocity-buffer-pass';
 export const READER_SEARCH_TARGET_RESOLUTION_PASS = 'v151-reader-search-target-resolution-pass';
-const VIRTUAL_OVERSCAN_MIN_PX = 2200;
-const VIRTUAL_OVERSCAN_VIEWPORT_MULTIPLIER = 2.6;
-const VIRTUAL_OVERSCAN_MAX_PX = 5600;
-const VIRTUAL_OVERSCAN_VELOCITY_BOOST_MAX_PX = 3600;
-const VIRTUAL_SCROLL_FAST_SPEED_PX_PER_MS = 1.35;
-const VIRTUAL_SCROLL_VERY_FAST_SPEED_PX_PER_MS = 2.4;
 const MAX_RENDERED_ROWS = 180;
 const VIRTUAL_ACTIVE_RENDER_WINDOW_MAX_ROWS = 300;
 const VIRTUAL_ACTIVE_RENDER_IDLE_COMPACT_GRACE_MS = 420;
 const VIRTUAL_ROW_DOM_POOL_MAX = 300;
 const HEIGHT_EPSILON = 2;
-const SEARCH_MARK_CLASS = 'search-jump-highlight';
-const SEARCH_TARGET_CLASS = 'reader-search-target';
 const VIRTUAL_SCROLL_STABILITY_ANCHOR_OFFSET_PX = 36;
 const VIRTUAL_SCROLL_ACTIVE_GRACE_MS = 240;
 const VIRTUAL_MEASURE_IDLE_GRACE_MS = 180;
-const VIRTUAL_RENDER_REUSE_MARGIN_MIN_PX = 900;
-const VIRTUAL_RENDER_REUSE_MARGIN_VIEWPORT_MULTIPLIER = 1.15;
 const READER_SCROLL_INPUT_DIAGNOSTICS_PASS = 'v241-reader-scroll-input-diagnostics-pass';
 const READER_PREPEND_ANCHOR_PRESERVE_PASS = 'v283-reader-prepend-anchor-preserve-pass';
 const READER_PREPEND_ANCHOR_GATED_PASS = 'v284-reader-prepend-anchor-gated-pass';
 const READER_APPEND_ANCHOR_GATED_PASS = 'v285-reader-append-anchor-gated-pass';
 const READER_APPEND_INCREMENTAL_LAYOUT_PASS = 'v286-reader-append-incremental-layout-pass';
-const READER_SCROLL_SETTLE_COMPACTION_PASS = 'v288-reader-scroll-settle-compaction-pass';
-const READER_ACTIVE_RENDER_PATCH_PASS = 'v289-reader-active-render-window-patch-pass';
-const READER_SCROLL_SETTLE_NATIVE_FREEZE_PASS = 'v290-reader-scroll-settle-native-freeze-pass';
 const READER_SCROLL_APPEND_RENDER_DEFER_PASS = 'v312-reader-scroll-append-render-defer-pass';
 const READER_MULTI_EPISODE_APPEND_ANCHOR_PASS = 'v355-reader-multi-episode-append-anchor-pass';
 const READER_APPEND_MEASURE_ANCHOR_PASS = 'v355-reader-append-measure-anchor-pass';
@@ -57,21 +62,14 @@ const READER_SLIDER_CHAR_TARGET_ANCHOR_PASS = 'v474-reader-slider-nearest-char-a
 const READER_SLIDER_MEASURED_CHAR_ANCHOR_PASS = 'v475-reader-slider-measured-char-anchor-pass';
 const READER_SLIDER_MEASURE_CORRECTION_MAX_TRIES = 3;
 const READER_FULL_FILE_CHAR_PROGRESS_DIRECT_PASS = 'v474-reader-full-file-char-progress-direct-pass';
-const READER_FULL_FILE_VISIBLE_ROW_MEASURED_PROGRESS_PASS = 'v476-reader-full-file-visible-row-measured-progress-pass';
-const READER_CONTAINED_VISIBLE_ROW_PROGRESS_PASS = 'v477-reader-contained-visible-row-progress-pass';
-const READER_SLIDER_PROGRAMMATIC_SCROLL_ISOLATION_PASS = 'v477-reader-slider-programmatic-scroll-isolation-pass';
 const READER_SLIDER_STALE_MEASURE_TARGET_CLEAR_PASS = 'v479-reader-slider-stale-measure-target-clear-pass';
-const READER_PROGRAMMATIC_SCROLL_ISOLATION_PASS = 'v479-reader-programmatic-scroll-isolation-pass';
 const READER_MANIFEST_BLOCK_FALLBACK_PROGRESS_PASS = 'v481-reader-manifest-block-fallback-progress-pass';
 const READER_EPISODE_BOTTOM_ANCHOR_STRICT_GATE_PASS = 'v481-reader-episode-bottom-anchor-strict-gate-pass';
 const READER_APPEND_SEAM_SCROLLTOP_DIAGNOSTIC_PASS = 'v481-reader-append-seam-scrolltop-diagnostic-pass';
 const READER_APPEND_NATIVE_UPWARD_RETAIN_PASS = 'v481-reader-append-native-upward-retain-pass';
 const READER_APPEND_FILE_CHAR_ANCHOR_PASS = 'v482-reader-append-file-char-anchor-pass';
-const READER_NATIVE_FORWARD_MEASURE_FREEZE_PASS = 'v483-reader-native-forward-measure-freeze-pass';
 const READER_FILE_CHAR_VIEWPORT_PROGRESS_PASS = 'v484-reader-file-char-viewport-progress-pass';
-const READER_APPEND_SEAM_PROGRESS_DIAGNOSTIC_PASS = 'v484-reader-append-seam-progress-diagnostic-pass';
 const READER_PREPEND_FILE_CHAR_ANCHOR_PASS = 'v485-reader-prepend-file-char-anchor-pass';
-const READER_NATIVE_BACKWARD_MEASURE_FREEZE_PASS = 'v485-reader-native-backward-measure-freeze-pass';
 const READER_PREPEND_SEAM_SCROLLTOP_DIAGNOSTIC_PASS = 'v487-reader-prepend-seam-scrolltop-diagnostic-pass';
 const READER_EPISODE_BOTTOM_ANCHOR_PASS = 'v360-reader-episode-bottom-anchor-pass';
 const READER_APPEND_DEFERRED_SPACER_SYNC_PASS = 'v372-reader-append-deferred-spacer-sync-pass';
@@ -80,23 +78,14 @@ const READER_APPEND_UPWARD_CORRECTION_GUARD_PASS = 'v374-reader-append-upward-co
 const READER_APPEND_CORRECTION_GUARD_PASS = 'v375-reader-append-correction-guard-pass';
 const READER_PRUNE_EXACT_ANCHOR_PASS = 'v376-reader-prune-exact-anchor-pass';
 const READER_ACTIVE_LEADING_RETAIN_PASS = 'v377-reader-active-leading-retain-pass';
-const READER_SETTLED_MEASURE_FLUSH_PASS = 'v377-reader-settled-measure-flush-pass';
 const READER_TRUSTED_BOTTOM_PROGRESS_PASS = 'v378-reader-trusted-bottom-progress-pass';
-const READER_SAFE_AREA_BODY_ROW_PROGRESS_PASS = 'v446-safe-area-body-row-progress-pass';
-const READER_PROGRESS_STABLE_WITHOUT_MANIFEST_PASS = 'v447-reader-progress-stable-without-manifest-pass';
-const READER_PROGRESS_PHASE_REPORT_PASS = 'v448-reader-progress-phase-report-pass';
 const READER_MANIFEST_ADOPTION_GUARD_PASS = 'v448-reader-manifest-adoption-guard-pass';
-const READER_APPEND_SEAM_70_85_FIXTURE_PASS = 'v448-reader-append-seam-70-85-fixture-pass';
 const READER_MULTI_FILE_LATE_MANIFEST_HOLD_PASS = 'v504-reader-multi-file-late-manifest-hold-pass';
 const READER_MOBILE_70_80_ANCHOR_HOLD_PASS = 'v472-reader-mobile-70-80-anchor-hold-pass';
 const READER_SCROLL_BUFFER_APPEND_INERTIA_EXTEND_PASS = 'v449-reader-scroll-buffer-append-inertia-extend-pass';
 const READER_APPEND_MICRO_CORRECTION_DAMP_PASS = 'v449-reader-append-micro-correction-damp-pass';
 const READER_IPAD_SCROLL_COAST_RETAIN_PASS = 'v451-reader-ipad-scroll-coast-retain-pass';
 const READER_IPAD_TOUCH_NATIVE_SCROLL_ANCHOR_PASS = 'v454-reader-ipad-touch-native-scroll-anchor-pass';
-const READER_MULTI_FILE_NATIVE_EXACT_ANCHOR_PASS = 'v458-reader-multi-file-native-exact-anchor-pass';
-const READER_MULTI_FILE_BOTTOM_ANCHOR_NATIVE_GUARD_PASS = 'v458-reader-multi-file-bottom-anchor-native-guard-pass';
-const READER_MULTI_FILE_NATIVE_SCROLL_SETTLE_EXACT_ANCHOR_PASS = 'v461-reader-multi-file-native-scroll-settle-exact-anchor-pass';
-const READER_SCROLL_SETTLE_EXACT_ANCHOR_RESTORE_PASS = 'v463-reader-scroll-settle-exact-anchor-restore-pass';
 const READER_APPEND_INCREMENTAL_INDEX_DELTA_PASS = 'v460-reader-append-incremental-index-delta-pass';
 const READER_APPEND_INCREMENTAL_INDEX_DELTA_V466_PASS = 'v466-reader-append-incremental-index-delta-pass';
 const READER_PRUNE_PREFIX_DELTA_GUARD_PASS = 'v466-reader-prune-prefix-delta-guard-pass';
@@ -114,7 +103,6 @@ const READER_UNIFIED_APPEND_RESTORE_POLICY_PASS = 'v510-reader-unified-append-re
 const READER_UNIFIED_APPEND_MEASURE_POLICY_PASS = 'v511-reader-unified-append-measure-policy-pass';
 const READER_UNIFIED_VIEWPORT_RESTORE_POLICY_PASS = 'v513-reader-unified-viewport-restore-policy-pass';
 const READER_MULTI_FILE_GUARD_CLEANUP_PASS = 'v522-reader-multi-file-guard-cleanup-pass';
-const READER_ROW_MEASURED_MARGIN_HEIGHT_PASS = 'v519-reader-row-measured-margin-height-pass';
 const READER_ACTUAL_BOTTOM_PROGRESS_TRUST_PASS = 'v520-reader-actual-bottom-progress-trust-pass';
 const VIRTUAL_APPEND_SEAM_EDGE_ROWS = 48;
 const VIRTUAL_APPEND_SEAM_MIN_PX = 900;
@@ -151,398 +139,133 @@ const VIRTUAL_NATIVE_LARGE_CORRECTION_MIN_PX = 280;
 const VIRTUAL_NATIVE_LARGE_CORRECTION_MAX_PX = 720;
 const VIRTUAL_NATIVE_LARGE_CORRECTION_VIEWPORT_RATIO = 0.72;
 
-export function ensureVirtualState(app) {
-  if (!app.state.readerVirtual) {
-    app.state.readerVirtual = {
-      rows: [],
-      heights: [],
-      prefix: [0],
-      totalHeight: 0,
-      renderedStart: -1,
-      renderedEnd: -1,
-      measureCache: new Map(),
-      renderRaf: 0,
-      measureRaf: 0,
-      layoutRevision: 0,
-      layoutComputedRevision: -1,
-      layoutCacheHits: 0,
-      layoutRecalcCount: 0,
-      layoutDirtyReason: 'initial-state',
-      virtualLayoutCachePass: READER_VIRTUAL_LAYOUT_CACHE_PASS,
-      nativeLargeCorrectionGuardPass: READER_NATIVE_LARGE_CORRECTION_GUARD_PASS,
-      lastNativeLargeCorrectionGuard: null,
-      rowElementPool: new Map(),
-      rowElementPoolClock: 0,
-      rowElementPoolPass: READER_ROW_DOM_POOL_PASS,
-      velocityBufferPass: READER_VELOCITY_BUFFER_PASS,
-      velocityBufferStats: createVelocityBufferStats(),
-      rowElementPoolStats: createRowElementPoolStats(),
-      rowMeasuredMarginHeightPass: READER_ROW_MEASURED_MARGIN_HEIGHT_PASS,
-      lastRowMeasuredMarginHeight: null,
-      pendingScrollTarget: null,
-      pendingFocusRaf: 0,
-      pendingFocusTries: 0,
-      pendingSliderMeasureTarget: null,
-      pendingSliderMeasureTries: 0,
-      sliderMeasuredCharAnchorPass: READER_SLIDER_MEASURED_CHAR_ANCHOR_PASS,
-      lastSliderMeasuredCharAnchor: null,
-      sliderProgrammaticScrollUntil: 0,
-      sliderProgrammaticScrollTop: null,
-      lastSliderProgrammaticScrollIsolation: null,
-      sliderStaleMeasureTargetClearPass: READER_SLIDER_STALE_MEASURE_TARGET_CLEAR_PASS,
-      lastSliderStaleMeasureTargetClear: null,
-      programmaticScrollIsolationPass: READER_PROGRAMMATIC_SCROLL_ISOLATION_PASS,
-      programmaticScrollUntil: 0,
-      programmaticScrollTop: null,
-      programmaticScrollSource: '',
-      lastProgrammaticScrollIsolation: null,
-      containedVisibleRowProgressPass: READER_CONTAINED_VISIBLE_ROW_PROGRESS_PASS,
-      lastContainedVisibleRowProgress: null,
-      extending: false,
-      rowIndexById: new Map(),
-      rowIndexByGlobalBlock: new Map(),
-      rowIndexByChunkBlock: new Map(),
-      rowIndexesByChunk: new Map(),
-      bufferPass: READER_SCROLL_BUFFER_PASS,
-      scrollStabilityPass: READER_VIRTUAL_SCROLL_STABILITY_PASS,
-      multiFileBodyAnchorPass: READER_MULTI_FILE_BODY_ANCHOR_PASS,
-      multiFileNativeExactAnchorPass: READER_MULTI_FILE_NATIVE_EXACT_ANCHOR_PASS,
-      multiFileBottomAnchorNativeGuardPass: READER_MULTI_FILE_BOTTOM_ANCHOR_NATIVE_GUARD_PASS,
-      multiFileNativeScrollSettleExactAnchorPass: READER_MULTI_FILE_NATIVE_SCROLL_SETTLE_EXACT_ANCHOR_PASS,
-      lastMultiFileNativeScrollSettleExactAnchor: null,
-      scrollSettleExactAnchorRestorePass: READER_SCROLL_SETTLE_EXACT_ANCHOR_RESTORE_PASS,
-      lastScrollSettleExactAnchorRestore: null,
-      sliderRatioScrollAnchorPass: READER_SLIDER_RATIO_SCROLL_ANCHOR_PASS,
-      appendIncrementalIndexDeltaV466Pass: READER_APPEND_INCREMENTAL_INDEX_DELTA_V466_PASS,
-      prunePrefixDeltaGuardPass: READER_PRUNE_PREFIX_DELTA_GUARD_PASS,
-      lastPrunePrefixDeltaGuard: null,
-      bodyAnchorInertiaRetainPass: READER_BODY_ANCHOR_INERTIA_RETAIN_PASS,
-      inertiaFixtureExpansionPass: READER_INERTIA_FIXTURE_EXPANSION_PASS,
-      sliderStaleMeasureTargetClearPass: READER_SLIDER_STALE_MEASURE_TARGET_CLEAR_PASS,
-      programmaticScrollIsolationPass: READER_PROGRAMMATIC_SCROLL_ISOLATION_PASS,
-      anchorTracePass: READER_ANCHOR_TRACE_EXPORT_PASS,
-      anchorTraceLowOverheadPass: READER_ANCHOR_TRACE_LOW_OVERHEAD_PASS,
-      anchorTrace: [],
-      anchorTraceSequence: 0,
-      anchorTraceStats: { pushed: 0, dropped: 0, maxEvents: READER_ANCHOR_TRACE_LIMIT },
-      lastAnchorTraceEvent: null,
-      lastScrollStability: null,
-      userScrollActiveUntil: 0,
-      lastUserScrollSource: '',
-      measureIdleTimer: 0,
-      measureDeferralCount: 0,
-      renderReuseCount: 0,
-      lastRenderReuse: null,
-      renderWindowAnchorPass: READER_RENDER_WINDOW_ANCHOR_PASS,
-      lastRenderWindowStability: null,
-      activeRenderWindowPinPass: READER_ACTIVE_RENDER_WINDOW_PIN_PASS,
-      lastActiveRenderWindowPin: null,
-      activeRenderWindowIdleTimer: 0,
-      activeRenderWindowIdleCompacting: false,
-      lastRenderScrollTop: 0,
-      scrollInputDiagnosticsPass: READER_SCROLL_INPUT_DIAGNOSTICS_PASS,
-      scrollInputStats: createScrollInputStats(),
-      scrollCoastChunkWindowPass: '',
-      lastScrollCoastChunkWindow: null,
-      lastScrollCoastPrune: null,
-      scrollCoastPruneTimer: 0,
-      prependAnchorPreservePass: READER_PREPEND_ANCHOR_PRESERVE_PASS,
-      lastPrependScrollStability: null,
-      prependAnchorRecheckRaf: 0,
-      prependAnchorGatedPass: READER_PREPEND_ANCHOR_GATED_PASS,
-      lastPrependAnchorGate: null,
-      prependFileCharAnchorPass: READER_PREPEND_FILE_CHAR_ANCHOR_PASS,
-      lastPrependFileCharAnchorCapture: null,
-      lastPrependFileCharAnchorRestore: null,
-      lastPrependAnchorRestoredAt: 0,
-      prependSeamScrollTopDiagnosticPass: READER_PREPEND_SEAM_SCROLLTOP_DIAGNOSTIC_PASS,
-      lastPrependSeamScrollTopDiagnostic: null,
-      nativeBackwardMeasureFreezePass: READER_NATIVE_BACKWARD_MEASURE_FREEZE_PASS,
-      lastNativeBackwardMeasureFreeze: null,
-      appendAnchorGatedPass: READER_APPEND_ANCHOR_GATED_PASS,
-      lastAppendAnchorGate: null,
-      appendIncrementalLayoutPass: READER_APPEND_INCREMENTAL_LAYOUT_PASS,
-      appendIncrementalIndexDeltaPass: READER_APPEND_INCREMENTAL_INDEX_DELTA_PASS,
-      lastAppendIncrementalIndexDelta: null,
-      lastAppendIncrementalLayout: null,
-      scrollSettleCompactionPass: READER_SCROLL_SETTLE_COMPACTION_PASS,
-      lastScrollSettleCompaction: null,
-      activeRenderPatchPass: READER_ACTIVE_RENDER_PATCH_PASS,
-      lastActiveRenderPatch: null,
-      scrollSettleNativeFreezePass: READER_SCROLL_SETTLE_NATIVE_FREEZE_PASS,
-      lastScrollSettleNativeFreeze: null,
-      scrollAppendRenderDeferPass: READER_SCROLL_APPEND_RENDER_DEFER_PASS,
-      lastScrollAppendRenderDefer: null,
-      appendDeferredSpacerSyncPass: READER_APPEND_DEFERRED_SPACER_SYNC_PASS,
-      lastAppendDeferredSpacerSync: null,
-      appendSeamRenderPass: READER_APPEND_SEAM_RENDER_PASS,
-      lastAppendSeamRender: null,
-      appendUpwardCorrectionGuardPass: READER_APPEND_UPWARD_CORRECTION_GUARD_PASS,
-      lastAppendUpwardCorrectionGuard: null,
-      appendCorrectionGuardPass: READER_APPEND_CORRECTION_GUARD_PASS,
-      lastAppendCorrectionGuard: null,
-      multiEpisodeAppendAnchorPass: READER_MULTI_EPISODE_APPEND_ANCHOR_PASS,
-      appendMeasureAnchorPass: READER_APPEND_MEASURE_ANCHOR_PASS,
-      bottomProgressClampPass: READER_BOTTOM_PROGRESS_CLAMP_PASS,
-      episodeBottomAnchorPass: READER_EPISODE_BOTTOM_ANCHOR_PASS,
-      lastEpisodeBottomAnchor: null,
-      episodeBottomAnchorRecheckRaf: 0,
-      scrollBufferPatchAnchorPass: READER_SCROLL_BUFFER_PATCH_ANCHOR_PASS,
-      lastScrollBufferPatchAnchor: null,
-      lastAppendAnchorRestoredAt: 0,
-      lastAppendMeasureAnchorBypass: null,
-      pruneExactAnchorPass: READER_PRUNE_EXACT_ANCHOR_PASS,
-      lastPruneExactAnchor: null,
-      activeLeadingRetainPass: READER_ACTIVE_LEADING_RETAIN_PASS,
-      lastActiveLeadingRetain: null,
-      settledMeasureFlushPass: READER_SETTLED_MEASURE_FLUSH_PASS,
-      lastSettledMeasureFlush: null,
-      trustedBottomProgressPass: READER_TRUSTED_BOTTOM_PROGRESS_PASS,
-      lastTrustedBottomProgress: null,
-      smallEpisodeChunkBoundaryPass: READER_SMALL_EPISODE_CHUNK_BOUNDARY_PASS,
-      appendSeamAnchorCorrectionPass: READER_APPEND_SEAM_ANCHOR_CORRECTION_PASS,
-      lastAppendSeamAnchorCorrection: null,
-      appendSeamNativeScrollRetainPass: READER_APPEND_SEAM_NATIVE_SCROLL_RETAIN_PASS,
-      appendSeamChunkWindowSourcePass: READER_APPEND_SEAM_CHUNK_WINDOW_SOURCE_PASS,
-      nativeForwardScrollRetainPass: READER_NATIVE_FORWARD_SCROLL_RETAIN_PASS,
-      lastNativeForwardScrollRetain: null,
-      scrollAppendChunkWindowDeferPass: READER_SCROLL_APPEND_CHUNK_WINDOW_DEFER_PASS,
-      activeForwardRenderAnchorSuppressPass: READER_ACTIVE_FORWARD_RENDER_ANCHOR_SUPPRESS_PASS,
-      nativeForwardSeamTransitLockPass: READER_NATIVE_FORWARD_SEAM_TRANSIT_LOCK_PASS,
-      lastNativeForwardSeamTransitLock: null,
-      seamTransitMeasureDeferPass: READER_SEAM_TRANSIT_MEASURE_DEFER_PASS,
-      nativeForwardSeamRenderHoldPass: READER_NATIVE_FORWARD_SEAM_RENDER_HOLD_PASS,
-      lastNativeForwardSeamRenderHold: null,
-      lastSeamTransitMeasureDefer: null,
-      lastAppendSeamNativeScrollRetain: null,
-      scrollBufferAppendInertiaExtendPass: READER_SCROLL_BUFFER_APPEND_INERTIA_EXTEND_PASS,
-      lastScrollBufferAppendInertiaExtend: null,
-      appendMicroCorrectionDampPass: READER_APPEND_MICRO_CORRECTION_DAMP_PASS,
-      lastAppendMicroCorrectionDamp: null,
-      ipadScrollCoastRetainPass: READER_IPAD_SCROLL_COAST_RETAIN_PASS,
-      ipadTouchNativeScrollAnchorPass: READER_IPAD_TOUCH_NATIVE_SCROLL_ANCHOR_PASS,
-      lastIpadTouchNativeScrollAnchor: null,
-      lastIpadScrollCoastRetain: null
-    };
-  }
-  app.els.reader?.classList.add('reader-virtualized');
-  app.els.content?.classList.add('reader-virtual-content');
-  return app.state.readerVirtual;
-}
+configureVirtualLayoutStateManager({
+  contracts: {
+    READER_ACTIVE_FORWARD_RENDER_ANCHOR_SUPPRESS_PASS,
+    READER_ACTIVE_LEADING_RETAIN_PASS,
+    READER_ACTIVE_RENDER_PATCH_PASS,
+    READER_ACTIVE_RENDER_WINDOW_PIN_PASS,
+    READER_ANCHOR_TRACE_EXPORT_PASS,
+    READER_ANCHOR_TRACE_LIMIT,
+    READER_ANCHOR_TRACE_LOW_OVERHEAD_PASS,
+    READER_APPEND_ANCHOR_GATED_PASS,
+    READER_APPEND_CORRECTION_GUARD_PASS,
+    READER_APPEND_DEFERRED_SPACER_SYNC_PASS,
+    READER_APPEND_INCREMENTAL_INDEX_DELTA_PASS,
+    READER_APPEND_INCREMENTAL_INDEX_DELTA_V466_PASS,
+    READER_APPEND_INCREMENTAL_LAYOUT_PASS,
+    READER_APPEND_MEASURE_ANCHOR_PASS,
+    READER_APPEND_MICRO_CORRECTION_DAMP_PASS,
+    READER_APPEND_SEAM_ANCHOR_CORRECTION_PASS,
+    READER_APPEND_SEAM_CHUNK_WINDOW_SOURCE_PASS,
+    READER_APPEND_SEAM_NATIVE_SCROLL_RETAIN_PASS,
+    READER_APPEND_SEAM_RENDER_PASS,
+    READER_APPEND_UPWARD_CORRECTION_GUARD_PASS,
+    READER_BODY_ANCHOR_INERTIA_RETAIN_PASS,
+    READER_BOTTOM_PROGRESS_CLAMP_PASS,
+    READER_CONTAINED_VISIBLE_ROW_PROGRESS_PASS,
+    READER_EPISODE_BOTTOM_ANCHOR_PASS,
+    READER_INERTIA_FIXTURE_EXPANSION_PASS,
+    READER_IPAD_SCROLL_COAST_RETAIN_PASS,
+    READER_IPAD_TOUCH_NATIVE_SCROLL_ANCHOR_PASS,
+    READER_MULTI_EPISODE_APPEND_ANCHOR_PASS,
+    READER_MULTI_FILE_BODY_ANCHOR_PASS,
+    READER_MULTI_FILE_BOTTOM_ANCHOR_NATIVE_GUARD_PASS,
+    READER_MULTI_FILE_GUARD_CLEANUP_PASS,
+    READER_MULTI_FILE_NATIVE_EXACT_ANCHOR_PASS,
+    READER_MULTI_FILE_NATIVE_SCROLL_SETTLE_EXACT_ANCHOR_PASS,
+    READER_NATIVE_BACKWARD_MEASURE_FREEZE_PASS,
+    READER_NATIVE_FORWARD_SCROLL_RETAIN_PASS,
+    READER_NATIVE_FORWARD_SEAM_RENDER_HOLD_PASS,
+    READER_NATIVE_FORWARD_SEAM_TRANSIT_LOCK_PASS,
+    READER_NATIVE_LARGE_CORRECTION_GUARD_PASS,
+    READER_PREPEND_ANCHOR_GATED_PASS,
+    READER_PREPEND_ANCHOR_PRESERVE_PASS,
+    READER_PREPEND_FILE_CHAR_ANCHOR_PASS,
+    READER_PREPEND_SEAM_SCROLLTOP_DIAGNOSTIC_PASS,
+    READER_PROGRAMMATIC_SCROLL_ISOLATION_PASS,
+    READER_PRUNE_EXACT_ANCHOR_PASS,
+    READER_PRUNE_PREFIX_DELTA_GUARD_PASS,
+    READER_RATIO_SCROLL_TARGET_PASS,
+    READER_RENDER_WINDOW_ANCHOR_PASS,
+    READER_ROW_DOM_POOL_PASS,
+    READER_ROW_MEASURED_MARGIN_HEIGHT_PASS,
+    READER_SCROLL_APPEND_CHUNK_WINDOW_DEFER_PASS,
+    READER_SCROLL_APPEND_RENDER_DEFER_PASS,
+    READER_SCROLL_BUFFER_APPEND_INERTIA_EXTEND_PASS,
+    READER_SCROLL_BUFFER_PASS,
+    READER_SCROLL_BUFFER_PATCH_ANCHOR_PASS,
+    READER_SCROLL_INPUT_DIAGNOSTICS_PASS,
+    READER_SCROLL_SETTLE_COMPACTION_PASS,
+    READER_SCROLL_SETTLE_EXACT_ANCHOR_RESTORE_PASS,
+    READER_SCROLL_SETTLE_NATIVE_FREEZE_PASS,
+    READER_SEAM_TRANSIT_MEASURE_DEFER_PASS,
+    READER_SETTLED_MEASURE_FLUSH_PASS,
+    READER_SLIDER_MEASURED_CHAR_ANCHOR_PASS,
+    READER_SLIDER_RATIO_SCROLL_ANCHOR_PASS,
+    READER_SLIDER_STALE_MEASURE_TARGET_CLEAR_PASS,
+    READER_SMALL_EPISODE_CHUNK_BOUNDARY_PASS,
+    READER_TRUSTED_BOTTOM_PROGRESS_PASS,
+    READER_VELOCITY_BUFFER_PASS,
+    READER_VIRTUAL_LAYOUT_CACHE_PASS,
+    READER_VIRTUAL_SCROLL_STABILITY_PASS,
+  },
+  rebuildVirtualRowIndexes,
+  renderVirtual
+});
 
-function createVelocityBufferStats() {
-  return {
-    pass: READER_VELOCITY_BUFFER_PASS,
-    lastVelocityPxMs: 0,
-    lastOverscanPx: 0,
-    fastFrames: 0,
-    veryFastFrames: 0
-  };
+configureVirtualViewportController({
+  ensureVirtualState,
+  recalcVirtualLayout,
+  isVirtualScrollActive,
+  isUserScrollSource,
+  resolveRecentForwardScrollBufferAppend,
+  isAppendCorrectionGuardWindowActive
+});
+
+export function ensureVirtualState(app) {
+  return ensureVirtualStateCore(app);
 }
 
 function createScrollInputStats() {
-  return {
-    pass: READER_SCROLL_INPUT_DIAGNOSTICS_PASS,
-    total: 0,
-    bySource: {},
-    lastSource: '',
-    lastDurationMs: 0,
-    lastMarkedAt: 0,
-    lastActiveUntil: 0
-  };
+  return createScrollInputStatsCore();
 }
 
 function createRowElementPoolStats() {
-  return {
-    pass: READER_ROW_DOM_POOL_PASS,
-    created: 0,
-    reused: 0,
-    updated: 0,
-    evicted: 0,
-    pruned: 0,
-    lastRenderReused: 0,
-    lastRenderCreated: 0,
-    lastRenderUpdated: 0
-  };
-}
-
-function resetRowElementPoolStats(v) {
-  v.rowElementPoolStats = createRowElementPoolStats();
+  return createRowElementPoolStatsCore();
 }
 
 function markVirtualLayoutDirty(v, reason = 'layout-mutation') {
-  if (!v) return 0;
-  v.layoutRevision = Math.max(0, Number(v.layoutRevision) || 0) + 1;
-  v.layoutDirtyReason = String(reason || 'layout-mutation');
-  return v.layoutRevision;
+  return markVirtualLayoutDirtyCore(v, reason);
 }
 
 function markVirtualLayoutSynchronized(v, reason = 'incremental-layout') {
-  const revision = markVirtualLayoutDirty(v, reason);
-  v.layoutComputedRevision = revision;
-  return revision;
+  return markVirtualLayoutSynchronizedCore(v, reason);
 }
 
-export function resetVirtualDocument(app, { clearMeasures = false } = {}) {
-  const v = ensureVirtualState(app);
-  v.rows = [];
-  v.heights = [];
-  rebuildVirtualRowIndexes(v);
-  v.prefix = [0];
-  v.totalHeight = 0;
-  v.renderedStart = -1;
-  v.renderedEnd = -1;
-  v.pendingScrollTarget = null;
-  v.pendingSliderMeasureTarget = null;
-  v.pendingSliderMeasureTries = 0;
-  v.sliderProgrammaticScrollUntil = 0;
-  v.sliderProgrammaticScrollTop = null;
-  v.programmaticScrollUntil = 0;
-  v.programmaticScrollTop = null;
-  v.programmaticScrollSource = '';
-  v.extending = false;
-  if (clearMeasures) v.measureCache.clear();
-  if (v.rowElementPool instanceof Map) v.rowElementPool.clear();
-  v.rowElementPoolClock = 0;
-  v.velocityBufferPass = READER_VELOCITY_BUFFER_PASS;
-  v.velocityBufferStats = createVelocityBufferStats();
-  v.lastScrollBufferVelocityPxMs = 0;
-  v.scrollStabilityPass = READER_VIRTUAL_SCROLL_STABILITY_PASS;
-  v.multiFileBodyAnchorPass = READER_MULTI_FILE_BODY_ANCHOR_PASS;
-  v.multiFileNativeExactAnchorPass = READER_MULTI_FILE_NATIVE_EXACT_ANCHOR_PASS;
-  v.multiFileBottomAnchorNativeGuardPass = READER_MULTI_FILE_BOTTOM_ANCHOR_NATIVE_GUARD_PASS;
-  v.multiFileNativeScrollSettleExactAnchorPass = READER_MULTI_FILE_NATIVE_SCROLL_SETTLE_EXACT_ANCHOR_PASS;
-  v.scrollSettleExactAnchorRestorePass = READER_SCROLL_SETTLE_EXACT_ANCHOR_RESTORE_PASS;
-  v.lastScrollSettleExactAnchorRestore = null;
-  v.lastMultiFileNativeExactAnchor = null;
-  v.lastMultiFileBottomAnchorNativeGuard = null;
-  v.lastMultiFileNativeScrollSettleExactAnchor = null;
-  v.bodyAnchorInertiaRetainPass = READER_BODY_ANCHOR_INERTIA_RETAIN_PASS;
-  v.lastBodyAnchorInertiaRetain = null;
-  v.anchorTracePass = READER_ANCHOR_TRACE_EXPORT_PASS;
-  v.anchorTraceLowOverheadPass = READER_ANCHOR_TRACE_LOW_OVERHEAD_PASS;
-  v.anchorTrace = [];
-  v.anchorTraceSequence = 0;
-  v.anchorTraceStats = { pushed: 0, dropped: 0, maxEvents: READER_ANCHOR_TRACE_LIMIT };
-  v.lastAnchorTraceEvent = null;
-  v.lastScrollStability = null;
-  v.userScrollActiveUntil = 0;
-  v.lastUserScrollSource = '';
-  v.measureDeferralCount = 0;
-  v.renderReuseCount = 0;
-  v.lastRenderReuse = null;
-  v.renderWindowAnchorPass = READER_RENDER_WINDOW_ANCHOR_PASS;
-  v.lastRenderWindowStability = null;
-  v.activeRenderWindowPinPass = READER_ACTIVE_RENDER_WINDOW_PIN_PASS;
-  v.lastActiveRenderWindowPin = null;
-  v.activeRenderWindowIdleCompacting = false;
-  v.lastRenderScrollTop = 0;
-  v.scrollInputDiagnosticsPass = READER_SCROLL_INPUT_DIAGNOSTICS_PASS;
-  v.scrollInputStats = createScrollInputStats();
-  v.scrollCoastChunkWindowPass = '';
-  v.lastScrollCoastChunkWindow = null;
-  v.lastScrollCoastPrune = null;
-  v.prependAnchorPreservePass = READER_PREPEND_ANCHOR_PRESERVE_PASS;
-  v.lastPrependScrollStability = null;
-  v.prependAnchorGatedPass = READER_PREPEND_ANCHOR_GATED_PASS;
-  v.lastPrependAnchorGate = null;
-  v.prependSeamScrollTopDiagnosticPass = READER_PREPEND_SEAM_SCROLLTOP_DIAGNOSTIC_PASS;
-  v.lastPrependSeamScrollTopDiagnostic = null;
-  v.appendAnchorGatedPass = READER_APPEND_ANCHOR_GATED_PASS;
-  v.lastAppendAnchorGate = null;
-  v.appendIncrementalLayoutPass = READER_APPEND_INCREMENTAL_LAYOUT_PASS;
-  v.appendIncrementalIndexDeltaPass = READER_APPEND_INCREMENTAL_INDEX_DELTA_PASS;
-  v.appendIncrementalIndexDeltaV466Pass = READER_APPEND_INCREMENTAL_INDEX_DELTA_V466_PASS;
-  v.lastAppendIncrementalIndexDelta = null;
-  v.prunePrefixDeltaGuardPass = READER_PRUNE_PREFIX_DELTA_GUARD_PASS;
-  v.lastPrunePrefixDeltaGuard = null;
-  v.lastAppendIncrementalLayout = null;
-  v.scrollSettleCompactionPass = READER_SCROLL_SETTLE_COMPACTION_PASS;
-  v.lastScrollSettleCompaction = null;
-  v.activeRenderPatchPass = READER_ACTIVE_RENDER_PATCH_PASS;
-  v.lastActiveRenderPatch = null;
-  v.scrollSettleNativeFreezePass = READER_SCROLL_SETTLE_NATIVE_FREEZE_PASS;
-  v.lastScrollSettleNativeFreeze = null;
-  v.nativeForwardScrollRetainPass = READER_NATIVE_FORWARD_SCROLL_RETAIN_PASS;
-  v.lastNativeForwardScrollRetain = null;
-  v.scrollAppendRenderDeferPass = READER_SCROLL_APPEND_RENDER_DEFER_PASS;
-  v.scrollAppendChunkWindowDeferPass = READER_SCROLL_APPEND_CHUNK_WINDOW_DEFER_PASS;
-  v.lastScrollAppendRenderDefer = null;
-  v.activeForwardRenderAnchorSuppressPass = READER_ACTIVE_FORWARD_RENDER_ANCHOR_SUPPRESS_PASS;
-  v.nativeForwardSeamTransitLockPass = READER_NATIVE_FORWARD_SEAM_TRANSIT_LOCK_PASS;
-  v.lastNativeForwardSeamTransitLock = null;
-  v.seamTransitMeasureDeferPass = READER_SEAM_TRANSIT_MEASURE_DEFER_PASS;
-  v.nativeForwardSeamRenderHoldPass = READER_NATIVE_FORWARD_SEAM_RENDER_HOLD_PASS;
-  v.lastNativeForwardSeamRenderHold = null;
-  v.lastSeamTransitMeasureDefer = null;
-  v.appendDeferredSpacerSyncPass = READER_APPEND_DEFERRED_SPACER_SYNC_PASS;
-  v.lastAppendDeferredSpacerSync = null;
-  v.appendSeamRenderPass = READER_APPEND_SEAM_RENDER_PASS;
-  v.lastAppendSeamRender = null;
-  v.smallEpisodeChunkBoundaryPass = READER_SMALL_EPISODE_CHUNK_BOUNDARY_PASS;
-  v.appendSeamAnchorCorrectionPass = READER_APPEND_SEAM_ANCHOR_CORRECTION_PASS;
-  v.lastAppendSeamAnchorCorrection = null;
-  v.appendSeamNativeScrollRetainPass = READER_APPEND_SEAM_NATIVE_SCROLL_RETAIN_PASS;
-  v.appendSeamChunkWindowSourcePass = READER_APPEND_SEAM_CHUNK_WINDOW_SOURCE_PASS;
-  v.scrollBufferAppendInertiaExtendPass = READER_SCROLL_BUFFER_APPEND_INERTIA_EXTEND_PASS;
-  v.lastScrollBufferAppendInertiaExtend = null;
-  v.appendMicroCorrectionDampPass = READER_APPEND_MICRO_CORRECTION_DAMP_PASS;
-  v.lastAppendMicroCorrectionDamp = null;
-  v.ipadTouchNativeScrollAnchorPass = READER_IPAD_TOUCH_NATIVE_SCROLL_ANCHOR_PASS;
-  v.lastIpadTouchNativeScrollAnchor = null;
-  v.lastAppendSeamNativeScrollRetain = null;
-  v.multiFileGuardCleanupPass = READER_MULTI_FILE_GUARD_CLEANUP_PASS;
-  v.lastMultiFileGuardCleanup = null;
-  v.appendUpwardCorrectionGuardPass = READER_APPEND_UPWARD_CORRECTION_GUARD_PASS;
-  v.lastAppendUpwardCorrectionGuard = null;
-  v.lastAppendCorrectionGuard = null;
-  v.multiEpisodeAppendAnchorPass = READER_MULTI_EPISODE_APPEND_ANCHOR_PASS;
-  v.appendMeasureAnchorPass = READER_APPEND_MEASURE_ANCHOR_PASS;
-  v.scrollBufferPatchAnchorPass = READER_SCROLL_BUFFER_PATCH_ANCHOR_PASS;
-  v.lastScrollBufferPatchAnchor = null;
-  v.ratioScrollTargetPass = READER_RATIO_SCROLL_TARGET_PASS;
-  v.lastRatioScrollTarget = null;
-  v.lastAppendAnchorRestoredAt = 0;
-  v.lastAppendMeasureAnchorBypass = null;
-  v.pruneExactAnchorPass = READER_PRUNE_EXACT_ANCHOR_PASS;
-  v.lastPruneExactAnchor = null;
-  resetRowElementPoolStats(v);
-  window.cancelAnimationFrame(v.renderRaf);
-  window.cancelAnimationFrame(v.measureRaf);
-  window.cancelAnimationFrame(v.pendingFocusRaf);
-  window.cancelAnimationFrame(v.appendAnchorRecheckRaf || 0);
-  window.cancelAnimationFrame(v.prependAnchorRecheckRaf || 0);
-  window.cancelAnimationFrame(v.renderWindowAnchorRecheckRaf || 0);
-  window.cancelAnimationFrame(v.episodeBottomAnchorRecheckRaf || 0);
-  window.clearTimeout(v.measureIdleTimer || 0);
-  window.clearTimeout(v.activeRenderWindowIdleTimer || 0);
-  window.clearTimeout(v.scrollCoastPruneTimer || 0);
-  v.renderRaf = 0;
-  v.measureRaf = 0;
-  v.measureIdleTimer = 0;
-  v.activeRenderWindowIdleTimer = 0;
-  v.scrollCoastPruneTimer = 0;
-  v.pendingFocusRaf = 0;
-  v.appendAnchorRecheckRaf = 0;
-  v.prependAnchorRecheckRaf = 0;
-  v.renderWindowAnchorRecheckRaf = 0;
-  v.episodeBottomAnchorRecheckRaf = 0;
-  v.pendingFocusTries = 0;
-  markVirtualLayoutSynchronized(v, 'reset-virtual-document');
-  renderVirtual(app, { force: true });
+export function resetVirtualDocument(app, options = {}) {
+  return resetVirtualDocumentCore(app, options);
 }
+
+
+
+
+
+
+
 
 export function rebuildVirtualRows(app, mode = 'replace', focusedChunk = 0, options = {}) {
   const v = ensureVirtualState(app);
   const prev = options.prev || snapshotVirtualScroll(app);
+  const spreadOwns=(mode==='append'||mode==='prepend'||mode==='prune')&&deferPassiveSpreadAnchor(app,v);
   const appendAnchor = captureAppendRebuildAnchor(app, mode, options);
   const prependAnchor = capturePrependRebuildAnchor(app, mode, options);
-  if (tryAppendVirtualRowsIncrementally(app, mode, focusedChunk, { appendAnchor, options })) return;
-  if (tryPruneVirtualRowsIncrementally(app, mode, focusedChunk, { options })) return;
+  if (!activeChapterView(app.state.current) && tryAppendVirtualRowsIncrementally(app, mode, focusedChunk, { appendAnchor, options })) return;
+  if (!activeChapterView(app.state.current) && tryPruneVirtualRowsIncrementally(app, mode, focusedChunk, { options })) return;
   const entries = Array.from(app.state.loadedChunks.values()).sort((a,b) => a.chunk - b.chunk);
   const rows = [];
   entries.forEach(entry => {
-    rows.push(...buildRowsForLoadedEntry(entry));
+    rows.push(...buildChapterViewRows(app.state.current,entry));
   });
   v.rows = decorateRowsWithGlobalBlocks(app, rows);
   rebuildVirtualRowIndexes(v);
@@ -551,7 +274,7 @@ export function rebuildVirtualRows(app, mode = 'replace', focusedChunk = 0, opti
   markVirtualLayoutDirty(v, `rebuild-${mode}`);
   recalcVirtualLayout(app);
 
-  if (mode === 'prepend' && prev) {
+  if (mode === 'prepend' && prev && !spreadOwns) {
     if (prependAnchor) {
       restorePrependRebuildAnchor(app, prependAnchor, 'post-layout');
     } else {
@@ -772,16 +495,7 @@ function resolveAppendSeamRenderGate(app, v, payload = {}) {
   });
 }
 
-function recordAppendSeamRender(v, payload = {}) {
-  if (!v) return null;
-  v.appendSeamRenderPass = READER_APPEND_SEAM_RENDER_PASS;
-  v.lastAppendSeamRender = {
-    pass: READER_APPEND_SEAM_RENDER_PASS,
-    ...(payload || {}),
-    at: Date.now()
-  };
-  return v.lastAppendSeamRender;
-}
+const recordAppendSeamRender = createVirtualDiagnosticRecorder({ pass:READER_APPEND_SEAM_RENDER_PASS, passField:'appendSeamRenderPass', lastField:'lastAppendSeamRender', missing:'null' });
 
 function resolveAppendSeamAnchorCorrectionGate(v, context = {}, now = Date.now()) {
   const seam = context?.appendSeamRender || v?.lastAppendSeamRender || null;
@@ -872,24 +586,8 @@ function resolveAppendSeamAnchorCorrectionGate(v, context = {}, now = Date.now()
 }
 
 function estimateVirtualAnchorDelta(reader = null, rows = [], prefix = [], anchor = null) {
-  if (!reader || !anchor || !Array.isArray(rows) || !rows.length || !Array.isArray(prefix) || prefix.length < 2) return null;
-  const rowId = String(anchor?.rowId || '');
-  let rowIndex = rowId ? rows.findIndex(row => row?.id === rowId) : -1;
-  if (rowIndex < 0) rowIndex = Math.round(Number(anchor?.rowIndex) || 0);
-  if (rowIndex < 0 || rowIndex >= rows.length) return null;
-  const rowTop = Number(prefix[rowIndex]) || 0;
   const offsetPx = readVirtualAnchorOffsetPx(anchor);
-  const anchorOffsetPx = Math.max(0, Number(anchor?.anchorOffsetPx) || VIRTUAL_SCROLL_STABILITY_ANCHOR_OFFSET_PX);
-  const targetScrollTop = Math.max(0, Math.round(rowTop + offsetPx - anchorOffsetPx));
-  const currentScrollTop = Math.max(0, Number(reader.scrollTop) || 0);
-  const deltaPx = targetScrollTop - currentScrollTop;
-  return {
-    rowId,
-    rowIndex,
-    targetScrollTop,
-    currentScrollTop: Math.round(currentScrollTop),
-    deltaPx: Math.round(Number(deltaPx) || 0)
-  };
+  return estimateVirtualAnchorDeltaCore(reader, rows, prefix, anchor, offsetPx, VIRTUAL_SCROLL_STABILITY_ANCHOR_OFFSET_PX);
 }
 
 function readVirtualAnchorOffsetPx(anchor = null) {
@@ -898,16 +596,7 @@ function readVirtualAnchorOffsetPx(anchor = null) {
   return anchor?.bodyAnchorAdjusted ? offset : Math.max(0, offset);
 }
 
-function recordBodyAnchorInertiaRetain(v, payload = {}) {
-  if (!v) return null;
-  v.bodyAnchorInertiaRetainPass = READER_BODY_ANCHOR_INERTIA_RETAIN_PASS;
-  v.lastBodyAnchorInertiaRetain = {
-    pass: READER_BODY_ANCHOR_INERTIA_RETAIN_PASS,
-    ...(payload || {}),
-    at: Date.now()
-  };
-  return v.lastBodyAnchorInertiaRetain;
-}
+const recordBodyAnchorInertiaRetain = createVirtualDiagnosticRecorder({ pass:READER_BODY_ANCHOR_INERTIA_RETAIN_PASS, passField:'bodyAnchorInertiaRetainPass', lastField:'lastBodyAnchorInertiaRetain', missing:'null' });
 
 function resolveBodyAnchorInertiaRetain(app, v, reader, anchor, context = {}) {
   if (!v || !reader || !anchor?.bodyAnchorAdjusted) return { retain: false, pass: READER_BODY_ANCHOR_INERTIA_RETAIN_PASS, reason: 'not body-adjusted anchor' };
@@ -1053,46 +742,22 @@ function applyVirtualScrollAnchorWithInertiaGuard(app, v, reader, anchor, contex
 }
 
 
-function recordIpadTouchNativeScrollAnchor(v, payload = {}) {
-  if (!v) return payload;
-  v.ipadTouchNativeScrollAnchorPass = READER_IPAD_TOUCH_NATIVE_SCROLL_ANCHOR_PASS;
-  v.lastIpadTouchNativeScrollAnchor = {
-    pass: READER_IPAD_TOUCH_NATIVE_SCROLL_ANCHOR_PASS,
-    ...(payload || {}),
-    at: Date.now()
-  };
-  return v.lastIpadTouchNativeScrollAnchor;
-}
+const recordIpadTouchNativeScrollAnchor = createVirtualDiagnosticRecorder({ pass:READER_IPAD_TOUCH_NATIVE_SCROLL_ANCHOR_PASS, passField:'ipadTouchNativeScrollAnchorPass', lastField:'lastIpadTouchNativeScrollAnchor', missing:'payload' });
 
 function isForwardScrollBufferAppendSource(source = '') {
-  const label = String(source || '');
-  return label === READER_SCROLL_BUFFER_PASS || label === READER_CHUNK_WINDOW_BUFFER_PASS;
+  return isForwardScrollBufferAppendSourceCore(source, READER_SCROLL_BUFFER_PASS, READER_CHUNK_WINDOW_BUFFER_PASS);
 }
 
 function resolveRecentForwardScrollBufferAppend(v, now = Date.now()) {
-  const gate = v?.lastAppendAnchorGate || null;
-  const source = String(gate?.source || '');
-  const direction = String(gate?.direction || '');
-  const explicit = String(gate?.reason || '') === 'explicit preserveAnchor';
-  const ageMs = gate?.at ? Math.max(0, now - Number(gate.at)) : Infinity;
-  const sourceMatchesForwardBuffer = isForwardScrollBufferAppendSource(source);
-  const recent = sourceMatchesForwardBuffer
-    && direction !== 'backward'
-    && !explicit
-    && ageMs <= VIRTUAL_APPEND_CORRECTION_GUARD_GRACE_MS;
-  return { gate, source, direction, explicit, ageMs, recent, sourceMatchesForwardBuffer, chunkWindowSourcePass: READER_APPEND_SEAM_CHUNK_WINDOW_SOURCE_PASS };
+  return resolveRecentForwardScrollBufferAppendCore(v, now, {
+    scrollBufferPass:READER_SCROLL_BUFFER_PASS,
+    chunkWindowBufferPass:READER_CHUNK_WINDOW_BUFFER_PASS,
+    correctionGraceMs:VIRTUAL_APPEND_CORRECTION_GUARD_GRACE_MS,
+    chunkWindowSourcePass:READER_APPEND_SEAM_CHUNK_WINDOW_SOURCE_PASS
+  });
 }
 
-function recordNativeForwardScrollRetain(v, payload = {}) {
-  if (!v) return payload;
-  v.nativeForwardScrollRetainPass = READER_NATIVE_FORWARD_SCROLL_RETAIN_PASS;
-  v.lastNativeForwardScrollRetain = {
-    pass: READER_NATIVE_FORWARD_SCROLL_RETAIN_PASS,
-    ...(payload || {}),
-    at: Date.now()
-  };
-  return v.lastNativeForwardScrollRetain;
-}
+const recordNativeForwardScrollRetain = createVirtualDiagnosticRecorder({ pass:READER_NATIVE_FORWARD_SCROLL_RETAIN_PASS, passField:'nativeForwardScrollRetainPass', lastField:'lastNativeForwardScrollRetain', missing:'payload' });
 
 function resolveNativeForwardScrollRetain(v, context = {}, now = Date.now()) {
   const source = String(context?.source || v?.lastAppendAnchorGate?.source || '');
@@ -1139,16 +804,7 @@ function resolveNativeForwardScrollRetain(v, context = {}, now = Date.now()) {
 }
 
 
-function recordNativeForwardSeamTransitLock(v, payload = {}) {
-  if (!v) return payload;
-  v.nativeForwardSeamTransitLockPass = READER_NATIVE_FORWARD_SEAM_TRANSIT_LOCK_PASS;
-  v.lastNativeForwardSeamTransitLock = {
-    pass: READER_NATIVE_FORWARD_SEAM_TRANSIT_LOCK_PASS,
-    ...(payload || {}),
-    at: Date.now()
-  };
-  return v.lastNativeForwardSeamTransitLock;
-}
+const recordNativeForwardSeamTransitLock = createVirtualDiagnosticRecorder({ pass:READER_NATIVE_FORWARD_SEAM_TRANSIT_LOCK_PASS, passField:'nativeForwardSeamTransitLockPass', lastField:'lastNativeForwardSeamTransitLock', missing:'payload' });
 
 function resolveNativeForwardSeamTransitLock(v, context = {}, now = Date.now()) {
   const append = resolveRecentForwardScrollBufferAppend(v, now);
@@ -1203,24 +859,6 @@ function resolveNativeForwardSeamTransitLock(v, context = {}, now = Date.now()) 
 }
 
 
-function resolveAnchorRowSnapshot(v = null, anchor = null) {
-  const rows = Array.isArray(v?.rows) ? v.rows : [];
-  let rowIndex = -1;
-  const rowId = String(anchor?.rowId || '');
-  if (rowId) rowIndex = rows.findIndex(row => row?.id === rowId);
-  if (rowIndex < 0 && Number.isFinite(Number(anchor?.rowIndex))) rowIndex = Math.round(Number(anchor.rowIndex));
-  const row = rowIndex >= 0 && rowIndex < rows.length ? rows[rowIndex] : null;
-  const capturedRowIndex = Number.isFinite(Number(anchor?.capturedRowIndex)) ? Math.round(Number(anchor.capturedRowIndex)) : -1;
-  const capturedRow = capturedRowIndex >= 0 && capturedRowIndex < rows.length ? rows[capturedRowIndex] : null;
-  return {
-    row,
-    rowIndex: row ? rowIndex : -1,
-    rowType: row ? String(row.type || '') : '',
-    capturedRow,
-    capturedRowIndex: capturedRow ? capturedRowIndex : -1,
-    capturedRowType: capturedRow ? String(capturedRow.type || '') : ''
-  };
-}
 
 function resolveUnifiedAppendRestorePolicy(app, v, reader, anchor = null, context = {}, now = Date.now()) {
   const phase = String(context?.phase || 'append-anchor');
@@ -1281,16 +919,7 @@ function resolveUnifiedAppendRestorePolicy(app, v, reader, anchor = null, contex
   return result;
 }
 
-function recordNativeForwardSeamRenderHold(v, payload = {}) {
-  if (!v) return payload;
-  v.nativeForwardSeamRenderHoldPass = READER_NATIVE_FORWARD_SEAM_RENDER_HOLD_PASS;
-  v.lastNativeForwardSeamRenderHold = {
-    pass: READER_NATIVE_FORWARD_SEAM_RENDER_HOLD_PASS,
-    ...(payload || {}),
-    at: Date.now()
-  };
-  return v.lastNativeForwardSeamRenderHold;
-}
+const recordNativeForwardSeamRenderHold = createVirtualDiagnosticRecorder({ pass:READER_NATIVE_FORWARD_SEAM_RENDER_HOLD_PASS, passField:'nativeForwardSeamRenderHoldPass', lastField:'lastNativeForwardSeamRenderHold', missing:'payload' });
 
 function resolveNativeForwardSeamRenderHold(v, context = {}, now = Date.now()) {
   const lock = resolveNativeForwardSeamTransitLock(v, { ...(context || {}), phase: context?.phase || 'render-range-hold', anchorType: context?.anchorType || 'render-window' }, now);
@@ -1340,11 +969,13 @@ function resolveNativeForwardSeamRenderHold(v, context = {}, now = Date.now()) {
 }
 
 function isAppendCorrectionGuardWindowActive(v, now = Date.now()) {
-  const activeUntil = Number(v?.userScrollActiveUntil) || 0;
-  const append = resolveRecentForwardScrollBufferAppend(v, now);
-  const appendAt = Number(append?.gate?.at) || 0;
-  const settleUntil = Math.max(activeUntil + VIRTUAL_APPEND_CORRECTION_GUARD_SETTLE_MS, appendAt + VIRTUAL_APPEND_CORRECTION_GUARD_GRACE_MS);
-  return append.recent && now <= settleUntil;
+  return isAppendCorrectionGuardWindowActiveCore(v, now, {
+    scrollBufferPass:READER_SCROLL_BUFFER_PASS,
+    chunkWindowBufferPass:READER_CHUNK_WINDOW_BUFFER_PASS,
+    correctionGraceMs:VIRTUAL_APPEND_CORRECTION_GUARD_GRACE_MS,
+    correctionSettleMs:VIRTUAL_APPEND_CORRECTION_GUARD_SETTLE_MS,
+    chunkWindowSourcePass:READER_APPEND_SEAM_CHUNK_WINDOW_SOURCE_PASS
+  });
 }
 
 export function resolveAppendCorrectionGuard(app, anchor = null, context = {}) {
@@ -1405,16 +1036,7 @@ export function resolveAppendCorrectionGuard(app, anchor = null, context = {}) {
   });
 }
 
-function recordAppendCorrectionGuard(v, payload = {}) {
-  if (!v) return payload;
-  v.appendCorrectionGuardPass = READER_APPEND_CORRECTION_GUARD_PASS;
-  v.lastAppendCorrectionGuard = {
-    pass: READER_APPEND_CORRECTION_GUARD_PASS,
-    ...(payload || {}),
-    at: Date.now()
-  };
-  return v.lastAppendCorrectionGuard;
-}
+const recordAppendCorrectionGuard = createVirtualDiagnosticRecorder({ pass:READER_APPEND_CORRECTION_GUARD_PASS, passField:'appendCorrectionGuardPass', lastField:'lastAppendCorrectionGuard', missing:'payload' });
 
 export function resolveAppendPruneDeferral(app, options = {}) {
   const v = ensureVirtualState(app);
@@ -1530,16 +1152,7 @@ function resolveActiveLeadingRetain(v, range = {}) {
   return result;
 }
 
-function recordActiveLeadingRetain(v, payload = {}) {
-  if (!v) return payload;
-  v.activeLeadingRetainPass = READER_ACTIVE_LEADING_RETAIN_PASS;
-  v.lastActiveLeadingRetain = {
-    pass: READER_ACTIVE_LEADING_RETAIN_PASS,
-    ...(payload || {}),
-    at: Date.now()
-  };
-  return v.lastActiveLeadingRetain;
-}
+const recordActiveLeadingRetain = createVirtualDiagnosticRecorder({ pass:READER_ACTIVE_LEADING_RETAIN_PASS, passField:'activeLeadingRetainPass', lastField:'lastActiveLeadingRetain', missing:'payload' });
 
 function resolveAppendUpwardCorrectionGuard(app, v, reader, anchor, context = {}) {
   const gate = v?.lastAppendAnchorGate || null;
@@ -1616,16 +1229,7 @@ function resolveAppendUpwardCorrectionGuard(app, v, reader, anchor, context = {}
   return result;
 }
 
-function recordAppendUpwardCorrectionGuard(v, payload = {}) {
-  if (!v) return payload;
-  v.appendUpwardCorrectionGuardPass = READER_APPEND_UPWARD_CORRECTION_GUARD_PASS;
-  v.lastAppendUpwardCorrectionGuard = {
-    pass: READER_APPEND_UPWARD_CORRECTION_GUARD_PASS,
-    ...(payload || {}),
-    at: Date.now()
-  };
-  return v.lastAppendUpwardCorrectionGuard;
-}
+const recordAppendUpwardCorrectionGuard = createVirtualDiagnosticRecorder({ pass:READER_APPEND_UPWARD_CORRECTION_GUARD_PASS, passField:'appendUpwardCorrectionGuardPass', lastField:'lastAppendUpwardCorrectionGuard', missing:'payload' });
 
 function resolveAppendRenderDeferral(v, options = {}) {
   const source = String(options?.source || '');
@@ -1669,90 +1273,14 @@ function recordAppendRenderDeferral(v, payload = {}) {
 }
 
 function syncDeferredAppendSpacers(app, v, payload = {}) {
-  const content = app?.els?.content || null;
-  const renderedStart = Number.isFinite(Number(v?.renderedStart)) ? Number(v.renderedStart) : -1;
-  const renderedEnd = Number.isFinite(Number(v?.renderedEnd)) ? Number(v.renderedEnd) : -1;
-  let result = { changed: false, topChanged: false, bottomChanged: false, reason: '' };
-  if (!content || renderedStart < 0 || renderedEnd <= renderedStart) {
-    result.reason = 'rendered window unavailable';
-  } else {
-    const seamTransitLock = resolveNativeForwardSeamTransitLock(v, { source: String(payload?.source || ''), phase: 'deferred-spacer-sync' });
-    if (seamTransitLock.locked) {
-      const bottom = content.querySelector?.('.reader-virtual-bottom') || null;
-      const desiredBottom = Math.max(0, Math.round(Number(v.totalHeight) - (Number(v.prefix[renderedEnd]) || 0)));
-      const currentBottom = Math.max(0, Math.round(parseFloat(String(bottom?.style?.height || '0')) || 0));
-      const nextBottom = `${Math.max(currentBottom, desiredBottom)}px`;
-      const bottomChanged = !!bottom && bottom.style.height !== nextBottom;
-      if (bottomChanged) bottom.style.height = nextBottom;
-      result = {
-        changed: bottomChanged,
-        topChanged: false,
-        bottomChanged,
-        reason: 'native seam transit syncs bottom spacer monotonically',
-        seamTransitLock: true,
-        seamTransitLockPass: seamTransitLock.pass || '',
-        desiredBottom,
-        currentBottom
-      };
-    } else {
-      result = { ...syncRenderedVirtualSpacers(app, v, content), reason: 'deferred append spacer sync' };
-    }
-  }
-  return recordAppendDeferredSpacerSync(v, {
-    ...(payload || {}),
-    ...result,
-    renderedStart,
-    renderedEnd,
-    totalHeight: Math.round(Number(v?.totalHeight) || 0)
+  return syncDeferredAppendSpacersCore({
+    app,
+    v,
+    payload,
+    resolveNativeForwardSeamTransitLock,
+    syncRenderedVirtualSpacers,
+    deferredSpacerSyncPass:READER_APPEND_DEFERRED_SPACER_SYNC_PASS
   });
-}
-
-function recordAppendDeferredSpacerSync(v, payload = {}) {
-  if (!v) return null;
-  v.appendDeferredSpacerSyncPass = READER_APPEND_DEFERRED_SPACER_SYNC_PASS;
-  v.lastAppendDeferredSpacerSync = {
-    pass: READER_APPEND_DEFERRED_SPACER_SYNC_PASS,
-    ...(payload || {}),
-    at: Date.now()
-  };
-  return v.lastAppendDeferredSpacerSync;
-}
-
-function buildRowsForLoadedEntry(entry) {
-  if (!entry) return [];
-  const chunk = Number(entry.chunk) || 0;
-  const rows = [{
-    id: `${chunk}:h`,
-    type: 'header',
-    chunk,
-    blockIndex: -1,
-    start: 0,
-    end: 0,
-    title: getVirtualChunkHeading(entry),
-    totalChunks: entry.totalChunks
-  }];
-  (entry.blocks || splitContentBlocks(entry.content)).forEach(block => {
-    rows.push({
-      id: `${chunk}:b:${block.index}`,
-      type: 'body',
-      chunk,
-      blockIndex: block.index,
-      start: block.start,
-      end: block.end,
-      text: block.text,
-      totalChunks: entry.totalChunks
-    });
-  });
-  return rows;
-}
-
-function collectRenderedChunkSet(rows) {
-  const set = new Set();
-  (rows || []).forEach(row => {
-    const chunk = Number(row?.chunk);
-    if (Number.isFinite(chunk) && chunk > 0) set.add(chunk);
-  });
-  return set;
 }
 
 function recordAppendIncrementalLayout(v, payload = {}) {
@@ -1765,54 +1293,19 @@ function recordAppendIncrementalLayout(v, payload = {}) {
   };
 }
 
-function recordAppendIncrementalIndexDelta(v, payload = {}) {
-  if (!v) return null;
-  v.appendIncrementalIndexDeltaPass = READER_APPEND_INCREMENTAL_INDEX_DELTA_PASS;
-  v.appendIncrementalIndexDeltaV466Pass = READER_APPEND_INCREMENTAL_INDEX_DELTA_V466_PASS;
-  v.lastAppendIncrementalIndexDelta = { pass: READER_APPEND_INCREMENTAL_INDEX_DELTA_PASS, v466Pass: READER_APPEND_INCREMENTAL_INDEX_DELTA_V466_PASS, ...payload, at: Date.now() };
-  return v.lastAppendIncrementalIndexDelta;
-}
-
 function appendVirtualRowsDelta(app, rowsToAppend = [], context = {}) {
   const v = ensureVirtualState(app);
-  const rows = Array.isArray(rowsToAppend) ? rowsToAppend : [];
-  const startIndex = Array.isArray(v.rows) ? v.rows.length : 0;
-  if (!rows.length) return recordAppendIncrementalIndexDelta(v, { applied:false, reason:'no rows to append', ...context });
-  if (!Array.isArray(v.rows)) v.rows = [];
-  if (!Array.isArray(v.heights)) v.heights = [];
-  if (!Array.isArray(v.prefix) || !v.prefix.length) v.prefix = [0];
-  if (!(v.rowIndexById instanceof Map)) v.rowIndexById = new Map();
-  if (!(v.rowIndexByGlobalBlock instanceof Map)) v.rowIndexByGlobalBlock = new Map();
-  if (!(v.rowIndexByChunkBlock instanceof Map)) v.rowIndexByChunkBlock = new Map();
-  if (!(v.rowIndexesByChunk instanceof Map)) v.rowIndexesByChunk = new Map();
-  let total = Number(v.totalHeight);
-  if (!Number.isFinite(total)) total = Number(v.prefix[v.prefix.length - 1]) || 0;
-  for (let i = 0; i < rows.length; i += 1) {
-    const row = rows[i];
-    const index = startIndex + i;
-    v.rows.push(row);
-    if (row?.id) v.rowIndexById.set(row.id, index);
-    const chunk = Number(row?.chunk);
-    if (Number.isFinite(chunk)) {
-      if (!v.rowIndexesByChunk.has(chunk)) v.rowIndexesByChunk.set(chunk, []);
-      v.rowIndexesByChunk.get(chunk).push(index);
-    }
-    if (row?.type === 'body') {
-      const globalBlock = Number(row.globalBlockIndex);
-      if (Number.isFinite(globalBlock) && globalBlock >= 0) v.rowIndexByGlobalBlock.set(globalBlock, index);
-      const block = Number(row.blockIndex);
-      if (Number.isFinite(chunk) && Number.isFinite(block) && block >= 0) v.rowIndexByChunkBlock.set(`${chunk}:${block}`, index);
-    }
-    const h = getRowHeight(app, row);
-    v.heights[index] = h;
-    total += h;
-    v.prefix[index + 1] = total;
-  }
-  v.totalHeight = total;
-  markVirtualLayoutSynchronized(v, 'append-virtual-rows-delta');
-  return recordAppendIncrementalIndexDelta(v, { applied:true, reason:'append rows indexed by delta without full reindex or full prefix recompute', v466Pass: READER_APPEND_INCREMENTAL_INDEX_DELTA_V466_PASS, appendIncrementalIndexDeltaV466Pass: READER_APPEND_INCREMENTAL_INDEX_DELTA_V466_PASS, startIndex, appendedRows:rows.length, beforeHeight:Math.round(Number(context.beforeHeight)||0), afterHeight:Math.round(total), ...context });
+  return appendVirtualRowsDeltaCore({
+    app,
+    v,
+    rowsToAppend,
+    context,
+    getRowHeight,
+    markVirtualLayoutSynchronized,
+    incrementalIndexDeltaPass:READER_APPEND_INCREMENTAL_INDEX_DELTA_PASS,
+    incrementalIndexDeltaVersionPass:READER_APPEND_INCREMENTAL_INDEX_DELTA_V466_PASS
+  });
 }
-
 
 function tryPruneVirtualRowsIncrementally(app, mode, focusedChunk, context = {}) {
   const v = ensureVirtualState(app);
@@ -1885,26 +1378,6 @@ function tryPruneVirtualRowsIncrementally(app, mode, focusedChunk, context = {})
   return true;
 }
 
-function shiftRenderedIndex(value, removedBefore, rowCount) {
-  const index = Math.round(Number(value));
-  if (!Number.isFinite(index) || index < 0) return -1;
-  return clamp(index - Math.max(0, Number(removedBefore) || 0), 0, Math.max(0, Number(rowCount) || 0));
-}
-
-function pruneVirtualMeasureCacheByIds(v, ids) {
-  if (!(v?.measureCache instanceof Map) || !(ids instanceof Set) || !ids.size) return 0;
-  let pruned = 0;
-  ids.forEach(id => { if (v.measureCache.delete(id)) pruned += 1; });
-  return pruned;
-}
-
-function pruneVirtualRowElementPoolByIds(v, ids) {
-  if (!(v?.rowElementPool instanceof Map) || !(ids instanceof Set) || !ids.size) return 0;
-  let pruned = 0;
-  ids.forEach(id => { if (v.rowElementPool.delete(id)) pruned += 1; });
-  if (pruned && v.rowElementPoolStats) v.rowElementPoolStats.pruned = Math.max(0, Number(v.rowElementPoolStats.pruned) || 0) + pruned;
-  return pruned;
-}
 
 function recordPrunePrefixDeltaGuard(v, payload = {}) {
   if (!v) return null;
@@ -1913,123 +1386,8 @@ function recordPrunePrefixDeltaGuard(v, payload = {}) {
   return v.lastPrunePrefixDeltaGuard;
 }
 
-function nowForDiagnostics() {
-  return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
-}
-
-function resolveReaderAnchorTraceMode(app = null) {
-  const current = app?.state?.current || null;
-  return current?.novel?.isMultiFile && current?.episode ? 'multi-file' : 'single-file';
-}
-
-function buildReaderAnchorTraceContext(app = null, v = null, reader = null, extra = {}) {
-  const current = app?.state?.current || null;
-  const episodeCount = Array.isArray(current?.novel?.episodes) ? current.novel.episodes.length : 0;
-  return {
-    mode: resolveReaderAnchorTraceMode(app),
-    phase: String(extra.phase || ''),
-    anchorType: String(extra.anchorType || ''),
-    source: String(extra.source || ''),
-    direction: String(extra.direction || v?.lastScrollBufferDirection || ''),
-    chunk: Math.max(1, Math.round(Number(current?.chunk) || 1)),
-    totalChunks: Math.max(1, Math.round(Number(current?.totalChunks) || 1)),
-    episodeIdx: Number.isFinite(Number(current?.episodeIdx)) ? Number(current.episodeIdx) : -1,
-    episodeCount,
-    hasEpisode: !!current?.episode,
-    loadedChunks: app?.state?.loadedChunks?.size || 0,
-    rowCount: Array.isArray(v?.rows) ? v.rows.length : 0,
-    renderedStart: Number.isFinite(Number(v?.renderedStart)) ? Number(v.renderedStart) : -1,
-    renderedEnd: Number.isFinite(Number(v?.renderedEnd)) ? Number(v.renderedEnd) : -1,
-    layoutRevision: Number(v?.layoutRevision) || 0,
-    scrollTop: Math.round(Number(reader?.scrollTop) || 0),
-    clientHeight: Math.round(Number(reader?.clientHeight) || 0),
-    scrollHeight: Math.round(Math.max(Number(v?.totalHeight) || 0, Number(reader?.clientHeight) || 0)),
-    scrollHeightSource: 'virtual-total-height',
-    lowOverheadPass: READER_ANCHOR_TRACE_LOW_OVERHEAD_PASS
-  };
-}
-
-function pushReaderAnchorTrace(app = null, v = null, payload = {}) {
-  if (!v) return payload;
-  const seq = Math.max(0, Number(v.anchorTraceSequence) || 0) + 1;
-  v.anchorTraceSequence = seq;
-  v.anchorTracePass = READER_ANCHOR_TRACE_EXPORT_PASS;
-  const event = {
-    pass: READER_ANCHOR_TRACE_EXPORT_PASS,
-    seq,
-    at: Date.now(),
-    ...(payload || {})
-  };
-  if (!Array.isArray(v.anchorTrace)) v.anchorTrace = [];
-  if (!v.anchorTraceStats || typeof v.anchorTraceStats !== 'object') {
-    v.anchorTraceStats = { pushed: 0, dropped: 0, maxEvents: READER_ANCHOR_TRACE_LIMIT };
-  }
-  if (v.anchorTrace.length >= READER_ANCHOR_TRACE_LIMIT) {
-    v.anchorTrace.shift();
-    v.anchorTraceStats.dropped = Math.max(0, Number(v.anchorTraceStats.dropped) || 0) + 1;
-  }
-  v.anchorTrace.push(event);
-  v.anchorTraceStats.pushed = Math.max(0, Number(v.anchorTraceStats.pushed) || 0) + 1;
-  v.anchorTraceStats.maxEvents = READER_ANCHOR_TRACE_LIMIT;
-  v.anchorTraceLowOverheadPass = READER_ANCHOR_TRACE_LOW_OVERHEAD_PASS;
-  v.lastAnchorTraceEvent = event;
-  return event;
-}
-
-function traceCapturedAnchor(app = null, v = null, reader = null, phase = '', anchor = null, extra = {}) {
-  if (!anchor || !v) return anchor;
-  const context = buildReaderAnchorTraceContext(app, v, reader, { ...(extra || {}), phase, anchorType: extra.anchorType || anchor.anchorType || '' });
-  const traceId = String(anchor.traceId || `${Date.now().toString(36)}-${Math.max(0, Number(v.anchorTraceSequence) || 0) + 1}`);
-  const tracedAnchor = {
-    ...anchor,
-    traceId,
-    anchorTracePass: READER_ANCHOR_TRACE_EXPORT_PASS,
-    traceMode: context.mode,
-    tracePhase: phase,
-    traceAnchorType: context.anchorType
-  };
-  const rowSnapshot = resolveAnchorRowSnapshot(v, tracedAnchor);
-  pushReaderAnchorTrace(app, v, {
-    event: 'capture',
-    traceId,
-    ...context,
-    rowId: tracedAnchor.rowId || '',
-    rowIndex: Number.isFinite(Number(tracedAnchor.rowIndex)) ? Number(tracedAnchor.rowIndex) : -1,
-    rowType: rowSnapshot.rowType,
-    capturedRowId: tracedAnchor.capturedRowId || '',
-    capturedRowIndex: Number.isFinite(Number(tracedAnchor.capturedRowIndex)) ? Number(tracedAnchor.capturedRowIndex) : -1,
-    capturedRowType: rowSnapshot.capturedRowType,
-    bodyAnchorAdjusted: tracedAnchor.bodyAnchorAdjusted === true,
-    offsetPx: Math.round(Number(tracedAnchor.offsetPx) || 0),
-    anchorOffsetPx: Math.round(Number(tracedAnchor.anchorOffsetPx) || 0)
-  });
-  return tracedAnchor;
-}
-
-function traceAnchorResult(app = null, v = null, reader = null, phase = '', anchor = null, result = null, extra = {}) {
-  if (!v) return result;
-  const context = buildReaderAnchorTraceContext(app, v, reader, { ...(extra || {}), phase, anchorType: extra.anchorType || anchor?.traceAnchorType || '' });
-  const rowSnapshot = resolveAnchorRowSnapshot(v, anchor);
-  pushReaderAnchorTrace(app, v, {
-    event: 'restore',
-    traceId: String(anchor?.traceId || ''),
-    ...context,
-    applied: result?.applied === true,
-    reason: String(result?.reason || ''),
-    rowId: result?.rowId || anchor?.rowId || '',
-    rowIndex: Number.isFinite(Number(result?.rowIndex)) ? Number(result.rowIndex) : (Number.isFinite(Number(anchor?.rowIndex)) ? Number(anchor.rowIndex) : -1),
-    rowType: rowSnapshot.rowType,
-    capturedRowId: anchor?.capturedRowId || '',
-    capturedRowIndex: rowSnapshot.capturedRowIndex,
-    capturedRowType: rowSnapshot.capturedRowType,
-    deltaPx: Math.round(Number(result?.deltaPx) || 0),
-    suppressedBy: String(result?.suppressedBy || '')
-  });
-  return result;
-}
-
 function captureAppendRebuildAnchor(app, mode, options = {}) {
-  if (mode !== 'append' || options.preserveAnchor === false) return null;
+  if (mode !== 'append' || options.preserveAnchor === false || deferPassiveSpreadAnchor(app,null,{notify:false})) return null;
   const reader = app?.els?.reader || null;
   if (!reader) return null;
   const v = recalcVirtualLayout(app);
@@ -2197,16 +1555,7 @@ function recordAppendAnchorGate(v, gate) {
 }
 
 
-function recordAppendMicroCorrectionDamp(v, payload = {}) {
-  if (!v) return payload;
-  v.appendMicroCorrectionDampPass = READER_APPEND_MICRO_CORRECTION_DAMP_PASS;
-  v.lastAppendMicroCorrectionDamp = {
-    pass: READER_APPEND_MICRO_CORRECTION_DAMP_PASS,
-    ...(payload || {}),
-    at: Date.now()
-  };
-  return v.lastAppendMicroCorrectionDamp;
-}
+const recordAppendMicroCorrectionDamp = createVirtualDiagnosticRecorder({ pass:READER_APPEND_MICRO_CORRECTION_DAMP_PASS, passField:'appendMicroCorrectionDampPass', lastField:'lastAppendMicroCorrectionDamp', missing:'payload' });
 
 function resolveAppendMicroCorrectionDamp(app, v, reader, anchor, context = {}) {
   const now = Date.now();
@@ -2368,8 +1717,18 @@ function applyPrependFileCharAnchor(app, v, reader, anchor, context = {}) {
   return result;
 }
 
+// Report why an already captured anchor was not applied, without changing
+// the correction policy or the caller's return value.
+function traceDeferredSpreadRestore(app, anchor, phase, anchorType) {
+  if (!anchor) return false;
+  if (!deferPassiveSpreadAnchor(app)) return false;
+  traceAnchorResult(app, app.state.readerVirtual, app.els?.reader, phase, anchor,
+    {applied:false, reason:'committed spread owns position', suppressedBy:'spread-anchor-ownership'}, {anchorType});
+  return true;
+}
+
 function restoreAppendRebuildAnchor(app, anchor, phase = 'post-layout') {
-  if (!anchor) return null;
+  if (!anchor || traceDeferredSpreadRestore(app, anchor, `append-${phase}`, 'append')) return null;
   const reader = app?.els?.reader || null;
   const v = recalcVirtualLayout(app);
   const scrollTopBefore = Math.round(Number(reader?.scrollTop) || 0);
@@ -2429,16 +1788,7 @@ function restoreAppendRebuildAnchor(app, anchor, phase = 'post-layout') {
   return result;
 }
 
-function recordAppendSeamScrollTopDiagnostic(v, payload = {}) {
-  if (!v) return payload;
-  v.appendSeamScrollTopDiagnosticPass = READER_APPEND_SEAM_SCROLLTOP_DIAGNOSTIC_PASS;
-  v.lastAppendSeamScrollTopDiagnostic = {
-    pass: READER_APPEND_SEAM_SCROLLTOP_DIAGNOSTIC_PASS,
-    ...(payload || {}),
-    at: Date.now()
-  };
-  return v.lastAppendSeamScrollTopDiagnostic;
-}
+const recordAppendSeamScrollTopDiagnostic = createVirtualDiagnosticRecorder({ pass:READER_APPEND_SEAM_SCROLLTOP_DIAGNOSTIC_PASS, passField:'appendSeamScrollTopDiagnosticPass', lastField:'lastAppendSeamScrollTopDiagnostic', missing:'payload' });
 
 function hasRecentAppendAnchorRestore(v, now = Date.now()) {
   const restoredAt = Number(v?.lastAppendAnchorRestoredAt) || 0;
@@ -2474,39 +1824,23 @@ function resolveScrollBufferPatchAnchorGate(v, now = Date.now()) {
   };
 }
 
-function recordScrollBufferPatchAnchor(v, payload = {}) {
-  if (!v) return null;
-  v.scrollBufferPatchAnchorPass = READER_SCROLL_BUFFER_PATCH_ANCHOR_PASS;
-  v.lastScrollBufferPatchAnchor = {
-    pass: READER_SCROLL_BUFFER_PATCH_ANCHOR_PASS,
-    ...(payload || {}),
-    at: Date.now()
-  };
-  return v.lastScrollBufferPatchAnchor;
-}
+const recordScrollBufferPatchAnchor = createVirtualDiagnosticRecorder({ pass:READER_SCROLL_BUFFER_PATCH_ANCHOR_PASS, passField:'scrollBufferPatchAnchorPass', lastField:'lastScrollBufferPatchAnchor', missing:'null' });
 
-function recordAppendMeasureAnchorBypass(v, payload = {}) {
-  if (!v) return null;
-  v.appendMeasureAnchorPass = READER_APPEND_MEASURE_ANCHOR_PASS;
-  v.lastAppendMeasureAnchorBypass = {
-    pass: READER_APPEND_MEASURE_ANCHOR_PASS,
-    ...(payload || {}),
-    at: Date.now()
-  };
-  return v.lastAppendMeasureAnchorBypass;
-}
+const recordAppendMeasureAnchorBypass = createVirtualDiagnosticRecorder({ pass:READER_APPEND_MEASURE_ANCHOR_PASS, passField:'appendMeasureAnchorPass', lastField:'lastAppendMeasureAnchorBypass', missing:'null' });
 
 function scheduleAppendRebuildAnchorRecheck(app, anchor) {
   const v = ensureVirtualState(app);
   if (!anchor || v.appendAnchorRecheckRaf) return;
+  const scope = capturePositionCorrectionScope(app);
   v.appendAnchorRecheckRaf = window.requestAnimationFrame(() => {
     v.appendAnchorRecheckRaf = 0;
+    if (!isPositionCorrectionScopeCurrent(app, scope)) return;
     restoreAppendRebuildAnchor(app, anchor, 'post-render');
   });
 }
 
 function capturePrependRebuildAnchor(app, mode, options = {}) {
-  if (mode !== 'prepend' || options.preserveAnchor === false) return null;
+  if (mode !== 'prepend' || options.preserveAnchor === false || deferPassiveSpreadAnchor(app,null,{notify:false})) return null;
   const reader = app?.els?.reader || null;
   if (!reader) return null;
   const v = recalcVirtualLayout(app);
@@ -2588,7 +1922,7 @@ function recordPrependAnchorGate(v, gate) {
 }
 
 function restorePrependRebuildAnchor(app, anchor, phase = 'post-layout') {
-  if (!anchor) return null;
+  if (!anchor || traceDeferredSpreadRestore(app, anchor, `prepend-${phase}`, 'prepend')) return null;
   const reader = app?.els?.reader || null;
   const v = recalcVirtualLayout(app);
   const scrollTopBefore = Math.round(Number(reader?.scrollTop) || 0);
@@ -2658,22 +1992,15 @@ function restorePrependRebuildAnchor(app, anchor, phase = 'post-layout') {
   return v.lastPrependScrollStability;
 }
 
-function recordPrependSeamScrollTopDiagnostic(v, payload = {}) {
-  if (!v) return payload;
-  v.prependSeamScrollTopDiagnosticPass = READER_PREPEND_SEAM_SCROLLTOP_DIAGNOSTIC_PASS;
-  v.lastPrependSeamScrollTopDiagnostic = {
-    pass: READER_PREPEND_SEAM_SCROLLTOP_DIAGNOSTIC_PASS,
-    ...(payload || {}),
-    at: Date.now()
-  };
-  return v.lastPrependSeamScrollTopDiagnostic;
-}
+const recordPrependSeamScrollTopDiagnostic = createVirtualDiagnosticRecorder({ pass:READER_PREPEND_SEAM_SCROLLTOP_DIAGNOSTIC_PASS, passField:'prependSeamScrollTopDiagnosticPass', lastField:'lastPrependSeamScrollTopDiagnostic', missing:'payload' });
 
 function schedulePrependRebuildAnchorRecheck(app, anchor) {
   const v = ensureVirtualState(app);
   if (!anchor || v.prependAnchorRecheckRaf) return;
+  const scope = capturePositionCorrectionScope(app);
   v.prependAnchorRecheckRaf = window.requestAnimationFrame(() => {
     v.prependAnchorRecheckRaf = 0;
+    if (!isPositionCorrectionScopeCurrent(app, scope)) return;
     restorePrependRebuildAnchor(app, anchor, 'post-render');
   });
 }
@@ -2719,6 +2046,12 @@ export function restoreVirtualViewportAnchor(app, anchor = null, options = {}) {
   const reader = app?.els?.reader || null;
   const v = recalcVirtualLayout(app);
   if (!reader) return null;
+  if(deferPassiveSpreadAnchor(app,v)){
+    const result={applied:false,reason:'committed spread owns position'};
+    if(anchor)traceAnchorResult(app,v,reader,options.reason || options.source || 'viewport-anchor',anchor,
+      {...result,suppressedBy:'spread-anchor-ownership'}, {anchorType:'viewport',source:options.source || ''});
+    return result;
+  }
   v.scrollStabilityPass = READER_VIRTUAL_SCROLL_STABILITY_PASS;
   if (shouldFreezeNativeSettledScroll(app, { reason: options.reason || options.source || 'viewport-anchor', explicit: options.explicit === true, anchorType: 'viewport' })) {
     return recordSuppressedScrollStability(v, { phase: options.reason || options.source || 'viewport-anchor', anchorType: 'viewport', rowId: anchor?.rowId || '', rowIndex: anchor?.rowIndex, fallbackDeltaPx: Math.round(Number(options.fallbackDeltaPx) || 0) });
@@ -2839,19 +2172,6 @@ function getRowHeight(app, row) {
   return estimateRowHeight(app, row);
 }
 
-function estimateRowHeight(app, row) {
-  if (row.type === 'header') return hasVirtualChunkHeading(row) ? 76 : 0;
-  const prefs = app.state.prefs || {};
-  const fontSize = clamp(prefs.readerFontSize || 18, 10, 40);
-  const lineHeight = clamp(prefs.lineHeight || 2.1, 1.2, 3.5);
-  const contentWidth = Math.max(280, app.els.content?.clientWidth || clamp(prefs.width || 700, 320, 1100));
-  const padH = clamp(prefs.padH || 28, 0, 120) * 2;
-  const usableWidth = Math.max(220, contentWidth - padH);
-  const charsPerLine = Math.max(12, Math.floor(usableWidth / (fontSize * 0.92)));
-  const lines = String(row.text || '').split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / charsPerLine)), 0);
-  return Math.max(48, Math.ceil(lines * fontSize * lineHeight + 18));
-}
-
 
 export function extendScrollBufferAppendInertia(app, context = {}) {
   const v = ensureVirtualState(app);
@@ -2925,249 +2245,11 @@ export function markVirtualScrollActivity(app, { source = 'scroll', durationMs =
 }
 
 function isVirtualScrollActive(v, now = Date.now()) {
-  return now < (Number(v?.userScrollActiveUntil) || 0);
+  return isVirtualScrollActiveCore(v, now);
 }
 
 function isUserScrollSource(source = '') {
-  const label = String(source || '');
-  return label === 'scroll' || label === 'drag-pan' || label === 'touch-scroll' || label === 'touch-coast';
-}
-
-
-function isMultiFileReader(app = null) {
-  const current = app?.state?.current || null;
-  return !!(current?.novel?.isMultiFile && current?.episode);
-}
-
-function resolveMultiFileNativeExactAnchorState(app = null, v = null, now = Date.now()) {
-  const activeUntil = Number(v?.userScrollActiveUntil) || 0;
-  const active = now < activeUntil;
-  const settledForMs = activeUntil > 0 ? Math.max(0, now - activeUntil) : Infinity;
-  const recentNativeSettle = activeUntil > 0 && settledForMs <= VIRTUAL_ACTIVE_RETAIN_LEADING_GRACE_MS;
-  const source = String(v?.lastUserScrollSource || '');
-  const userScrollSource = isUserScrollSource(source);
-  const appendWindow = isAppendCorrectionGuardWindowActive(v, now);
-  const pending = !!v?.pendingScrollTarget;
-  const multiFile = isMultiFileReader(app);
-  const exact = !!(multiFile && !pending && userScrollSource && (active || recentNativeSettle || appendWindow));
-  return {
-    pass: READER_MULTI_FILE_NATIVE_SCROLL_SETTLE_EXACT_ANCHOR_PASS,
-    exact,
-    multiFile,
-    pending,
-    userScrollSource,
-    source,
-    active,
-    recentNativeSettle,
-    appendWindow,
-    activeUntil,
-    settledForMs: Number.isFinite(settledForMs) ? Math.round(settledForMs) : null,
-    reason: exact
-      ? 'multi-file native scroll/settle keeps captured row exact'
-      : !multiFile
-        ? 'single-file reader may use body-row remap'
-        : pending
-          ? 'pending target may remap to body row'
-          : !userScrollSource
-            ? 'last input is not native scroll'
-            : !(active || recentNativeSettle || appendWindow)
-              ? 'native scroll exact-anchor window expired'
-              : 'multi-file exact anchor unavailable'
-  };
-}
-
-function shouldCaptureExactNativeAnchor(app = null, v = null, now = Date.now()) {
-  return resolveMultiFileNativeExactAnchorState(app, v, now).exact;
-}
-
-function resolveScrollSettleExactAnchorRestore(app = null, v = null, context = {}, now = Date.now()) {
-  const state = resolveMultiFileNativeExactAnchorState(app, v, now);
-  const restore = !!(state.exact && !state.active && state.multiFile && state.userScrollSource && !state.pending);
-  return {
-    pass: READER_SCROLL_SETTLE_EXACT_ANCHOR_RESTORE_PASS,
-    restore,
-    ...state,
-    phase: String(context?.phase || ''),
-    anchorType: String(context?.anchorType || ''),
-    reason: restore
-      ? 'native inertia just settled; keep exact captured row for delayed measure/render restore'
-      : state.reason
-  };
-}
-
-function recordScrollSettleExactAnchorRestore(v = null, payload = {}) {
-  if (!v) return payload;
-  v.scrollSettleExactAnchorRestorePass = READER_SCROLL_SETTLE_EXACT_ANCHOR_RESTORE_PASS;
-  v.lastScrollSettleExactAnchorRestore = {
-    pass: READER_SCROLL_SETTLE_EXACT_ANCHOR_RESTORE_PASS,
-    ...payload,
-    at: Date.now()
-  };
-  return v.lastScrollSettleExactAnchorRestore;
-}
-
-function recordMultiFileNativeExactAnchor(v = null, payload = {}) {
-  if (!v) return payload;
-  v.multiFileNativeExactAnchorPass = READER_MULTI_FILE_NATIVE_EXACT_ANCHOR_PASS;
-  v.multiFileNativeScrollSettleExactAnchorPass = READER_MULTI_FILE_NATIVE_SCROLL_SETTLE_EXACT_ANCHOR_PASS;
-  v.lastMultiFileNativeExactAnchor = {
-    pass: READER_MULTI_FILE_NATIVE_EXACT_ANCHOR_PASS,
-    ...payload,
-    at: Date.now()
-  };
-  v.lastMultiFileNativeScrollSettleExactAnchor = {
-    pass: READER_MULTI_FILE_NATIVE_SCROLL_SETTLE_EXACT_ANCHOR_PASS,
-    ...payload,
-    at: Date.now()
-  };
-  return v.lastMultiFileNativeExactAnchor;
-}
-
-function recordMultiFileBottomAnchorNativeGuard(v = null, payload = {}) {
-  if (!v) return payload;
-  v.multiFileBottomAnchorNativeGuardPass = READER_MULTI_FILE_BOTTOM_ANCHOR_NATIVE_GUARD_PASS;
-  v.lastMultiFileBottomAnchorNativeGuard = {
-    pass: READER_MULTI_FILE_BOTTOM_ANCHOR_NATIVE_GUARD_PASS,
-    ...payload,
-    at: Date.now()
-  };
-  return v.lastMultiFileBottomAnchorNativeGuard;
-}
-
-function resolveNativeScrollSettleFreeze(app, options = {}) {
-  const v = ensureVirtualState(app);
-  const explicit = options?.explicit === true;
-  const now = Date.now();
-  const activeUntil = Number(v.userScrollActiveUntil) || 0;
-  const active = isVirtualScrollActive(v, now);
-  const pending = !!v.pendingScrollTarget;
-  const userScrollSource = isUserScrollSource(v.lastUserScrollSource);
-  const seamAnchorCorrection = resolveAppendSeamAnchorCorrectionGate(v, {
-    phase: String(options?.reason || 'native-scroll-settle'),
-    anchorType: String(options?.anchorType || '')
-  }, now);
-  const seamAllowsCorrection = seamAnchorCorrection?.allowCorrection === true;
-  const seamTransitLock = resolveNativeForwardSeamTransitLock(v, { phase: String(options?.reason || 'native-scroll-settle'), anchorType: String(options?.anchorType || '') }, now);
-  const freeze = !explicit && !pending && userScrollSource && activeUntil > 0 && (seamTransitLock.locked || (!active && !seamAllowsCorrection));
-  return {
-    pass: READER_SCROLL_SETTLE_NATIVE_FREEZE_PASS,
-    freeze,
-    reason: seamTransitLock.locked
-      ? 'native forward seam transit freeze'
-      : seamAllowsCorrection
-        ? 'append seam correction exception disabled during native settle'
-        : String(options?.reason || 'native-scroll-settle'),
-    explicit,
-    pending,
-    active,
-    userScrollSource,
-    lastUserScrollSource: String(v.lastUserScrollSource || ''),
-    activeUntil,
-    settledForMs: activeUntil > 0 ? Math.max(0, Math.round(now - activeUntil)) : 0,
-    scrollTop: Math.round(Number(app?.els?.reader?.scrollTop) || 0),
-    anchorType: String(options?.anchorType || ''),
-    appendSeamAnchorCorrectionPass: seamAnchorCorrection?.pass || '',
-    appendSeamAnchorCorrection: seamAllowsCorrection,
-    appendSeamAnchorCorrectionReason: seamAnchorCorrection?.reason || '',
-    seamTransitLock: !!seamTransitLock.locked,
-    seamTransitLockPass: seamTransitLock.pass || '',
-    seamTransitLockReason: seamTransitLock.reason || ''
-  };
-}
-
-function recordNativeScrollSettleFreeze(v, gate = {}, extra = {}) {
-  if (!v) return gate;
-  v.scrollSettleNativeFreezePass = READER_SCROLL_SETTLE_NATIVE_FREEZE_PASS;
-  v.lastScrollSettleNativeFreeze = {
-    pass: READER_SCROLL_SETTLE_NATIVE_FREEZE_PASS,
-    ...(gate || {}),
-    ...(extra || {}),
-    at: Date.now()
-  };
-  return v.lastScrollSettleNativeFreeze;
-}
-
-export function shouldFreezeNativeSettledScroll(app, options = {}) {
-  const v = ensureVirtualState(app);
-  const gate = resolveNativeScrollSettleFreeze(app, options);
-  if (gate.freeze || options.record === true) recordNativeScrollSettleFreeze(v, gate, options.extra || null);
-  return !!gate.freeze;
-}
-
-
-function recordNativeForwardMeasureFreeze(v, payload = {}) {
-  if (!v) return payload;
-  v.nativeForwardMeasureFreezePass = READER_NATIVE_FORWARD_MEASURE_FREEZE_PASS;
-  v.lastNativeForwardMeasureFreeze = {
-    pass: READER_NATIVE_FORWARD_MEASURE_FREEZE_PASS,
-    ...(payload || {}),
-    at: Date.now()
-  };
-  return v.lastNativeForwardMeasureFreeze;
-}
-
-function resolveNativeForwardMeasureCommitFreeze(app = null, v = null, context = {}, now = Date.now()) {
-  const pending = !!(v?.pendingScrollTarget || v?.pendingSliderMeasureTarget);
-  const multiFile = isMultiFileReader(app);
-  const source = String(v?.lastUserScrollSource || '');
-  const userScrollSource = isUserScrollSource(source);
-  const append = resolveRecentForwardScrollBufferAppend(v, now);
-  const direction = String(append?.direction || v?.lastScrollBufferDirection || '');
-  const forward = direction !== 'backward';
-  const activeUntil = Number(v?.userScrollActiveUntil) || 0;
-  const active = activeUntil > 0 && now < activeUntil;
-  const settledForMs = activeUntil > 0 ? Math.max(0, now - activeUntil) : Infinity;
-  const recentNativeSettle = activeUntil > 0 && settledForMs <= VIRTUAL_ACTIVE_RETAIN_LEADING_GRACE_MS;
-  const appendWindow = isAppendCorrectionGuardWindowActive(v, now);
-  const recentAppendAnchor = context?.recentAppendAnchor === true;
-  const settleExactRestore = context?.settleExactMeasureAnchorRestore === true;
-  const freeze = !!(
-    multiFile &&
-    !pending &&
-    userScrollSource &&
-    forward &&
-    (append.recent || (appendWindow && (active || recentNativeSettle)) || recentAppendAnchor) &&
-    (active || recentNativeSettle || recentAppendAnchor || settleExactRestore)
-  );
-  return recordNativeForwardMeasureFreeze(v, {
-    freeze,
-    reason: freeze
-      ? 'native forward append/settle keeps scrollTop while measured heights are adopted'
-      : pending
-        ? 'pending target allows measure correction'
-        : !multiFile
-          ? 'single-file reader keeps existing measure anchor behavior'
-          : !userScrollSource
-            ? 'last input is not native scroll'
-            : !forward
-              ? 'backward scroll keeps existing measure anchor behavior'
-              : !(append.recent || appendWindow || recentAppendAnchor)
-                ? 'no recent forward append measure window'
-                : 'native forward measure freeze unavailable',
-    phase: String(context?.phase || ''),
-    anchorType: String(context?.anchorType || ''),
-    source,
-    direction,
-    active,
-    recentNativeSettle,
-    settledForMs: Number.isFinite(settledForMs) ? Math.round(settledForMs) : null,
-    appendRecent: !!append.recent,
-    appendWindow,
-    recentAppendAnchor,
-    settleExactMeasureAnchorRestore: settleExactRestore
-  });
-}
-
-
-function recordNativeBackwardMeasureFreeze(v, payload = {}) {
-  if (!v) return payload;
-  v.nativeBackwardMeasureFreezePass = READER_NATIVE_BACKWARD_MEASURE_FREEZE_PASS;
-  v.lastNativeBackwardMeasureFreeze = {
-    pass: READER_NATIVE_BACKWARD_MEASURE_FREEZE_PASS,
-    ...(payload || {}),
-    at: Date.now()
-  };
-  return v.lastNativeBackwardMeasureFreeze;
+  return isUserScrollSourceCore(source);
 }
 
 function hasRecentPrependAnchorRestore(v, now = Date.now()) {
@@ -3176,157 +2258,80 @@ function hasRecentPrependAnchorRestore(v, now = Date.now()) {
 }
 
 function resolveRecentBackwardScrollBufferPrepend(v = null, now = Date.now()) {
-  const gate = v?.lastPrependAnchorGate || null;
-  const source = String(gate?.source || '');
-  const direction = String(gate?.direction || '');
-  const ageMs = gate?.at ? Math.max(0, now - Number(gate.at)) : Infinity;
-  const recent = source === READER_SCROLL_BUFFER_PASS && direction === 'backward' && ageMs <= VIRTUAL_APPEND_MEASURE_ANCHOR_GRACE_MS;
-  return { recent, source, direction, ageMs: Number.isFinite(ageMs) ? Math.round(ageMs) : null };
-}
-
-function resolveNativeBackwardMeasureCommitFreeze(app = null, v = null, context = {}, now = Date.now()) {
-  const pending = !!(v?.pendingScrollTarget || v?.pendingSliderMeasureTarget);
-  const multiFile = isMultiFileReader(app);
-  const source = String(v?.lastUserScrollSource || '');
-  const userScrollSource = isUserScrollSource(source);
-  const prepend = resolveRecentBackwardScrollBufferPrepend(v, now);
-  const activeUntil = Number(v?.userScrollActiveUntil) || 0;
-  const active = activeUntil > 0 && now < activeUntil;
-  const settledForMs = activeUntil > 0 ? Math.max(0, now - activeUntil) : Infinity;
-  const recentNativeSettle = activeUntil > 0 && settledForMs <= VIRTUAL_ACTIVE_RETAIN_LEADING_GRACE_MS;
-  const recentPrependAnchor = context?.recentPrependAnchor === true;
-  const freeze = !!(
-    multiFile &&
-    !pending &&
-    userScrollSource &&
-    prepend.recent &&
-    (active || recentNativeSettle || recentPrependAnchor)
-  );
-  return recordNativeBackwardMeasureFreeze(v, {
-    freeze,
-    reason: freeze
-      ? 'native backward prepend/settle keeps scrollTop while measured heights are adopted'
-      : pending
-        ? 'pending target allows measure correction'
-        : !multiFile
-          ? 'single-file reader keeps existing measure anchor behavior'
-          : !userScrollSource
-            ? 'last input is not native scroll'
-            : !prepend.recent
-              ? 'no recent backward prepend measure window'
-              : 'native backward measure freeze unavailable',
-    phase: String(context?.phase || ''),
-    anchorType: String(context?.anchorType || ''),
-    source,
-    direction: prepend.direction,
-    active,
-    recentNativeSettle,
-    settledForMs: Number.isFinite(settledForMs) ? Math.round(settledForMs) : null,
-    prependRecent: !!prepend.recent,
-    prependAgeMs: prepend.ageMs,
-    recentPrependAnchor
+  return resolveRecentBackwardScrollBufferPrependCore(v, now, {
+    scrollBufferPass:READER_SCROLL_BUFFER_PASS,
+    measureAnchorGraceMs:VIRTUAL_APPEND_MEASURE_ANCHOR_GRACE_MS
   });
 }
 
-function recordSuppressedScrollStability(v, payload = {}) {
-  const result = {
-    pass: READER_VIRTUAL_SCROLL_STABILITY_PASS,
-    applied: false,
-    reason: 'native scroll settle freeze',
-    freezePass: payload.freezePass || READER_SCROLL_SETTLE_NATIVE_FREEZE_PASS,
-    rowId: payload.rowId || '',
-    rowIndex: Number.isFinite(Number(payload.rowIndex)) ? Number(payload.rowIndex) : -1,
-    deltaPx: 0,
-    phase: payload.phase || '',
-    anchorType: payload.anchorType || '',
-    fallbackDeltaPx: Math.round(Number(payload.fallbackDeltaPx) || 0)
-  };
-  if (v) {
-    v.scrollStabilityPass = READER_VIRTUAL_SCROLL_STABILITY_PASS;
-    v.lastScrollStability = result;
-  }
-  return result;
+const virtualNativeScrollPolicy = createVirtualNativeScrollPolicy({
+  ensureVirtualState,
+  isVirtualScrollActive,
+  isUserScrollSource,
+  isAppendCorrectionGuardWindowActive,
+  resolveAppendSeamAnchorCorrectionGate,
+  resolveNativeForwardSeamTransitLock,
+  resolveRecentForwardScrollBufferAppend,
+  resolveRecentBackwardScrollBufferPrepend,
+  activeRetainLeadingGraceMs:VIRTUAL_ACTIVE_RETAIN_LEADING_GRACE_MS
+});
+
+const {
+  isMultiFileReader,
+  resolveMultiFileNativeExactAnchorState,
+  shouldCaptureExactNativeAnchor,
+  resolveScrollSettleExactAnchorRestore,
+  recordScrollSettleExactAnchorRestore,
+  recordMultiFileNativeExactAnchor,
+  recordMultiFileBottomAnchorNativeGuard,
+  resolveNativeForwardMeasureCommitFreeze,
+  resolveNativeBackwardMeasureCommitFreeze,
+  recordSuppressedScrollStability
+} = virtualNativeScrollPolicy;
+
+export function shouldFreezeNativeSettledScroll(app, options = {}) {
+  return virtualNativeScrollPolicy.shouldFreezeNativeSettledScroll(app, options);
 }
 
-function recordSeamTransitMeasureDefer(v, payload = {}) {
-  if (!v) return payload;
-  v.seamTransitMeasureDeferPass = READER_SEAM_TRANSIT_MEASURE_DEFER_PASS;
-  v.lastSeamTransitMeasureDefer = {
-    pass: READER_SEAM_TRANSIT_MEASURE_DEFER_PASS,
-    ...(payload || {}),
-    at: Date.now()
-  };
-  return v.lastSeamTransitMeasureDefer;
-}
 
-function flushRenderedMeasureCacheForSettle(app, v, content, context = {}) {
-  if (!content || !v || v.pendingScrollTarget) return { changed: false, reason: 'unavailable' };
-  const now = Date.now();
-  const state = resolveNativeScrollTransitionState(v, now);
-  const force = context?.force === true;
-  const seamTransitLock = resolveNativeForwardSeamTransitLock(v, { phase: context?.phase || 'measure-flush' }, now);
-  if (!force && seamTransitLock.locked) {
-    return recordSeamTransitMeasureDefer(v, {
-      changed: false,
-      reason: 'native forward seam transit defers visible measurement flush',
-      phase: String(context?.phase || ''),
-      active: state.active,
-      appendWindow: state.appendWindow,
-      recentUserScroll: state.recentUserScroll,
-      settledForMs: state.settledForMs,
-      seamTransitLock: true,
-      seamTransitLockPass: seamTransitLock.pass || '',
-      remainingMs: Math.round(Number(seamTransitLock.remainingMs) || 0),
-      renderedStart: Number.isFinite(Number(v.renderedStart)) ? Number(v.renderedStart) : -1,
-      renderedEnd: Number.isFinite(Number(v.renderedEnd)) ? Number(v.renderedEnd) : -1
-    });
-  }
-  const shouldFlush = force || v.activeRenderWindowIdleCompacting || state.appendWindow || (state.userScrollSource && state.activeUntil > 0 && state.settledForMs !== null && state.settledForMs <= VIRTUAL_SETTLED_MEASURE_FLUSH_GRACE_MS);
-  if (!shouldFlush) return { changed: false, reason: 'outside settle window' };
-  const updates = collectVirtualMeasureUpdates(app);
-  let changed = false;
-  if (updates instanceof Map && updates.size) {
-    for (const [id, measured] of updates.entries()) {
-      const old = v.measureCache.get(id);
-      if (!Number.isFinite(old) || Math.abs(old - measured) > HEIGHT_EPSILON) {
-        v.measureCache.set(id, measured);
-        changed = true;
-      }
-    }
-    if (changed) {
-      markVirtualLayoutDirty(v, 'settled-measure-flush');
-      recalcVirtualLayout(app);
-    }
-  }
-  const result = {
-    pass: READER_SETTLED_MEASURE_FLUSH_PASS,
-    changed,
-    reason: changed ? 'visible rows measured before settle render' : 'visible measurements already current',
-    updates: updates instanceof Map ? updates.size : 0,
-    phase: String(context?.phase || ''),
-    active: state.active,
-    appendWindow: state.appendWindow,
-    recentUserScroll: state.recentUserScroll,
-    settledForMs: state.settledForMs,
-    renderedStart: Number.isFinite(Number(v.renderedStart)) ? Number(v.renderedStart) : -1,
-    renderedEnd: Number.isFinite(Number(v.renderedEnd)) ? Number(v.renderedEnd) : -1
-  };
-  v.settledMeasureFlushPass = READER_SETTLED_MEASURE_FLUSH_PASS;
-  v.lastSettledMeasureFlush = { ...result, at: Date.now() };
-  return result;
-}
+const recordSeamTransitMeasureDefer = createVirtualDiagnosticRecorder({ pass:READER_SEAM_TRANSIT_MEASURE_DEFER_PASS, passField:'seamTransitMeasureDeferPass', lastField:'lastSeamTransitMeasureDefer', missing:'payload' });
 
-function scheduleIdleMeasure(app) {
-  const v = ensureVirtualState(app);
-  window.clearTimeout(v.measureIdleTimer || 0);
-  const delay = Math.max(VIRTUAL_MEASURE_IDLE_GRACE_MS, (Number(v.userScrollActiveUntil) || 0) - Date.now() + VIRTUAL_MEASURE_IDLE_GRACE_MS);
-  v.measureDeferralCount = (Number(v.measureDeferralCount) || 0) + 1;
-  v.measureIdleTimer = window.setTimeout(() => {
-    v.measureIdleTimer = 0;
-    scheduleMeasure(app);
-  }, delay);
-}
+const virtualRenderMaintenance = createVirtualRenderMaintenance({
+  ensureVirtualState,
+  resolveNativeScrollTransitionState,
+  resolveNativeForwardSeamTransitLock,
+  recordSeamTransitMeasureDefer,
+  collectVirtualMeasureUpdates,
+  markVirtualLayoutDirty,
+  recalcVirtualLayout,
+  resolveNativeForwardSeamRenderHold,
+  getPooledVirtualRow,
+  syncVirtualSpacerHeights,
+  scheduleMeasure,
+  renderVirtual,
+  heightEpsilon:HEIGHT_EPSILON,
+  settledMeasureFlushGraceMs:VIRTUAL_SETTLED_MEASURE_FLUSH_GRACE_MS,
+  measureIdleGraceMs:VIRTUAL_MEASURE_IDLE_GRACE_MS,
+  activeRenderPatchMaxEdgeRows:VIRTUAL_ACTIVE_RENDER_PATCH_MAX_EDGE_ROWS,
+  activeRenderIdleCompactGraceMs:VIRTUAL_ACTIVE_RENDER_IDLE_COMPACT_GRACE_MS,
+  nativeForwardSeamRenderHoldPass:READER_NATIVE_FORWARD_SEAM_RENDER_HOLD_PASS
+});
 
+const {
+  flushRenderedMeasureCacheForSettle,
+  scheduleIdleMeasure,
+  pauseIdleWork,
+  resumeIdleWork,
+  patchActiveVirtualRenderWindow,
+  recordActiveRenderPatch,
+  recordScrollSettleCompaction,
+  syncRenderedVirtualSpacers,
+  scheduleActiveRenderWindowIdleCompaction
+} = virtualRenderMaintenance;
+
+
+export function pauseVirtualIdleWork(app,options) { pauseIdleWork(app,options); }
+export function resumeVirtualIdleWork(app) { resumeIdleWork(app); }
 
 export function scheduleVirtualRender(app) {
   const v = ensureVirtualState(app);
@@ -3342,14 +2347,16 @@ export function renderVirtual(app, { force = false } = {}) {
   const content = app.els.content;
   if (!reader || !content) return;
   const v = recalcVirtualLayout(app);
-  content.classList.add('reader-virtual-content');
+  if (!content.classList.contains('reader-virtual-content')) content.classList.add('reader-virtual-content');
   if (!v.rows.length) {
     const nodes = [];
     if (app.els.chunkLoading) nodes.push(app.els.chunkLoading);
     content.replaceChildren(...nodes);
+    app.releaseDetachedComicInlineZoom?.();
     return;
   }
 
+  const chapterSettleAnchor = captureChapterSettleAnchor(app, v, {force, locked:resolveNativeForwardSeamTransitLock(v, {phase:'chapter-settle-capture'}).locked});
   flushRenderedMeasureCacheForSettle(app, v, content, { phase: force ? 'force-render' : 'render-before-range' });
   const currentScrollTop = Math.max(0, Number(reader.scrollTop) || 0);
   const previousRenderScrollTop = Number.isFinite(Number(v.lastRenderScrollTop)) ? Number(v.lastRenderScrollTop) : currentScrollTop;
@@ -3367,13 +2374,14 @@ export function renderVirtual(app, { force = false } = {}) {
       restoreRenderWindowAnchor(app, renderAnchor, 'spacer-sync');
       scheduleRenderWindowAnchorRecheck(app, renderAnchor, 'spacer-sync-raf');
     }
+    restoreChapterSettleAnchor(app, v, chapterSettleAnchor, markProgrammaticReaderScroll);
     return;
   }
 
-  const overscanPx = getVirtualOverscanPx(app, reader);
+  const overscanPx = app.state.readerChapterPaginationProbe ? Math.max(resolveVirtualOverscanPx(app,reader),reader.clientHeight*6) : resolveVirtualOverscanPx(app, reader);
   const viewportTop = Math.max(0, currentScrollTop - overscanPx);
   const viewportBottom = currentScrollTop + reader.clientHeight + overscanPx;
-  const naturalRange = findVisibleRange(v, viewportTop, viewportBottom);
+  const naturalRange = findVisibleRange(v, viewportTop, viewportBottom, MAX_RENDERED_ROWS);
   const transitionState = resolveNativeScrollTransitionState(v);
   const seamRenderLock = resolveNativeForwardSeamTransitLock(v, { phase: 'render-range', anchorType: 'render-window' });
   const activeWindowMaxRows = seamRenderLock.locked
@@ -3458,6 +2466,7 @@ export function renderVirtual(app, { force = false } = {}) {
     fragment.append(createEl('div', { class:'reader-virtual-spacer reader-virtual-bottom', style:`height:${Math.max(0, Math.round(bottomHeight))}px` }));
     if (app.els.chunkLoading) fragment.append(app.els.chunkLoading);
     content.replaceChildren(fragment);
+    app.releaseDetachedComicInlineZoom?.();
     recordActiveRenderPatch(v, {
       applied: false,
       reason: 'full replace',
@@ -3468,6 +2477,10 @@ export function renderVirtual(app, { force = false } = {}) {
       end,
       rows: Math.max(0, end - start)
     });
+  }
+  if(app.state.current?.novel?.isComic===true){
+    pruneVirtualRowElementPool(app,{afterRender:true});
+    if(patched)app.releaseDetachedComicInlineZoom?.();
   }
   if (episodeBottomAnchor) {
     restoreEpisodeBottomAnchor(app, episodeBottomAnchor, patched ? 'window-patch-bottom' : 'window-replace-bottom');
@@ -3484,125 +2497,15 @@ export function renderVirtual(app, { force = false } = {}) {
       recordScrollBufferPatchAnchor(v, { ...(patchAnchorGate || {}), result: { applied: false, reason: 'patch anchor gate blocked' } });
     }
   }
+  restoreChapterSettleAnchor(app, v, chapterSettleAnchor, markProgrammaticReaderScroll);
   scheduleMeasure(app);
   scheduleResolvePendingTarget(app);
 }
 
 
 
-function patchActiveVirtualRenderWindow(app, v, content, range = {}) {
-  const previousStart = Math.round(Number(range.previousStart));
-  const previousEnd = Math.round(Number(range.previousEnd));
-  const start = Math.round(Number(range.start));
-  const end = Math.round(Number(range.end));
-  if (!content || !Array.isArray(v?.rows)) return recordActiveRenderPatch(v, { applied: false, reason: 'unavailable' });
-  if (previousStart < 0 || previousEnd <= previousStart || start < 0 || end <= start) {
-    return recordActiveRenderPatch(v, { applied: false, reason: 'invalid range', previousStart, previousEnd, start, end });
-  }
-  const overlaps = start < previousEnd && end > previousStart;
-  if (!overlaps) return recordActiveRenderPatch(v, { applied: false, reason: 'non-overlap', previousStart, previousEnd, start, end });
-  const seamRenderHold = resolveNativeForwardSeamRenderHold(v, {
-    phase: 'active-render-window-patch',
-    anchorType: 'render-window',
-    previousStart,
-    previousEnd,
-    requestedStart: start,
-    requestedEnd: end,
-    rowCount: Array.isArray(v.rows) ? v.rows.length : 0
-  });
-  if (seamRenderHold.locked && start > previousStart) {
-    return recordActiveRenderPatch(v, {
-      applied: false,
-      reason: 'native forward seam render hold blocks front row removal during inertia',
-      previousStart,
-      previousEnd,
-      start,
-      end,
-      seamRenderHoldPass: seamRenderHold.pass || '',
-      seamRenderHoldReason: seamRenderHold.reason || ''
-    });
-  }
-  const frontAdds = Math.max(0, previousStart - start);
-  const backAdds = Math.max(0, end - previousEnd);
-  const frontRemoves = Math.max(0, start - previousStart);
-  const backRemoves = Math.max(0, previousEnd - end);
-  const edgeWork = frontAdds + backAdds + frontRemoves + backRemoves;
-  if (edgeWork > VIRTUAL_ACTIVE_RENDER_PATCH_MAX_EDGE_ROWS) {
-    return recordActiveRenderPatch(v, { applied: false, reason: 'edge work too large', previousStart, previousEnd, start, end, edgeWork });
-  }
-  const top = content.querySelector?.('.reader-virtual-top') || null;
-  const bottom = content.querySelector?.('.reader-virtual-bottom') || null;
-  if (!top || !bottom || top.parentNode !== content || bottom.parentNode !== content) {
-    return recordActiveRenderPatch(v, { applied: false, reason: 'spacers missing', previousStart, previousEnd, start, end });
-  }
-  const currentRows = () => Array.from(content.children || []).filter(node => node?.classList?.contains('reader-vrow'));
-  const initialDomRows = currentRows().length;
-  if (initialDomRows !== Math.max(0, previousEnd - previousStart)) {
-    return recordActiveRenderPatch(v, { applied: false, reason: 'row count mismatch', previousStart, previousEnd, start, end, domRows: initialDomRows });
-  }
-
-  for (let i = 0; i < frontRemoves; i += 1) {
-    const first = currentRows()[0];
-    if (first) first.remove();
-  }
-  for (let i = 0; i < backRemoves; i += 1) {
-    const rows = currentRows();
-    const last = rows[rows.length - 1];
-    if (last) last.remove();
-  }
-  if (frontAdds) {
-    const fragment = document.createDocumentFragment();
-    for (let i = start; i < previousStart; i += 1) fragment.append(getPooledVirtualRow(app, v.rows[i]));
-    content.insertBefore(fragment, currentRows()[0] || bottom);
-  }
-  if (backAdds) {
-    const fragment = document.createDocumentFragment();
-    for (let i = previousEnd; i < end; i += 1) fragment.append(getPooledVirtualRow(app, v.rows[i]));
-    content.insertBefore(fragment, bottom);
-  }
-  if (!seamRenderHold.locked) {
-    top.style.height = `${Math.max(0, Math.round(Number(range.topHeight) || 0))}px`;
-  }
-  const nextBottomHeight = seamRenderHold.locked
-    ? Math.max(Math.round(parseFloat(String(bottom.style.height || '0')) || 0), Math.round(Number(range.bottomHeight) || 0))
-    : Math.max(0, Math.round(Number(range.bottomHeight) || 0));
-  bottom.style.height = `${Math.max(0, nextBottomHeight)}px`;
-  if (app.els.chunkLoading && app.els.chunkLoading.parentNode !== content) content.append(app.els.chunkLoading);
-  return recordActiveRenderPatch(v, {
-    applied: true,
-    reason: 'active overlap patch',
-    previousStart,
-    previousEnd,
-    start,
-    end,
-    frontAdds,
-    backAdds,
-    frontRemoves,
-    backRemoves,
-    edgeWork,
-    rows: Math.max(0, end - start),
-    seamRenderHoldPass: seamRenderHold?.pass || '',
-    seamRenderHold: !!seamRenderHold?.locked,
-    seamRenderHoldReason: seamRenderHold?.reason || ''
-  });
-}
-
-function recordActiveRenderPatch(v, payload = {}) {
-  if (!v) return false;
-  const applied = !!payload.applied;
-  v.activeRenderPatchPass = READER_ACTIVE_RENDER_PATCH_PASS;
-  v.lastActiveRenderPatch = {
-    pass: READER_ACTIVE_RENDER_PATCH_PASS,
-    ...payload,
-    applied,
-    at: Date.now()
-  };
-  return applied;
-}
-
-
 function captureRenderWindowAnchor(app, v, reader, { force = false } = {}) {
-  if (force || v.pendingScrollTarget) return null;
+  if (force || v.pendingScrollTarget || deferPassiveSpreadAnchor(app,v,{notify:false})) return null;
   const active = isVirtualScrollActive(v);
   const seamTransitLock = resolveNativeForwardSeamTransitLock(v, { phase: 'render-window-capture', anchorType: 'render-window' });
   if (seamTransitLock.locked) return null;
@@ -3654,18 +2557,8 @@ function captureRenderWindowAnchor(app, v, reader, { force = false } = {}) {
   return anchor;
 }
 
-function recordScrollSettleCompaction(v, payload = {}) {
-  if (!v) return;
-  v.scrollSettleCompactionPass = READER_SCROLL_SETTLE_COMPACTION_PASS;
-  v.lastScrollSettleCompaction = {
-    pass: READER_SCROLL_SETTLE_COMPACTION_PASS,
-    ...payload,
-    at: Date.now()
-  };
-}
-
 function restoreRenderWindowAnchor(app, anchor, phase = 'post-render') {
-  if (!anchor) return null;
+  if (!anchor || traceDeferredSpreadRestore(app, anchor, `render-window-${phase}`, 'render-window')) return null;
   const reader = app?.els?.reader || null;
   const v = recalcVirtualLayout(app);
   if (!reader || v.pendingScrollTarget) return null;
@@ -3719,163 +2612,19 @@ function restoreRenderWindowAnchor(app, anchor, phase = 'post-render') {
 function scheduleRenderWindowAnchorRecheck(app, anchor, phase = 'post-render-raf') {
   const v = ensureVirtualState(app);
   if (!anchor || v.renderWindowAnchorRecheckRaf) return;
+  const scope = capturePositionCorrectionScope(app);
   v.renderWindowAnchorRecheckRaf = window.requestAnimationFrame(() => {
     v.renderWindowAnchorRecheckRaf = 0;
+    if (!isPositionCorrectionScopeCurrent(app, scope)) return;
     restoreRenderWindowAnchor(app, anchor, phase);
   });
 }
 
-function syncRenderedVirtualSpacers(app, v, content) {
-  const topHeight = v.renderedStart >= 0 ? v.prefix[v.renderedStart] || 0 : 0;
-  const bottomHeight = v.renderedEnd >= 0 ? Math.max(0, v.totalHeight - (v.prefix[v.renderedEnd] || 0)) : 0;
-  const seamRenderHold = resolveNativeForwardSeamRenderHold(v, {
-    phase: 'spacer-sync-rendered-window',
-    anchorType: 'render-window',
-    previousStart: v.renderedStart,
-    previousEnd: v.renderedEnd,
-    requestedStart: v.renderedStart,
-    requestedEnd: v.renderedEnd,
-    rowCount: Array.isArray(v.rows) ? v.rows.length : 0
-  });
-  let result = null;
-  if (seamRenderHold.locked) {
-    const bottom = content?.querySelector?.('.reader-virtual-bottom') || null;
-    const currentBottom = Math.max(0, Math.round(parseFloat(String(bottom?.style?.height || '0')) || 0));
-    const nextBottom = `${Math.max(currentBottom, Math.round(bottomHeight))}px`;
-    const bottomChanged = !!bottom && bottom.style.height !== nextBottom;
-    if (bottomChanged) bottom.style.height = nextBottom;
-    result = {
-      changed: bottomChanged,
-      topChanged: false,
-      bottomChanged,
-      pass: READER_NATIVE_FORWARD_SEAM_RENDER_HOLD_PASS,
-      reason: 'native forward seam render hold preserves top spacer and grows bottom spacer only',
-      seamRenderHold: true,
-      currentBottom,
-      bottomHeight: Math.round(bottomHeight)
-    };
-  } else {
-    result = syncVirtualSpacerHeights(content, { topHeight, bottomHeight });
-  }
-  if (result.changed) {
-    v.lastRenderReuse = {
-      ...(v.lastRenderReuse || {}),
-      spacerSync: result,
-      topHeight: Math.round(topHeight),
-      bottomHeight: Math.round(bottomHeight)
-    };
-  }
-  return result;
-}
-
-function canReuseRenderedWindow(v, reader) {
-  if (!reader || !Array.isArray(v?.prefix) || v.renderedStart < 0 || v.renderedEnd <= v.renderedStart) return false;
-  const scrollTop = Math.max(0, Number(reader.scrollTop) || 0);
-  const viewport = Math.max(1, Number(reader.clientHeight) || 0);
-  const renderedTop = Math.max(0, Number(v.prefix[v.renderedStart]) || 0);
-  const renderedBottom = Math.max(renderedTop, Number(v.prefix[v.renderedEnd]) || 0);
-  const margin = Math.max(VIRTUAL_RENDER_REUSE_MARGIN_MIN_PX, Math.round(viewport * VIRTUAL_RENDER_REUSE_MARGIN_VIEWPORT_MULTIPLIER));
-  const requiredTop = Math.max(0, scrollTop - margin);
-  const requiredBottom = scrollTop + viewport + margin;
-  const reusable = renderedTop <= requiredTop && renderedBottom >= requiredBottom;
-  if (reusable) {
-    v.renderReuseCount = (Number(v.renderReuseCount) || 0) + 1;
-    v.lastRenderReuse = {
-      reused: true,
-      margin,
-      scrollTop: Math.round(scrollTop),
-      renderedStart: v.renderedStart,
-      renderedEnd: v.renderedEnd
-    };
-  }
-  return reusable;
+function resolveVirtualOverscanPx(app, reader) {
+  return getVirtualOverscanPx(ensureVirtualState(app), reader,{comic:app.state.current?.novel?.isComic===true,lowMemory:app.isMobileProfile===true||Number(globalThis.navigator?.deviceMemory||8)<=4});
 }
 
 
-function scheduleActiveRenderWindowIdleCompaction(app) {
-  const v = ensureVirtualState(app);
-  window.clearTimeout(v.activeRenderWindowIdleTimer || 0);
-  const delay = Math.max(
-    VIRTUAL_ACTIVE_RENDER_IDLE_COMPACT_GRACE_MS,
-    (Number(v.userScrollActiveUntil) || 0) - Date.now() + VIRTUAL_ACTIVE_RENDER_IDLE_COMPACT_GRACE_MS
-  );
-  v.activeRenderWindowIdleTimer = window.setTimeout(() => {
-    v.activeRenderWindowIdleTimer = 0;
-    v.activeRenderWindowIdleCompacting = true;
-    try {
-      renderVirtual(app, { force: false });
-    } finally {
-      v.activeRenderWindowIdleCompacting = false;
-    }
-  }, delay);
-}
-
-function getVirtualOverscanPx(app, reader) {
-  const viewport = Math.max(1, Number(reader?.clientHeight) || 0);
-  const v = ensureVirtualState(app);
-  const velocity = Math.max(0, Number(v.lastScrollBufferVelocityPxMs) || 0);
-  const boost = clamp(Math.round(velocity * 1500), 0, VIRTUAL_OVERSCAN_VELOCITY_BOOST_MAX_PX);
-  const value = clamp(Math.round(viewport * VIRTUAL_OVERSCAN_VIEWPORT_MULTIPLIER) + boost, VIRTUAL_OVERSCAN_MIN_PX, VIRTUAL_OVERSCAN_MAX_PX + VIRTUAL_OVERSCAN_VELOCITY_BOOST_MAX_PX);
-  const stats = v.velocityBufferStats || createVelocityBufferStats();
-  stats.lastVelocityPxMs = Math.round(velocity * 1000) / 1000;
-  stats.lastOverscanPx = value;
-  if (velocity >= VIRTUAL_SCROLL_FAST_SPEED_PX_PER_MS) stats.fastFrames += 1;
-  if (velocity >= VIRTUAL_SCROLL_VERY_FAST_SPEED_PX_PER_MS) stats.veryFastFrames += 1;
-  v.velocityBufferStats = stats;
-  v.velocityBufferPass = READER_VELOCITY_BUFFER_PASS;
-  return value;
-}
-
-function findVisibleRange(v, top, bottom) {
-  if (!v.rows.length) return { start: 0, end: 0 };
-  const start = findStartIndex(v, top);
-  const endByViewport = upperBound(v.prefix, bottom, start, v.rows.length);
-  const end = Math.max(start + 1, Math.min(v.rows.length, endByViewport, start + MAX_RENDERED_ROWS));
-  return { start, end };
-}
-
-function findStartIndex(v, top) {
-  let lo = 0;
-  let hi = v.rows.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if ((v.prefix[mid + 1] || 0) < top) lo = mid + 1;
-    else hi = mid;
-  }
-  return Math.max(0, Math.min(v.rows.length - 1, lo));
-}
-
-function upperBound(values, target, min = 0, max = values.length - 1) {
-  let lo = Math.max(0, min);
-  let hi = Math.max(lo, Math.min(values.length - 1, max));
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if ((values[mid] || 0) <= target) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
-function rebuildVirtualRowIndexes(v) {
-  v.rowIndexById = new Map();
-  v.rowIndexByGlobalBlock = new Map();
-  v.rowIndexByChunkBlock = new Map();
-  v.rowIndexesByChunk = new Map();
-  (v.rows || []).forEach((row, index) => {
-    if (row?.id) v.rowIndexById.set(row.id, index);
-    const chunk = Number(row?.chunk);
-    if (Number.isFinite(chunk)) {
-      if (!v.rowIndexesByChunk.has(chunk)) v.rowIndexesByChunk.set(chunk, []);
-      v.rowIndexesByChunk.get(chunk).push(index);
-    }
-    if (row?.type === 'body') {
-      const globalBlock = Number(row.globalBlockIndex);
-      if (Number.isFinite(globalBlock) && globalBlock >= 0) v.rowIndexByGlobalBlock.set(globalBlock, index);
-      const block = Number(row.blockIndex);
-      if (Number.isFinite(chunk) && Number.isFinite(block) && block >= 0) v.rowIndexByChunkBlock.set(`${chunk}:${block}`, index);
-    }
-  });
-}
 
 function getPooledVirtualRow(app, row) {
   const v = ensureVirtualState(app);
@@ -3905,62 +2654,10 @@ function getPooledVirtualRow(app, row) {
     stats.created += 1;
     stats.lastRenderCreated += 1;
   }
-  pruneVirtualRowElementPool(app);
+  // Comic pool pressure is measured once after mounting the window, not for
+  // every row created in the temporary fragment (where isConnected is false).
+  if(app.state.current?.novel?.isComic!==true||v.rowElementPool.size>VIRTUAL_ROW_DOM_POOL_MAX)pruneVirtualRowElementPool(app);
   return el;
-}
-
-function renderVirtualRow(app, row) {
-  if (row.type === 'header') {
-    const title = String(row.title || '').trim();
-    const className = title ? 'reader-vrow reader-vrow-header' : 'reader-vrow reader-vrow-header reader-vrow-header-empty';
-    return createEl('section', { class:className, dataset:{ virtualId: row.id, chunk: row.chunk } }, title ? [
-      createEl('h2', { text: title })
-    ] : []);
-  }
-  const body = renderBodyHtml(app, row);
-  return createEl('section', { class:'reader-vrow reader-vrow-body', dataset:{ virtualId: row.id, chunk: row.chunk, block: row.blockIndex, globalBlock: row.globalBlockIndex ?? '' } }, [
-    createEl('div', { class:'reader-block-text', safeHtml: body || '(빈 블록)' })
-  ]);
-}
-
-function renderBodyHtml(app, row) {
-  const h = app.state.search?.highlights || null;
-  const query = h && h.chunk === row.chunk ? h.query : '';
-  if (!query) return escapeHtml(row.text || '');
-  const targetIndex = Number.isFinite(Number(h.index)) ? Number(h.index) : null;
-  const matchLength = Number(h.matchLength) || String(query).length;
-  return highlightRowText(row.text || '', query, false, {
-    absoluteTargetIndex: targetIndex,
-    rowStart: Number(row.start) || 0,
-    matchLength
-  });
-}
-
-function highlightRowText(text, query, caseSensitive, options = {}) {
-  const source = String(text ?? '');
-  const needle = String(query ?? '');
-  if (!needle) return escapeHtml(source);
-  const haystack = caseSensitive ? source : source.toLowerCase();
-  const target = caseSensitive ? needle : needle.toLowerCase();
-  const localTarget = Number(options.absoluteTargetIndex) - Number(options.rowStart || 0);
-  let pos = 0;
-  let out = '';
-  while (target) {
-    const idx = haystack.indexOf(target, pos);
-    if (idx < 0) break;
-    out += escapeHtml(source.slice(pos, idx));
-    const isTarget = Number.isFinite(localTarget) && idx === localTarget;
-    const cls = isTarget ? `${SEARCH_MARK_CLASS} ${SEARCH_TARGET_CLASS}` : SEARCH_MARK_CLASS;
-    const data = isTarget ? ` data-search-target="1" data-search-index="${escapeHtml(String(options.absoluteTargetIndex))}"` : '';
-    out += `<mark class="${cls}"${data}>${escapeHtml(source.slice(idx, idx + needle.length))}</mark>`;
-    pos = idx + needle.length;
-  }
-  out += escapeHtml(source.slice(pos));
-  return out;
-}
-
-function getLoadedChunkNumbers(app) {
-  return Array.from(app?.state?.loadedChunks?.keys?.() || []).map(Number).filter(Number.isFinite);
 }
 
 function resolveEpisodeBottomAnchorThreshold(reader, bounds = null) {
@@ -3978,7 +2675,7 @@ function captureEpisodeBottomAnchor(app, options = {}) {
   const v = ensureVirtualState(app);
   const reader = app?.els?.reader || null;
   const current = app?.state?.current || null;
-  if (!reader || !current || v.pendingScrollTarget || options?.force) return null;
+  if (!reader || !current || v.pendingScrollTarget || options?.force || deferPassiveSpreadAnchor(app,v,{notify:false})) return null;
   const totalChunks = Math.max(1, Number(current.totalChunks) || 1);
   const loadedChunks = getLoadedChunkNumbers(app);
   const maxLoadedChunk = loadedChunks.length ? Math.max(...loadedChunks) : Number(current.chunk) || 1;
@@ -3986,6 +2683,9 @@ function captureEpisodeBottomAnchor(app, options = {}) {
   const bounds = getChunkBounds(app, totalChunks);
   if (!bounds) return null;
   const scrollTop = Math.max(0, Number(reader.scrollTop) || 0);
+  // A short chapter can initially fit the viewport. Its start must not become
+  // a bottom-distance anchor when illustrations finish changing its height.
+  if (activeChapterView(current) && scrollTop <= 1) return null;
   const clientHeight = Math.max(1, Number(reader.clientHeight) || 1);
   const scrollHeight = Math.max(0, Number(reader.scrollHeight) || 0);
   const maxTop = Math.max(0, scrollHeight - clientHeight);
@@ -4076,7 +2776,8 @@ function resolveEpisodeBottomAnchorStrictGate(app, v, payload = {}) {
 function restoreEpisodeBottomAnchor(app, anchor = null, phase = 'episode-bottom') {
   const v = ensureVirtualState(app);
   const reader = app?.els?.reader || null;
-  if (!reader || !anchor || v.pendingScrollTarget) return recordEpisodeBottomAnchor(v, anchor, { applied: false, reason: 'unavailable or pending target', phase });
+  if (!reader || !anchor || v.pendingScrollTarget || deferPassiveSpreadAnchor(app,v)) return recordEpisodeBottomAnchor(v, anchor, { applied: false, reason: 'unavailable, pending target or spread-owned', phase });
+  if (activeChapterView(app.state.current) && reader.scrollTop <= 1) return recordEpisodeBottomAnchor(v, anchor, { applied: false, reason: 'chapter start takes priority', phase });
   const clientHeight = Math.max(1, Number(reader.clientHeight) || Number(anchor.clientHeight) || 1);
   const scrollHeight = Math.max(0, Number(reader.scrollHeight) || 0);
   const maxTop = Math.max(0, scrollHeight - clientHeight);
@@ -4115,11 +2816,21 @@ function recordEpisodeBottomAnchor(v, anchor = null, result = {}) {
   return v.lastEpisodeBottomAnchor;
 }
 
+function capturePositionCorrectionScope(app) {
+  return { current:app.state.current, session:app.state.readerSessionId, chapter:app.state.current?.chapterView, input:Number(app.state.readerPositionInputVersion)||0 };
+}
+
+function isPositionCorrectionScopeCurrent(app, scope) {
+  return app.state.current === scope.current && app.state.readerSessionId === scope.session && app.state.current?.chapterView === scope.chapter && (Number(app.state.readerPositionInputVersion)||0)===scope.input;
+}
+
 function scheduleEpisodeBottomAnchorRecheck(app, anchor = null, phase = 'episode-bottom-raf') {
   const v = ensureVirtualState(app);
   if (!anchor || v.episodeBottomAnchorRecheckRaf) return;
+  const scope = capturePositionCorrectionScope(app);
   v.episodeBottomAnchorRecheckRaf = window.requestAnimationFrame(() => {
     v.episodeBottomAnchorRecheckRaf = 0;
+    if (!isPositionCorrectionScopeCurrent(app, scope)) return;
     restoreEpisodeBottomAnchor(app, anchor, phase);
   });
 }
@@ -4140,61 +2851,6 @@ function scheduleMeasure(app) {
       clearPendingSliderMeasureTarget(app, { phase: 'measure-noop', reason: 'measure produced no changed row heights' });
     }
   });
-}
-
-function readCssPx(value) {
-  const number = Number.parseFloat(value);
-  return Number.isFinite(number) ? number : 0;
-}
-
-function measureVirtualRowOuterHeight(el) {
-  if (!el) return 0;
-  let rectHeight = 0;
-  try { rectHeight = Number(el.getBoundingClientRect?.().height) || 0; } catch {}
-  if (rectHeight <= 0) return 0;
-  let marginTop = 0;
-  let marginBottom = 0;
-  try {
-    const view = el.ownerDocument?.defaultView || globalThis?.window || null;
-    const style = view?.getComputedStyle?.(el);
-    marginTop = readCssPx(style?.marginTop);
-    marginBottom = readCssPx(style?.marginBottom);
-  } catch {}
-  return Math.ceil(rectHeight + marginTop + marginBottom);
-}
-
-function collectVirtualMeasureUpdates(app) {
-  const v = ensureVirtualState(app);
-  const updates = new Map();
-  let measuredRows = 0;
-  let marginAdjustedRows = 0;
-  let marginPxTotal = 0;
-  app.els.content?.querySelectorAll('.reader-vrow[data-virtual-id]').forEach(el => {
-    const id = el.dataset.virtualId;
-    const measured = measureVirtualRowOuterHeight(el);
-    if (!id || measured <= 0) return;
-    measuredRows += 1;
-    let rectHeight = 0;
-    try { rectHeight = Math.ceil(Number(el.getBoundingClientRect?.().height) || 0); } catch {}
-    const marginPx = Math.max(0, measured - rectHeight);
-    if (marginPx > 0) {
-      marginAdjustedRows += 1;
-      marginPxTotal += marginPx;
-    }
-    const old = v.measureCache.get(id);
-    if (!Number.isFinite(old) || Math.abs(old - measured) > HEIGHT_EPSILON) updates.set(id, measured);
-  });
-  v.rowMeasuredMarginHeightPass = READER_ROW_MEASURED_MARGIN_HEIGHT_PASS;
-  v.lastRowMeasuredMarginHeight = {
-    pass: READER_ROW_MEASURED_MARGIN_HEIGHT_PASS,
-    measuredRows,
-    marginAdjustedRows,
-    marginPxTotal: Math.round(marginPxTotal),
-    updates: updates.size,
-    reason: 'virtual row measured heights include vertical margins so virtual totalHeight and DOM scrollHeight use the same row box basis',
-    at: Date.now()
-  };
-  return updates;
 }
 
 function commitVirtualMeasureUpdates(app, updates) {
@@ -4239,7 +2895,8 @@ function commitVirtualMeasureUpdates(app, updates) {
       reason: 'measure commit uses exact native-settle anchor instead of frozen scrollTop'
     });
   }
-  const episodeBottomAnchor = !v.pendingScrollTarget && !v.pendingSliderMeasureTarget && !nativeForwardMeasureFreeze.freeze && !nativeBackwardMeasureFreeze.freeze
+  const spreadOwns=deferPassiveSpreadAnchor(app,v,{notify:false});
+  const episodeBottomAnchor = !spreadOwns && !v.pendingScrollTarget && !v.pendingSliderMeasureTarget && !nativeForwardMeasureFreeze.freeze && !nativeBackwardMeasureFreeze.freeze
     ? captureEpisodeBottomAnchor(app, { phase: 'measure-capture' })
     : null;
   const exactNativeMeasureAnchor = shouldCaptureExactNativeAnchor(app, v) || !!settleExactMeasureAnchor.restore;
@@ -4252,7 +2909,7 @@ function commitVirtualMeasureUpdates(app, updates) {
       source: String(v.lastUserScrollSource || '')
     });
   }
-  const anchor = !episodeBottomAnchor && !freezeNativeScroll && !v.pendingScrollTarget && !v.pendingSliderMeasureTarget
+  const anchor = !spreadOwns && !episodeBottomAnchor && !freezeNativeScroll && !v.pendingScrollTarget && !v.pendingSliderMeasureTarget
     ? traceCapturedAnchor(app, v, reader, 'measure-capture', captureVirtualScrollAnchor({ reader, rows: v.rows, prefix: v.prefix, anchorOffsetPx: VIRTUAL_SCROLL_STABILITY_ANCHOR_OFFSET_PX, preferBodyRows: !exactNativeMeasureAnchor }), { anchorType: 'measure' })
     : null;
   let changed = false;
@@ -4270,6 +2927,9 @@ function commitVirtualMeasureUpdates(app, updates) {
     scheduleVirtualRender(app);
   } else if (v.pendingScrollTarget && v.pendingFocusTries < 10) {
     scrollToVirtualTarget(app, v.pendingScrollTarget, { fromMeasure: true });
+  } else if (spreadOwns) {
+    deferPassiveSpreadAnchor(app,v);
+    scheduleVirtualRender(app);
   } else if (episodeBottomAnchor) {
     restoreEpisodeBottomAnchor(app, episodeBottomAnchor, 'measure-commit-bottom');
     scheduleVirtualRender(app);
@@ -4356,8 +3016,28 @@ function applyPendingSliderMeasureTarget(app, v = null, meta = {}) {
 export function scrollToVirtualTarget(app, target = {}, meta = {}) {
   const reader = app.els.reader;
   if (!reader) return;
-  const address = resolveVirtualAddress(app, target);
+  if(!meta.fromMeasure && selectChapterView(app.state.current,target,app.state.loadedChunks?.get(Number(target.chunk || app.state.current?.chunk)))) {
+    app.readerPages?.cancel?.();
+    const previousState = ensureVirtualState(app);
+    previousState.pendingScrollTarget = null;
+    previousState.pendingFocusTries = 0;
+    // Native scrolling and its retained rows belong to the previous chapter.
+    previousState.userScrollActiveUntil = 0;
+    previousState.lastUserScrollSource = '';
+    previousState.renderedStart = -1;
+    previousState.renderedEnd = -1;
+    if (app.state.readerSliderCoastThumbSettleTimer) {
+      clearTimeout(app.state.readerSliderCoastThumbSettleTimer);
+      app.state.readerSliderCoastThumbSettleTimer = 0;
+    }
+    clearPendingSliderMeasureTarget(app, { phase:'chapter-scope', reason:'chapter changed', clearProgrammaticScroll:true });
+    rebuildVirtualRows(app,'chapter-scope');
+    app.state.scrollSideEffects?.scheduleExtend?.();
+  }
+  const chapterEndTarget=target.source==='internal-chapter-jump' && target.align==='end' && !!activeChapterView(app.state.current);
+  const address = resolveVirtualAddress(app, chapterEndTarget?{...target,charAnchor:true}:target);
   if (!address) return;
+  if(!meta.fromMeasure&&app.readerPages?.ownsCommittedSpreadPosition?.())app.readerPages.cancel();
   if (target.searchIndex != null) {
     const vState = ensureVirtualState(app);
     vState.searchTargetResolutionPass = READER_SEARCH_TARGET_RESOLUTION_PASS;
@@ -4376,8 +3056,16 @@ export function scrollToVirtualTarget(app, target = {}, meta = {}) {
   const viewport = Math.max(1, reader.clientHeight || 1);
   const pureRatioTarget = target.ratio != null && target.blockIndex == null && target.searchIndex == null && target.charIndex == null && target.globalBlockIndex == null;
   const directBlockScrollTarget = source === 'nav-slider' && target.directScroll === true && (target.globalBlockIndex != null || target.blockIndex != null);
+  const chapter=activeChapterView(app.state.current);
+  const chapterPosition=target.fileCharIndex ?? (chapter?.index.chunkBounds[Number(target.chunk || app.state.current?.chunk)-1]?.[0]+Number(target.charIndex));
+  const chapterStartTarget=source==='internal-chapter-jump' && target.align==='start' && chapter && chapterPosition===chapter.start;
   let targetTop;
-  if (directBlockScrollTarget) {
+  if (chapterStartTarget) {
+    targetTop=0;
+    v.pendingScrollTarget=null;
+    v.pendingFocusTries=0;
+    markProgrammaticReaderScroll(app,{source:'internal-chapter-jump',scrollTop:0,durationMs:250});
+  } else if (directBlockScrollTarget) {
     const terminalSliderTarget = target.sliderTerminal === true || Number(target.documentRatio) >= 0.999 || Number(target.ratio) >= 0.999;
     const alignOffset = VIRTUAL_SCROLL_STABILITY_ANCHOR_OFFSET_PX;
     const blockOffset = row?.type === 'body' ? estimateInRowOffset(row, address.charIndex, rowHeight) : 0;
@@ -4433,6 +3121,7 @@ export function scrollToVirtualTarget(app, target = {}, meta = {}) {
     targetTop = rowTop + blockOffset - alignOffset;
     v.pendingScrollTarget = {
       ...address,
+      ...(chapterEndTarget?{chapterEnd:true,source:target.source,charAnchor:true}:{}),
       query: target.query || app.state.search?.highlights?.query || '',
       matchLength: target.matchLength || app.state.search?.highlights?.matchLength || 0,
       align: target.align || 'center'
@@ -4441,6 +3130,7 @@ export function scrollToVirtualTarget(app, target = {}, meta = {}) {
   }
   const appliedTop = Math.max(0, Math.round(targetTop));
   reader.scrollTop = appliedTop;
+  const initialTop = reader.scrollTop;
   if (source === 'nav-slider') {
     v.sliderProgrammaticScrollIsolationPass = READER_SLIDER_PROGRAMMATIC_SCROLL_ISOLATION_PASS;
     v.sliderProgrammaticScrollUntil = Date.now() + (meta.sliderMeasureCorrection ? 180 : 260);
@@ -4455,107 +3145,23 @@ export function scrollToVirtualTarget(app, target = {}, meta = {}) {
     };
   }
   renderVirtual(app, { force: true });
+  // On a fresh document the virtual spacers do not exist until this render.
+  // The browser can clamp the first scroll to zero, leaving a distant text
+  // anchor outside the rendered rows. Retry once after the range is mounted.
+  if (initialTop + 1 < appliedTop) {
+    const reachableTop = Math.max(0, Math.min(appliedTop, reader.scrollHeight - reader.clientHeight));
+    if (reader.scrollTop + 1 < reachableTop) {
+      reader.scrollTop = reachableTop;
+      renderVirtual(app, { force: true });
+    }
+  }
 }
 
 function resolveVirtualAddress(app, target = {}) {
   const v = recalcVirtualLayout(app);
-  if (!v.rows.length) return null;
-  const chunk = Number(target.chunk) || Number(app.state.current?.chunk) || 1;
-  let rowIndex = -1;
-  let charIndex = Number.isFinite(Number(target.charIndex)) ? Number(target.charIndex) : null;
-  if (target.searchIndex != null) charIndex = Number(target.searchIndex) || 0;
-  const charAnchorTarget = target.charAnchor === true && charIndex != null;
-  if (charAnchorTarget) {
-    const resolved = resolveNearestBodyRowByChar(v, chunk, charIndex);
-    rowIndex = Number.isFinite(Number(resolved?.rowIndex)) ? Number(resolved.rowIndex) : -1;
-    if (rowIndex >= 0) charIndex = Number(resolved.charIndex);
-    if (rowIndex >= 0 && target.sliderCharTargetPass) {
-      v.sliderCharTargetAnchorPass = READER_SLIDER_CHAR_TARGET_ANCHOR_PASS;
-      v.lastSliderCharTargetAnchor = {
-        pass: READER_SLIDER_CHAR_TARGET_ANCHOR_PASS,
-        chunk,
-        charIndex,
-        rowIndex,
-        nearestCharAnchor: resolved.nearest === true,
-        reason: resolved.reason || 'nav slider resolves row by target char before block/global fallback',
-        at: Date.now()
-      };
-    }
-  }
-  if (rowIndex < 0 && target.globalBlockIndex != null) {
-    const globalBlockIndex = Math.max(0, Math.round(Number(target.globalBlockIndex) || 0));
-    rowIndex = v.rowIndexByGlobalBlock?.get(globalBlockIndex) ?? -1;
-  }
-  if (rowIndex < 0 && target.blockIndex != null) {
-    const blockIndex = Math.max(0, Number(target.blockIndex) || 0);
-    rowIndex = v.rowIndexByChunkBlock?.get(`${chunk}:${blockIndex}`) ?? -1;
-    if (rowIndex < 0) {
-      const indexes = (v.rowIndexesByChunk?.get(chunk) || []).filter(index => v.rows[index]?.type === 'body');
-      if (indexes.length) rowIndex = indexes[Math.min(blockIndex, indexes.length - 1)];
-    }
-  }
-  if (rowIndex < 0 && target.globalBlockIndex != null) {
-    const globalBlockIndex = Math.max(0, Math.round(Number(target.globalBlockIndex) || 0));
-    let bestIndex = -1;
-    let bestDistance = Number.POSITIVE_INFINITY;
-    for (const [globalBlock, index] of (v.rowIndexByGlobalBlock || new Map()).entries()) {
-      const distance = Math.abs(Number(globalBlock) - globalBlockIndex);
-      if (distance < bestDistance) { bestDistance = distance; bestIndex = index; }
-    }
-    rowIndex = bestIndex;
-  }
-  if (rowIndex < 0 && charIndex != null) {
-    const indexes = v.rowIndexesByChunk?.get(chunk) || [];
-    rowIndex = indexes.find(index => {
-      const row = v.rows[index];
-      return row?.type === 'body' && row.start <= charIndex && charIndex < row.end;
-    }) ?? -1;
-    if (rowIndex < 0) rowIndex = indexes.find(index => {
-      const row = v.rows[index];
-      return row?.type === 'body' && row.start <= charIndex && charIndex <= row.end;
-    }) ?? -1;
-  }
-  if (rowIndex < 0) rowIndex = (v.rowIndexesByChunk?.get(chunk) || []).find(index => v.rows[index]?.type === 'body') ?? -1;
-  if (rowIndex < 0) rowIndex = (v.rowIndexesByChunk?.get(chunk) || [])[0] ?? -1;
-  if (rowIndex < 0) rowIndex = 0;
-  const row = v.rows[rowIndex];
-  if (charIndex == null && row?.type === 'body') charIndex = Number(row.start) || 0;
-  return {
-    chunk: Number(row?.chunk) || chunk,
-    rowIndex,
-    rowId: row?.id || '',
-    blockIndex: row?.type === 'body' ? Number(row.blockIndex) || 0 : -1,
-    globalBlockIndex: row?.type === 'body' ? Number(row.globalBlockIndex) || 0 : -1,
-    charIndex: charIndex == null ? 0 : clamp(charIndex, Number(row?.start) || 0, Number(row?.end) || charIndex)
-  };
-}
-
-
-function resolveNearestBodyRowByChar(v, chunk, charIndex) {
-  const indexes = (v.rowIndexesByChunk?.get(chunk) || []).filter(index => v.rows[index]?.type === 'body');
-  if (!indexes.length || charIndex == null) return null;
-  let best = null;
-  for (const index of indexes) {
-    const row = v.rows[index];
-    const start = Number(row.start) || 0;
-    const end = Math.max(start, Number(row.end) || start);
-    if (start <= charIndex && charIndex < end) return { rowIndex: index, charIndex: clamp(charIndex, start, end), nearest: false, reason: 'charIndex is inside body row' };
-    if (start <= charIndex && charIndex <= end) return { rowIndex: index, charIndex: clamp(charIndex, start, end), nearest: false, reason: 'charIndex is on body row boundary' };
-    const clamped = clamp(charIndex, start, end);
-    const distance = Math.abs(charIndex - clamped);
-    if (!best || distance < best.distance) {
-      best = { rowIndex: index, charIndex: clamped, distance, nearest: true, reason: 'charIndex fell between reachable body rows; nearest body row was used before block/global fallback' };
-    }
-  }
-  return best;
-}
-
-function estimateInRowOffset(row, charIndex, rowHeight) {
-  const start = Number(row.start) || 0;
-  const end = Math.max(start + 1, Number(row.end) || start + 1);
-  const index = clamp(Number(charIndex) || start, start, end);
-  const ratio = clamp((index - start) / Math.max(1, end - start), 0, 1);
-  return Math.max(0, Math.min(rowHeight * 0.85, rowHeight * ratio));
+  return resolveVirtualAddressCore(v, Number(app.state.current?.chunk) || 1, target, {
+    sliderCharTargetPass: READER_SLIDER_CHAR_TARGET_ANCHOR_PASS
+  });
 }
 
 function scheduleResolvePendingTarget(app) {
@@ -4575,6 +3181,13 @@ function resolvePendingTarget(app) {
   const content = app.els.content;
   const reader = app.els.reader;
   const rowEl = target.rowId ? content?.querySelector(`[data-virtual-id="${cssEscape(target.rowId)}"]`) : null;
+  if (target.chapterEnd && rowEl) {
+    if(readerControlPrefs(app).readerReadingMode==='paged')app.readerPages?.alignEnd?.();
+    else reader.scrollTop=Math.max(0,reader.scrollHeight-reader.clientHeight);
+    v.pendingScrollTarget=null;v.pendingFocusTries=0;
+    app.readerPages?.refresh?.();
+    return;
+  }
   const mark = content?.querySelector(`.${SEARCH_TARGET_CLASS}`);
   if (mark) {
     mark.scrollIntoView({ block: target.align || 'center', inline: 'nearest', behavior: 'auto' });
@@ -4597,785 +3210,7 @@ function resolvePendingTarget(app) {
   }
 }
 
-function cssEscape(value) {
-  if (window.CSS && typeof window.CSS.escape === 'function') return window.CSS.escape(String(value));
-  return String(value).replace(/[^a-zA-Z0-9_-]/g, ch => '\\' + ch);
-}
-
-export function hasVirtualChunkRows(app, chunk) {
-  const v = ensureVirtualState(app);
-  const targetChunk = Math.max(1, Math.round(Number(chunk) || 0));
-  const indexes = v.rowIndexesByChunk instanceof Map ? v.rowIndexesByChunk.get(targetChunk) : null;
-  return Array.isArray(indexes) && indexes.length > 0;
-}
-
-export function getVirtualLayoutDiagnostics(app) {
-  return buildVirtualLayoutDiagnosticsBoundary({
-    app,
-    v: app?.state?.readerVirtual || null,
-    content: app?.els?.content || null,
-    reader: app?.els?.reader || null,
-    constants: {
-      scrollBufferPass: READER_SCROLL_BUFFER_PASS,
-      velocityBufferPass: READER_VELOCITY_BUFFER_PASS,
-      rowDomPoolPass: READER_ROW_DOM_POOL_PASS,
-      searchTargetResolutionPass: READER_SEARCH_TARGET_RESOLUTION_PASS,
-      scrollStabilityPass: READER_VIRTUAL_SCROLL_STABILITY_PASS,
-      multiFileBodyAnchorPass: READER_MULTI_FILE_BODY_ANCHOR_PASS,
-      multiFileNativeExactAnchorPass: READER_MULTI_FILE_NATIVE_EXACT_ANCHOR_PASS,
-      multiFileBottomAnchorNativeGuardPass: READER_MULTI_FILE_BOTTOM_ANCHOR_NATIVE_GUARD_PASS,
-      multiFileNativeScrollSettleExactAnchorPass: READER_MULTI_FILE_NATIVE_SCROLL_SETTLE_EXACT_ANCHOR_PASS,
-      lastMultiFileNativeScrollSettleExactAnchor: null,
-      scrollSettleExactAnchorRestorePass: READER_SCROLL_SETTLE_EXACT_ANCHOR_RESTORE_PASS,
-      lastScrollSettleExactAnchorRestore: null,
-      sliderRatioScrollAnchorPass: READER_SLIDER_RATIO_SCROLL_ANCHOR_PASS,
-      appendIncrementalIndexDeltaV466Pass: READER_APPEND_INCREMENTAL_INDEX_DELTA_V466_PASS,
-      prunePrefixDeltaGuardPass: READER_PRUNE_PREFIX_DELTA_GUARD_PASS,
-      lastPrunePrefixDeltaGuard: null,
-      bodyAnchorInertiaRetainPass: READER_BODY_ANCHOR_INERTIA_RETAIN_PASS,
-      inertiaFixtureExpansionPass: READER_INERTIA_FIXTURE_EXPANSION_PASS,
-      sliderStaleMeasureTargetClearPass: READER_SLIDER_STALE_MEASURE_TARGET_CLEAR_PASS,
-      programmaticScrollIsolationPass: READER_PROGRAMMATIC_SCROLL_ISOLATION_PASS,
-      anchorTracePass: READER_ANCHOR_TRACE_EXPORT_PASS,
-      anchorTraceLowOverheadPass: READER_ANCHOR_TRACE_LOW_OVERHEAD_PASS,
-      anchorTraceLimit: READER_ANCHOR_TRACE_LIMIT,
-      overscanMinPx: VIRTUAL_OVERSCAN_MIN_PX,
-      overscanViewportMultiplier: VIRTUAL_OVERSCAN_VIEWPORT_MULTIPLIER,
-      overscanMaxPx: VIRTUAL_OVERSCAN_MAX_PX,
-      overscanVelocityBoostMaxPx: VIRTUAL_OVERSCAN_VELOCITY_BOOST_MAX_PX,
-      maxRenderedRows: MAX_RENDERED_ROWS,
-      rowElementPoolMax: VIRTUAL_ROW_DOM_POOL_MAX,
-      scrollActiveGraceMs: VIRTUAL_SCROLL_ACTIVE_GRACE_MS,
-      measureIdleGraceMs: VIRTUAL_MEASURE_IDLE_GRACE_MS,
-      renderReuseMarginMinPx: VIRTUAL_RENDER_REUSE_MARGIN_MIN_PX,
-      renderReuseMarginViewportMultiplier: VIRTUAL_RENDER_REUSE_MARGIN_VIEWPORT_MULTIPLIER,
-      rowMeasuredMarginHeightPass: READER_ROW_MEASURED_MARGIN_HEIGHT_PASS,
-      scrollInputDiagnosticsPass: READER_SCROLL_INPUT_DIAGNOSTICS_PASS,
-      renderWindowAnchorPass: READER_RENDER_WINDOW_ANCHOR_PASS,
-      scrollSettleCompactionPass: READER_SCROLL_SETTLE_COMPACTION_PASS,
-      activeRenderPatchPass: READER_ACTIVE_RENDER_PATCH_PASS,
-      scrollSettleNativeFreezePass: READER_SCROLL_SETTLE_NATIVE_FREEZE_PASS,
-      activeRenderPatchMaxEdgeRows: VIRTUAL_ACTIVE_RENDER_PATCH_MAX_EDGE_ROWS,
-      episodeBottomAnchorPass: READER_EPISODE_BOTTOM_ANCHOR_PASS,
-      episodeBottomAnchorMinPx: VIRTUAL_EPISODE_BOTTOM_ANCHOR_MIN_PX,
-      episodeBottomAnchorMaxPx: VIRTUAL_EPISODE_BOTTOM_ANCHOR_MAX_PX,
-      activeRenderWindowPinPass: READER_ACTIVE_RENDER_WINDOW_PIN_PASS,
-      activeRenderWindowMaxRows: VIRTUAL_ACTIVE_RENDER_WINDOW_MAX_ROWS,
-      activeRenderWindowIdleCompactGraceMs: VIRTUAL_ACTIVE_RENDER_IDLE_COMPACT_GRACE_MS,
-      prependAnchorPreservePass: READER_PREPEND_ANCHOR_PRESERVE_PASS,
-      prependAnchorGatedPass: READER_PREPEND_ANCHOR_GATED_PASS,
-      lastPrependAnchorGate: app?.state?.readerVirtual?.lastPrependAnchorGate || null,
-      lastTrustedBottomProgress: app?.state?.readerVirtual?.lastTrustedBottomProgress || null,
-      actualBottomProgressTrustPass: READER_ACTUAL_BOTTOM_PROGRESS_TRUST_PASS,
-      lastActualBottomProgressTrust: app?.state?.readerVirtual?.lastActualBottomProgressTrust || null,
-      multiFileGuardCleanupPass: READER_MULTI_FILE_GUARD_CLEANUP_PASS,
-      lastMultiFileGuardCleanup: app?.state?.readerVirtual?.lastMultiFileGuardCleanup || null,
-      nativeForwardScrollRetainPass: READER_NATIVE_FORWARD_SCROLL_RETAIN_PASS,
-      scrollAppendChunkWindowDeferPass: READER_SCROLL_APPEND_CHUNK_WINDOW_DEFER_PASS,
-      activeForwardRenderAnchorSuppressPass: READER_ACTIVE_FORWARD_RENDER_ANCHOR_SUPPRESS_PASS,
-      nativeForwardSeamTransitLockPass: READER_NATIVE_FORWARD_SEAM_TRANSIT_LOCK_PASS,
-      nativeForwardSeamRenderHoldPass: READER_NATIVE_FORWARD_SEAM_RENDER_HOLD_PASS,
-      seamTransitMeasureDeferPass: READER_SEAM_TRANSIT_MEASURE_DEFER_PASS,
-      safeAreaBodyRowProgressPass: READER_SAFE_AREA_BODY_ROW_PROGRESS_PASS,
-      progressStableWithoutManifestPass: READER_PROGRESS_STABLE_WITHOUT_MANIFEST_PASS,
-      progressPhaseReportPass: READER_PROGRESS_PHASE_REPORT_PASS,
-      manifestAdoptionGuardPass: READER_MANIFEST_ADOPTION_GUARD_PASS,
-      appendSeam7085FixturePass: READER_APPEND_SEAM_70_85_FIXTURE_PASS,
-      mobile7080AnchorHoldPass: READER_MOBILE_70_80_ANCHOR_HOLD_PASS,
-      fullFileCharProgressPass: READER_FULL_FILE_CHAR_PROGRESS_PASS,
-      scrollBufferAppendInertiaExtendPass: READER_SCROLL_BUFFER_APPEND_INERTIA_EXTEND_PASS,
-      appendMicroCorrectionDampPass: READER_APPEND_MICRO_CORRECTION_DAMP_PASS,
-      ipadScrollCoastRetainPass: READER_IPAD_SCROLL_COAST_RETAIN_PASS,
-      ipadTouchNativeScrollAnchorPass: READER_IPAD_TOUCH_NATIVE_SCROLL_ANCHOR_PASS,
-      bufferAppendCurrentChunkRetainPass: 'v447-reader-buffer-append-current-chunk-retain-pass',
-      inertiaFixtureExpansionPass: READER_INERTIA_FIXTURE_EXPANSION_PASS,
-      sliderStaleMeasureTargetClearPass: READER_SLIDER_STALE_MEASURE_TARGET_CLEAR_PASS,
-      programmaticScrollIsolationPass: READER_PROGRAMMATIC_SCROLL_ISOLATION_PASS,
-      manifestBlockFallbackProgressPass: READER_MANIFEST_BLOCK_FALLBACK_PROGRESS_PASS,
-      episodeBottomAnchorStrictGatePass: READER_EPISODE_BOTTOM_ANCHOR_STRICT_GATE_PASS,
-      appendSeamProgressDiagnosticPass: READER_APPEND_SEAM_PROGRESS_DIAGNOSTIC_PASS,
-      appendSeamScrollTopDiagnosticPass: READER_APPEND_SEAM_SCROLLTOP_DIAGNOSTIC_PASS,
-      prependSeamScrollTopDiagnosticPass: READER_PREPEND_SEAM_SCROLLTOP_DIAGNOSTIC_PASS,
-      nativeForwardMeasureFreezePass: READER_NATIVE_FORWARD_MEASURE_FREEZE_PASS,
-      nativeBackwardMeasureFreezePass: READER_NATIVE_BACKWARD_MEASURE_FREEZE_PASS
-    },
-    createVelocityBufferStats,
-    createRowElementPoolStats
-  });
-}
-
-export function getChunkBounds(app, chunk) {
-  const v = recalcVirtualLayout(app);
-  const indexes = v.rowIndexesByChunk?.get(Number(chunk)) || [];
-  if (!indexes.length) return null;
-  const first = indexes[0];
-  const last = indexes[indexes.length - 1];
-  const top = v.prefix[first] || 0;
-  const bottom = v.prefix[last + 1] || top;
-  return { first, last, top, bottom, height: Math.max(1, bottom - top) };
-}
-
-export function getVisibleRow(app) {
-  const reader = app.els.reader;
-  if (!reader) return null;
-  const v = recalcVirtualLayout(app);
-  if (!v.rows.length) return null;
-  const target = reader.scrollTop + 36;
-  const index = Math.max(0, Math.min(v.rows.length - 1, upperBound(v.prefix, target, 0, v.rows.length) - 1));
-  return { row: v.rows[index], index, top: v.prefix[index] || 0, bottom: v.prefix[index + 1] || 0 };
-}
-
-export function getVisibleChunk(app) {
-  return Number(getVisibleRow(app)?.row?.chunk) || Number(app.state.current?.chunk) || 1;
-}
-
-function shouldUseRenderedBodyRowProgress(app, v = null) {
-  const state = v || ensureVirtualState(app);
-  const now = Date.now();
-  return !!(
-    state?.pendingSliderMeasureTarget ||
-    (Number(state?.sliderProgrammaticScrollUntil) || 0) >= now
-  );
-}
-
-function resolveRenderedBodyRowInfoAtAnchor(app, fallbackRowInfo = null, v = null) {
-  const state = v || ensureVirtualState(app);
-  if (!shouldUseRenderedBodyRowProgress(app, state)) return fallbackRowInfo;
-  const reader = app?.els?.reader || null;
-  const content = app?.els?.content || null;
-  if (!reader || !content || !state?.rows?.length) return fallbackRowInfo;
-  let readerRect = null;
-  try { readerRect = reader.getBoundingClientRect?.(); } catch {}
-  if (!readerRect) return fallbackRowInfo;
-  const anchorClientY = Number(readerRect.top || 0) + VIRTUAL_SCROLL_STABILITY_ANCHOR_OFFSET_PX;
-  let best = null;
-  let bestDistance = Infinity;
-  try {
-    content.querySelectorAll?.('.reader-vrow-body[data-virtual-id]')?.forEach?.(el => {
-      const id = String(el?.dataset?.virtualId || '');
-      if (!id) return;
-      const index = state.rowIndexById instanceof Map ? state.rowIndexById.get(id) : -1;
-      if (!Number.isFinite(Number(index)) || Number(index) < 0) return;
-      const row = state.rows[Number(index)];
-      if (!row || row.type !== 'body') return;
-      let rect = null;
-      try { rect = el.getBoundingClientRect?.(); } catch {}
-      const height = Math.max(0, Number(rect?.height) || 0);
-      if (!rect || height <= 0) return;
-      const topClient = Number(rect.top) || 0;
-      const bottomClient = Number(rect.bottom) || topClient + height;
-      const contains = anchorClientY >= topClient && anchorClientY <= bottomClient;
-      if (!contains) return;
-      const distance = 0;
-      if (!best || distance < bestDistance) {
-        const scrollTop = Math.max(0, Number(reader.scrollTop) || 0);
-        const top = scrollTop + topClient - Number(readerRect.top || 0);
-        best = { row, index: Number(index), top, bottom: top + height, measured: true, contains, distance, height };
-        bestDistance = distance;
-      }
-    });
-  } catch {}
-  if (!best) {
-    state.containedVisibleRowProgressPass = READER_CONTAINED_VISIBLE_ROW_PROGRESS_PASS;
-    state.lastContainedVisibleRowProgress = {
-      pass: READER_CONTAINED_VISIBLE_ROW_PROGRESS_PASS,
-      applied: false,
-      fallbackRowId: fallbackRowInfo?.row?.id || '',
-      reason: 'rendered-row progress is limited to a row that actually contains the reader anchor; nearest-row fallback is disabled to avoid progress jumps',
-      at: Date.now()
-    };
-    return fallbackRowInfo;
-  }
-  state.fullFileVisibleRowMeasuredProgressPass = READER_FULL_FILE_VISIBLE_ROW_MEASURED_PROGRESS_PASS;
-  state.containedVisibleRowProgressPass = READER_CONTAINED_VISIBLE_ROW_PROGRESS_PASS;
-  state.lastContainedVisibleRowProgress = {
-    pass: READER_CONTAINED_VISIBLE_ROW_PROGRESS_PASS,
-    applied: true,
-    rowId: best.row?.id || '',
-    chunk: Number(best.row?.chunk) || 0,
-    blockIndex: Number(best.row?.blockIndex) || 0,
-    containsAnchor: best.contains === true,
-    measuredHeight: Math.round(Number(best.height) || Math.max(1, best.bottom - best.top)),
-    fallbackRowId: fallbackRowInfo?.row?.id || '',
-    reason: 'progress may use actual rendered body row bounds only while a programmatic slider seek is settling and only when the row contains the reader anchor',
-    at: Date.now()
-  };
-  state.lastFullFileVisibleRowMeasuredProgress = {
-    pass: READER_FULL_FILE_VISIBLE_ROW_MEASURED_PROGRESS_PASS,
-    containedPass: READER_CONTAINED_VISIBLE_ROW_PROGRESS_PASS,
-    rowId: best.row?.id || '',
-    chunk: Number(best.row?.chunk) || 0,
-    blockIndex: Number(best.row?.blockIndex) || 0,
-    containsAnchor: best.contains === true,
-    distancePx: 0,
-    measuredHeight: Math.round(Number(best.height) || Math.max(1, best.bottom - best.top)),
-    fallbackRowId: fallbackRowInfo?.row?.id || '',
-    reason: 'progress uses actual rendered body row bounds only for contained slider-settle rows; no measureCache write is performed from progress reads',
-    at: Date.now()
-  };
-  return best;
-}
-
-export function isProgrammaticSliderScrollEvent(app) {
-  const v = ensureVirtualState(app);
-  const now = Date.now();
-  const until = Number(v.sliderProgrammaticScrollUntil) || 0;
-  const reader = app?.els?.reader || null;
-  const top = Math.round(Number(reader?.scrollTop) || 0);
-  const expectedTop = Number.isFinite(Number(v.sliderProgrammaticScrollTop)) ? Math.round(Number(v.sliderProgrammaticScrollTop)) : null;
-  const active = until >= now && (expectedTop == null || Math.abs(top - expectedTop) <= Math.max(96, Math.round((Number(reader?.clientHeight) || 0) * 0.25)));
-  if (active) {
-    v.sliderProgrammaticScrollIsolationPass = READER_SLIDER_PROGRAMMATIC_SCROLL_ISOLATION_PASS;
-    v.lastSliderProgrammaticScrollIsolation = {
-      pass: READER_SLIDER_PROGRAMMATIC_SCROLL_ISOLATION_PASS,
-      active: true,
-      scrollTop: top,
-      expectedTop,
-      remainingMs: Math.max(0, Math.round(until - now)),
-      reason: 'nav-slider programmatic scroll updates render/progress without marking native user scroll or extending chunk window',
-      at: now
-    };
-    return true;
-  }
-  return false;
-}
-
-
-export function markProgrammaticReaderScroll(app, meta = {}) {
-  const v = ensureVirtualState(app);
-  const reader = app?.els?.reader || null;
-  const durationMs = Math.max(80, Math.min(1200, Number(meta?.durationMs) || 180));
-  v.programmaticScrollIsolationPass = READER_PROGRAMMATIC_SCROLL_ISOLATION_PASS;
-  v.programmaticScrollUntil = Date.now() + durationMs;
-  v.programmaticScrollTop = Number.isFinite(Number(meta?.scrollTop)) ? Math.round(Number(meta.scrollTop)) : (reader ? Math.round(Number(reader.scrollTop) || 0) : null);
-  v.programmaticScrollSource = String(meta?.source || 'programmatic');
-  v.lastProgrammaticScrollIsolation = {
-    pass: READER_PROGRAMMATIC_SCROLL_ISOLATION_PASS,
-    active: true,
-    source: v.programmaticScrollSource,
-    scrollTop: v.programmaticScrollTop,
-    durationMs,
-    reason: 'programmatic reader scroll is isolated from native user-scroll side effects and chunk-window extension',
-    at: Date.now()
-  };
-}
-
-export function isProgrammaticReaderScrollEvent(app) {
-  const v = ensureVirtualState(app);
-  const now = Date.now();
-  const until = Number(v.programmaticScrollUntil) || 0;
-  const reader = app?.els?.reader || null;
-  const top = Math.round(Number(reader?.scrollTop) || 0);
-  const expectedTop = Number.isFinite(Number(v.programmaticScrollTop)) ? Math.round(Number(v.programmaticScrollTop)) : null;
-  const active = until >= now && (expectedTop == null || Math.abs(top - expectedTop) <= Math.max(96, Math.round((Number(reader?.clientHeight) || 0) * 0.30)));
-  if (active) {
-    v.programmaticScrollIsolationPass = READER_PROGRAMMATIC_SCROLL_ISOLATION_PASS;
-    v.lastProgrammaticScrollIsolation = {
-      pass: READER_PROGRAMMATIC_SCROLL_ISOLATION_PASS,
-      active: true,
-      source: String(v.programmaticScrollSource || 'programmatic'),
-      scrollTop: top,
-      expectedTop,
-      remainingMs: Math.max(0, Math.round(until - now)),
-      reason: 'programmatic reader scroll updates render/progress without marking native user scroll or extending chunk window',
-      at: now
-    };
-    return true;
-  }
-  return false;
-}
-
-export function getViewportAddress(app) {
-  const rowInfo = getVisibleRow(app);
-  if (!rowInfo?.row) return { chunk: Number(app.state.current?.chunk) || 1, blockIndex: 0, globalBlockIndex: 0, charIndex: 0, fileCharIndex: null, ratio: 0, documentRatio: 0 };
-  const reader = app.els.reader;
-  const v = ensureVirtualState(app);
-  const coarseProgressRowInfo = resolveVisibleBodyRowInfo(app, rowInfo, v) || rowInfo;
-  const progressRowInfo = resolveRenderedBodyRowInfoAtAnchor(app, coarseProgressRowInfo, v) || coarseProgressRowInfo;
-  const row = progressRowInfo.row || rowInfo.row;
-  const rowHeight = Math.max(1, Number(progressRowInfo.bottom) - Number(progressRowInfo.top) || 1);
-  const rowRatio = clamp(((reader?.scrollTop || 0) + VIRTUAL_SCROLL_STABILITY_ANCHOR_OFFSET_PX - Number(progressRowInfo.top || 0)) / rowHeight, 0, 1);
-  const start = Number(row.start) || 0;
-  const end = Math.max(start, Number(row.end) || start);
-  const localCharIndex = row.type === 'body' ? Math.round(start + (end - start) * rowRatio) : 0;
-  const chunkState = getChunkViewportState(app);
-  const chunk = Number(row.chunk) || Number(rowInfo.row.chunk) || Number(app.state.current?.chunk) || 1;
-  const blockIndex = row.type === 'body' ? Number(row.blockIndex) || 0 : -1;
-  const globalBlockIndex = row.type === 'body' ? Number(row.globalBlockIndex) || 0 : -1;
-  const exactManifest = hasBlockManifest(app);
-  const fileCharProgress = row.type === 'body' && exactManifest ? resolveViewportFileCharProgress(app, row, rowRatio, localCharIndex) : null;
-  const bodyChunkRatio = row.type === 'body' ? resolveVisibleBodyChunkRatio(app, progressRowInfo, v) : null;
-  const stableChunkRatio = Number.isFinite(Number(fileCharProgress?.chunkRatio))
-    ? Number(fileCharProgress.chunkRatio)
-    : Number.isFinite(Number(bodyChunkRatio))
-      ? Number(bodyChunkRatio)
-      : chunkState.ratio;
-  const fallbackDocumentRatio = chunkRatioFallbackToDocumentRatio(app, chunk, stableChunkRatio);
-  const manifestDocumentRatio = row.type === 'body' && exactManifest
-    ? (Number.isFinite(Number(fileCharProgress?.documentRatio))
-      ? Number(fileCharProgress.documentRatio)
-      : chunkStateToDocumentRatio(app, chunk, stableChunkRatio))
-    : null;
-  if (row.type === 'body' && exactManifest) {
-    v.manifestBlockFallbackProgressPass = READER_MANIFEST_BLOCK_FALLBACK_PROGRESS_PASS;
-    v.fileCharViewportProgressPass = READER_FILE_CHAR_VIEWPORT_PROGRESS_PASS;
-    v.lastManifestBlockFallbackProgress = {
-      pass: READER_MANIFEST_BLOCK_FALLBACK_PROGRESS_PASS,
-      fileCharViewportProgressPass: READER_FILE_CHAR_VIEWPORT_PROGRESS_PASS,
-      chunk,
-      stableChunkRatio,
-      localCharIndex,
-      fileCharIndex: Number.isFinite(Number(fileCharProgress?.fileCharIndex)) ? Math.round(Number(fileCharProgress.fileCharIndex)) : null,
-      documentRatio: manifestDocumentRatio,
-      reason: 'manifest progress prefers stable file char coordinates before block/chunk ratio fallbacks',
-      at: Date.now()
-    };
-    v.lastFileCharViewportProgress = {
-      pass: READER_FILE_CHAR_VIEWPORT_PROGRESS_PASS,
-      chunk,
-      blockIndex,
-      globalBlockIndex,
-      charIndex: localCharIndex,
-      fileCharIndex: Number.isFinite(Number(fileCharProgress?.fileCharIndex)) ? Math.round(Number(fileCharProgress.fileCharIndex)) : null,
-      chunkRatio: Number.isFinite(Number(fileCharProgress?.chunkRatio)) ? Number(fileCharProgress.chunkRatio) : stableChunkRatio,
-      documentRatio: manifestDocumentRatio,
-      source: fileCharProgress?.source || 'fallback',
-      reason: 'viewport progress is based on fileCharIndex / totalFileChars when manifest char ranges are available',
-      at: Date.now()
-    };
-  }
-  const guarded = resolveManifestAdoptionDocumentRatio(app, {
-    row,
-    capturedRow: rowInfo.row,
-    chunk,
-    exactManifest,
-    manifestDocumentRatio,
-    fallbackDocumentRatio,
-    bodyChunkRatio,
-    fileCharIndex: fileCharProgress?.fileCharIndex ?? null,
-    fileCharDocumentRatio: manifestDocumentRatio,
-    chunkStateRatio: chunkState.ratio
-  });
-  const rowDocumentRatio = guarded.documentRatio;
-  if (exactManifest && row.type === 'body') {
-    v.fullFileCharProgressDirectPass = READER_FULL_FILE_CHAR_PROGRESS_DIRECT_PASS;
-    v.lastFullFileCharProgressDirect = {
-      pass: READER_FULL_FILE_CHAR_PROGRESS_DIRECT_PASS,
-      fileCharViewportProgressPass: READER_FILE_CHAR_VIEWPORT_PROGRESS_PASS,
-      chunk,
-      charIndex: localCharIndex,
-      fileCharIndex: Number.isFinite(Number(fileCharProgress?.fileCharIndex)) ? Math.round(Number(fileCharProgress.fileCharIndex)) : null,
-      documentRatio: rowDocumentRatio,
-      mode: guarded.mode,
-      reason: 'visible body row file char position is the progress source; no terminal 100% clamp',
-      at: Date.now()
-    };
-  }
-  const progressPayload = {
-    row,
-    capturedRow: rowInfo.row,
-    chunk,
-    exactManifest,
-    bodyChunkRatio,
-    fileCharIndex: fileCharProgress?.fileCharIndex ?? null,
-    fileCharDocumentRatio: manifestDocumentRatio,
-    chunkStateRatio: chunkState.ratio,
-    fallbackDocumentRatio,
-    manifestDocumentRatio,
-    documentRatio: rowDocumentRatio,
-    guard: guarded
-  };
-  recordProgressStableWithoutManifest(app, progressPayload);
-  recordProgressPhaseReport(app, progressPayload);
-  return {
-    chunk,
-    blockIndex,
-    globalBlockIndex,
-    charIndex: localCharIndex,
-    fileCharIndex: Number.isFinite(Number(fileCharProgress?.fileCharIndex)) ? Math.round(Number(fileCharProgress.fileCharIndex)) : null,
-    ratio: stableChunkRatio,
-    documentRatio: rowDocumentRatio,
-    guardedDocumentRatio: rowDocumentRatio,
-    fileCharDocumentRatio: Number.isFinite(Number(manifestDocumentRatio)) ? clamp(Number(manifestDocumentRatio), 0, 1) : null,
-    manifestDocumentRatio: Number.isFinite(Number(manifestDocumentRatio)) ? clamp(Number(manifestDocumentRatio), 0, 1) : null,
-    fallbackDocumentRatio: Number.isFinite(Number(fallbackDocumentRatio)) ? clamp(Number(fallbackDocumentRatio), 0, 1) : null,
-    progressGuardMode: guarded.mode || ''
-  };
-}
-
-export function getChunkViewportState(app) {
-  const c = app.state.current;
-  const reader = app.els.reader;
-  if (!c || !reader) return { chunk: 1, ratio: 0 };
-  const totalChunks = Math.max(1, Number(c.totalChunks) || 1);
-  const v = recalcVirtualLayout(app);
-  const scrollTop = Math.max(0, Number(reader.scrollTop) || 0);
-  const scrollHeight = Math.max(0, Number(reader.scrollHeight) || 0);
-  const clientHeight = Math.max(0, Number(reader.clientHeight) || 0);
-  const maxTop = Math.max(0, scrollHeight - clientHeight);
-  const remainingBottom = Math.max(0, maxTop - scrollTop);
-  const virtualMaxTop = Math.max(0, (Number(v.totalHeight) || scrollHeight) - clientHeight);
-  const virtualRemainingBottom = Math.max(0, virtualMaxTop - scrollTop);
-  const loadedChunks = Array.from(app.state.loadedChunks?.keys?.() || []).map(Number).filter(Number.isFinite);
-  const maxLoadedChunk = loadedChunks.length ? Math.max(...loadedChunks) : Number(c.chunk) || 1;
-  const rowInfo = getVisibleRow(app);
-  const coarseProgressRowInfo = resolveVisibleBodyRowInfo(app, rowInfo, v) || rowInfo;
-  const progressRowInfo = resolveRenderedBodyRowInfoAtAnchor(app, coarseProgressRowInfo, v) || coarseProgressRowInfo;
-  const chunk = Number(progressRowInfo?.row?.chunk) || Number(rowInfo?.row?.chunk) || Number(c.chunk) || 1;
-  const bounds = getChunkBounds(app, chunk);
-  const terminal = resolveTrustedBottomProgress(app, {
-    chunk,
-    totalChunks,
-    maxLoadedChunk,
-    remainingBottom,
-    virtualRemainingBottom,
-    rowIndex: progressRowInfo?.index ?? rowInfo?.index,
-    rowCount: v.rows.length,
-    rowId: progressRowInfo?.row?.id || rowInfo?.row?.id || ''
-  });
-  if (terminal.trusted) {
-    v.bottomProgressClampPass = READER_BOTTOM_PROGRESS_CLAMP_PASS;
-    v.lastBottomProgressClamp = {
-      pass: READER_BOTTOM_PROGRESS_CLAMP_PASS,
-      trustedBottomProgressPass: terminal.pass,
-      chunk: totalChunks,
-      remainingBottom: Math.round(remainingBottom),
-      virtualRemainingBottom: Math.round(virtualRemainingBottom),
-      rowIndex: Number.isFinite(Number(progressRowInfo?.index ?? rowInfo?.index)) ? Math.round(Number(progressRowInfo?.index ?? rowInfo.index)) : -1,
-      rowCount: v.rows.length,
-      at: Date.now()
-    };
-    return { chunk: totalChunks, ratio: 1 };
-  }
-  if (!bounds) return { chunk, ratio: 0 };
-  const chunkProgressRow = progressRowInfo?.row || null;
-  const progressRowHeight = Math.max(1, Number(progressRowInfo?.bottom) - Number(progressRowInfo?.top) || 1);
-  const progressRowRatio = chunkProgressRow?.type === 'body'
-    ? clamp((scrollTop + VIRTUAL_SCROLL_STABILITY_ANCHOR_OFFSET_PX - Number(progressRowInfo.top || 0)) / progressRowHeight, 0, 1)
-    : null;
-  const start = Number(chunkProgressRow?.start) || 0;
-  const end = Math.max(start, Number(chunkProgressRow?.end) || start);
-  const progressLocalChar = chunkProgressRow?.type === 'body' && progressRowRatio != null ? Math.round(start + (end - start) * progressRowRatio) : null;
-  const fileCharProgress = chunkProgressRow?.type === 'body' && hasBlockManifest(app) ? resolveViewportFileCharProgress(app, chunkProgressRow, progressRowRatio, progressLocalChar) : null;
-  let ratio = Number.isFinite(Number(fileCharProgress?.chunkRatio)) ? Number(fileCharProgress.chunkRatio) : resolveVisibleBodyChunkRatio(app, progressRowInfo, v);
-  recordSafeAreaBodyRowProgress(app, rowInfo, progressRowInfo, ratio);
-  if (ratio == null) ratio = clamp((scrollTop - bounds.top) / Math.max(1, bounds.height), 0, 1);
-  if (Number.isFinite(Number(fileCharProgress?.fileCharIndex))) {
-    v.fileCharViewportProgressPass = READER_FILE_CHAR_VIEWPORT_PROGRESS_PASS;
-    v.lastChunkViewportFileCharProgress = {
-      pass: READER_FILE_CHAR_VIEWPORT_PROGRESS_PASS,
-      chunk,
-      ratio,
-      fileCharIndex: Math.round(Number(fileCharProgress.fileCharIndex)),
-      source: fileCharProgress.source || '',
-      reason: 'chunk viewport state uses stable file char coordinate before body-count chunk ratio',
-      at: Date.now()
-    };
-  }
-  return { chunk, ratio };
-}
-
-function resolveVisibleBodyRowInfo(app, rowInfo, v = null) {
-  const state = v || ensureVirtualState(app);
-  const row = rowInfo?.row || null;
-  if (!row) return null;
-  if (row.type === 'body') return rowInfo;
-  const indexes = state.rowIndexesByChunk?.get(Number(row.chunk) || 0) || [];
-  const currentIndex = Number.isFinite(Number(rowInfo?.index)) ? Number(rowInfo.index) : -1;
-  let best = -1;
-  for (const index of indexes) {
-    if (index > currentIndex && state.rows[index]?.type === 'body') { best = index; break; }
-  }
-  if (best < 0) {
-    for (let i = indexes.length - 1; i >= 0; i -= 1) {
-      const index = indexes[i];
-      if (index < currentIndex && state.rows[index]?.type === 'body') { best = index; break; }
-    }
-  }
-  if (best < 0) return null;
-  return { row: state.rows[best], index: best, top: state.prefix[best] || 0, bottom: state.prefix[best + 1] || state.prefix[best] || 0 };
-}
-
-function recordSafeAreaBodyRowProgress(app, rowInfo, progressRowInfo, ratio) {
-  const v = ensureVirtualState(app);
-  v.safeAreaBodyRowProgressPass = READER_SAFE_AREA_BODY_ROW_PROGRESS_PASS;
-  v.lastSafeAreaBodyRowProgress = {
-    pass: READER_SAFE_AREA_BODY_ROW_PROGRESS_PASS,
-    capturedRowId: rowInfo?.row?.id || '',
-    capturedRowType: rowInfo?.row?.type || '',
-    rowId: progressRowInfo?.row?.id || '',
-    rowType: progressRowInfo?.row?.type || '',
-    chunk: Number(progressRowInfo?.row?.chunk) || Number(rowInfo?.row?.chunk) || 0,
-    ratio: Number.isFinite(Number(ratio)) ? Number(ratio) : null,
-    bodyRowAdjusted: !!(rowInfo?.row && progressRowInfo?.row && rowInfo.row.id !== progressRowInfo.row.id),
-    at: Date.now()
-  };
-}
-
-function recordProgressStableWithoutManifest(app, payload = {}) {
-  const v = ensureVirtualState(app);
-  const exactManifest = payload?.exactManifest === true;
-  const guard = payload?.guard || null;
-  v.progressStableWithoutManifestPass = READER_PROGRESS_STABLE_WITHOUT_MANIFEST_PASS;
-  v.lastProgressStableWithoutManifest = {
-    pass: READER_PROGRESS_STABLE_WITHOUT_MANIFEST_PASS,
-    exactManifest,
-    mode: guard?.mode || (exactManifest ? 'manifest-block-ratio' : 'chunk-ratio-fallback'),
-    rowId: payload?.row?.id || '',
-    rowType: payload?.row?.type || '',
-    capturedRowId: payload?.capturedRow?.id || '',
-    capturedRowType: payload?.capturedRow?.type || '',
-    chunk: Math.max(1, Number(payload?.chunk) || 1),
-    bodyChunkRatio: Number.isFinite(Number(payload?.bodyChunkRatio)) ? Number(payload.bodyChunkRatio) : null,
-    fileCharIndex: Number.isFinite(Number(payload?.fileCharIndex)) ? Math.round(Number(payload.fileCharIndex)) : null,
-    fileCharDocumentRatio: Number.isFinite(Number(payload?.fileCharDocumentRatio)) ? Number(payload.fileCharDocumentRatio) : null,
-    chunkStateRatio: Number.isFinite(Number(payload?.chunkStateRatio)) ? Number(payload.chunkStateRatio) : null,
-    fallbackDocumentRatio: Number.isFinite(Number(payload?.fallbackDocumentRatio)) ? Number(payload.fallbackDocumentRatio) : null,
-    manifestDocumentRatio: Number.isFinite(Number(payload?.manifestDocumentRatio)) ? Number(payload.manifestDocumentRatio) : null,
-    documentRatio: Number.isFinite(Number(payload?.documentRatio)) ? Number(payload.documentRatio) : null,
-    heldByManifestAdoptionGuard: guard?.held === true,
-    delta: Number.isFinite(Number(guard?.delta)) ? Number(guard.delta) : null,
-    at: Date.now()
-  };
-  return v.lastProgressStableWithoutManifest;
-}
-
-
-function chunkRatioFallbackToDocumentRatio(app, chunk, ratio = 0) {
-  const current = app?.state?.current || null;
-  const totalChunks = Math.max(1, Number(current?.totalChunks) || 1);
-  const idx = clamp(Number(chunk) || Number(current?.chunk) || 1, 1, totalChunks);
-  return clamp(((idx - 1) + clamp(Number(ratio) || 0, 0, 1)) / totalChunks, 0, 1);
-}
-
-function resolveViewportFileCharProgress(app, row = null, rowRatio = 0, localCharIndex = 0) {
-  if (!row || row.type !== 'body') return null;
-  const chunk = Math.max(1, Number(row.chunk) || Number(app?.state?.current?.chunk) || 1);
-  const safeRatio = clamp(Number(rowRatio) || 0, 0, 1);
-  const fileStart = Number(row.fileCharStart);
-  const fileEnd = Number(row.fileCharEnd);
-  let fileCharIndex = null;
-  let source = '';
-  if (Number.isFinite(fileStart) && Number.isFinite(fileEnd) && fileEnd >= fileStart) {
-    fileCharIndex = fileStart + Math.max(0, fileEnd - fileStart) * safeRatio;
-    source = row.manifestBlockCharRangesPass ? 'manifest-block-char-range' : 'manifest-chunk-char-range';
-  } else {
-    const absolute = chunkCharToFileChar(app, chunk, localCharIndex);
-    if (Number.isFinite(Number(absolute))) {
-      fileCharIndex = Number(absolute);
-      source = 'chunk-char';
-    }
-  }
-  if (!Number.isFinite(Number(fileCharIndex))) return null;
-  const documentRatio = fileCharToDocumentRatio(app, fileCharIndex);
-  if (documentRatio == null || !Number.isFinite(Number(documentRatio))) return null;
-  const address = fileCharToChunkAddress(app, fileCharIndex);
-  const chunkRatio = Number(address?.chunk) === chunk && Number.isFinite(Number(address?.ratio))
-    ? clamp(Number(address.ratio), 0, 1)
-    : safeRatio;
-  return {
-    pass: READER_FILE_CHAR_VIEWPORT_PROGRESS_PASS,
-    fileCharIndex: Math.max(0, Math.round(Number(fileCharIndex))),
-    documentRatio,
-    chunkRatio,
-    source
-  };
-}
-
-function resolveManifestAdoptionDocumentRatio(app, payload = {}) {
-  const v = ensureVirtualState(app);
-  const exactManifest = payload?.exactManifest === true;
-  const fallback = clamp(Number(payload?.fallbackDocumentRatio) || 0, 0, 1);
-  const rawManifest = payload?.manifestDocumentRatio;
-  const manifestValue = rawManifest == null ? NaN : Number(rawManifest);
-  const manifest = Number.isFinite(manifestValue) ? clamp(manifestValue, 0, 1) : null;
-  const current = app?.state?.current || null;
-  const now = Date.now();
-  const activeUserScroll = isVirtualScrollActive(v, now) && isUserScrollSource(v.lastUserScrollSource);
-  const inSeamBand = fallback >= 0.68 && fallback <= 0.86;
-  const delta = manifest == null ? 0 : manifest - fallback;
-  const significantBackward = delta <= -0.02;
-  const significantJump = Math.abs(delta) >= 0.04;
-  const multiFile = !!(current?.novel?.isMultiFile && current?.episode);
-  const mobileMultiFile = !!(multiFile && typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || Math.min(window.innerWidth || 9999, window.innerHeight || 9999) <= 900));
-  const lateActiveManifestHold = !!(multiFile && fallback > 0.86 && fallback < 0.985 && significantBackward);
-  const legacyWouldHold = !!(exactManifest && manifest != null && activeUserScroll && ((inSeamBand && (significantBackward || significantJump || mobileMultiFile)) || lateActiveManifestHold));
-  const shouldHold = false;
-  const result = {
-    pass: READER_MANIFEST_ADOPTION_GUARD_PASS,
-    cleanupPass: READER_MULTI_FILE_GUARD_CLEANUP_PASS,
-    legacyWouldHold,
-    mode: !exactManifest || manifest == null
-      ? 'chunk-ratio-fallback'
-      : shouldHold
-        ? 'manifest-adoption-held-fallback'
-        : 'manifest-block-ratio',
-    exactManifest,
-    held: shouldHold,
-    activeUserScroll,
-    inSeamBand,
-    lateActiveManifestHold,
-    cleanupReason: legacyWouldHold ? 'legacy multi-file seam-band manifest hold disabled; file-char/manifest coordinates are now adopted directly' : '',
-    chunk: Math.max(1, Number(payload?.chunk) || Number(current?.chunk) || 1),
-    fallbackDocumentRatio: fallback,
-    manifestDocumentRatio: manifest,
-    documentRatio: shouldHold || manifest == null ? fallback : manifest,
-    delta: manifest == null ? null : delta,
-    rowId: payload?.row?.id || '',
-    rowType: payload?.row?.type || '',
-    capturedRowId: payload?.capturedRow?.id || '',
-    capturedRowType: payload?.capturedRow?.type || '',
-    episodeId: current?.episode?.id || null,
-    multiFile,
-    at: now
-  };
-  v.manifestAdoptionGuardPass = READER_MANIFEST_ADOPTION_GUARD_PASS;
-  v.lastManifestAdoptionGuard = result;
-  if (legacyWouldHold) {
-    v.multiFileGuardCleanupPass = READER_MULTI_FILE_GUARD_CLEANUP_PASS;
-    v.lastMultiFileGuardCleanup = { pass: READER_MULTI_FILE_GUARD_CLEANUP_PASS, phase: 'manifest-adoption', removedBehavior: 'multi-file-seam-band-manifest-hold', fallbackDocumentRatio: fallback, manifestDocumentRatio: manifest, documentRatio: result.documentRatio, inSeamBand, lateActiveManifestHold, at: now };
-  }
-  return result;
-}
-
-function recordProgressPhaseReport(app, payload = {}) {
-  const v = ensureVirtualState(app);
-  const guard = payload?.guard || null;
-  const report = {
-    pass: READER_PROGRESS_PHASE_REPORT_PASS,
-    phase: guard?.held ? 'manifest-adoption-held' : (payload?.exactManifest === true ? 'manifest-adoption' : 'fallback-progress'),
-    mode: guard?.mode || '',
-    chunk: Math.max(1, Number(payload?.chunk) || 1),
-    rowId: payload?.row?.id || '',
-    rowType: payload?.row?.type || '',
-    capturedRowId: payload?.capturedRow?.id || '',
-    capturedRowType: payload?.capturedRow?.type || '',
-    bodyChunkRatio: Number.isFinite(Number(payload?.bodyChunkRatio)) ? Number(payload.bodyChunkRatio) : null,
-    fileCharIndex: Number.isFinite(Number(payload?.fileCharIndex)) ? Math.round(Number(payload.fileCharIndex)) : null,
-    fileCharDocumentRatio: Number.isFinite(Number(payload?.fileCharDocumentRatio)) ? Number(payload.fileCharDocumentRatio) : null,
-    chunkStateRatio: Number.isFinite(Number(payload?.chunkStateRatio)) ? Number(payload.chunkStateRatio) : null,
-    fallbackDocumentRatio: Number.isFinite(Number(payload?.fallbackDocumentRatio)) ? Number(payload.fallbackDocumentRatio) : null,
-    manifestDocumentRatio: Number.isFinite(Number(payload?.manifestDocumentRatio)) ? Number(payload.manifestDocumentRatio) : null,
-    documentRatio: Number.isFinite(Number(payload?.documentRatio)) ? Number(payload.documentRatio) : null,
-    heldByManifestAdoptionGuard: guard?.held === true,
-    activeUserScroll: guard?.activeUserScroll === true,
-    at: Date.now()
-  };
-  v.progressPhaseReportPass = READER_PROGRESS_PHASE_REPORT_PASS;
-  v.lastProgressPhaseReport = report;
-  if (false && Number(report.fallbackDocumentRatio) >= 0.68 && Number(report.fallbackDocumentRatio) <= 0.86) {
-    v.appendSeam7085FixturePass = READER_APPEND_SEAM_70_85_FIXTURE_PASS;
-    v.lastAppendSeam7085Fixture = {
-      pass: READER_APPEND_SEAM_70_85_FIXTURE_PASS,
-      phase: report.phase,
-      mode: report.mode,
-      chunk: report.chunk,
-      fallbackDocumentRatio: report.fallbackDocumentRatio,
-      manifestDocumentRatio: report.manifestDocumentRatio,
-      fileCharIndex: report.fileCharIndex,
-      fileCharDocumentRatio: report.fileCharDocumentRatio,
-      heldByManifestAdoptionGuard: report.heldByManifestAdoptionGuard,
-      at: report.at
-    };
-  }
-  if (payload?.exactManifest === true && (resolveRecentForwardScrollBufferAppend(v).recent || isAppendCorrectionGuardWindowActive(v))) {
-    v.appendSeamProgressDiagnosticPass = READER_APPEND_SEAM_PROGRESS_DIAGNOSTIC_PASS;
-    v.lastAppendSeamProgressDiagnostic = {
-      pass: READER_APPEND_SEAM_PROGRESS_DIAGNOSTIC_PASS,
-      phase: report.phase,
-      mode: report.mode,
-      chunk: report.chunk,
-      fileCharViewportProgressPass: READER_FILE_CHAR_VIEWPORT_PROGRESS_PASS,
-      fileCharIndex: report.fileCharIndex,
-      fileCharDocumentRatio: report.fileCharDocumentRatio,
-      fallbackDocumentRatio: report.fallbackDocumentRatio,
-      manifestDocumentRatio: report.manifestDocumentRatio,
-      documentRatio: report.documentRatio,
-      heldByManifestAdoptionGuard: report.heldByManifestAdoptionGuard,
-      reason: 'append/seam progress diagnostic records file-char ratio against fallback/manifest ratios',
-      at: report.at
-    };
-  }
-  return report;
-}
-
-function resolveVisibleBodyChunkRatio(app, rowInfo, v = null) {
-  const state = v || ensureVirtualState(app);
-  const row = rowInfo?.row || null;
-  if (!row || row.type !== 'body') return null;
-  const chunk = Number(row.chunk) || Number(app?.state?.current?.chunk) || 1;
-  const indexes = state.rowIndexesByChunk?.get(chunk) || [];
-  let bodyCount = 0;
-  for (const index of indexes) if (state.rows[index]?.type === 'body') bodyCount += 1;
-  const blockIndex = Math.max(0, Number(row.blockIndex) || 0);
-  if (!bodyCount) return null;
-  const reader = app?.els?.reader || null;
-  const rowHeight = Math.max(1, Number(rowInfo.bottom) - Number(rowInfo.top) || 1);
-  const rowRatio = clamp(((Number(reader?.scrollTop) || 0) + VIRTUAL_SCROLL_STABILITY_ANCHOR_OFFSET_PX - Number(rowInfo.top || 0)) / rowHeight, 0, 1);
-  return clamp((Math.min(blockIndex, bodyCount - 1) + rowRatio) / Math.max(1, bodyCount), 0, 1);
-}
-
-
-
-function resolveTrustedBottomProgress(app, payload = {}) {
-  const v = ensureVirtualState(app);
-  const totalChunks = Math.max(1, Number(payload.totalChunks) || 1);
-  const maxLoadedChunk = Math.max(1, Number(payload.maxLoadedChunk) || 1);
-  const chunk = Math.max(1, Number(payload.chunk) || 1);
-  const rowCount = Math.max(0, Number(payload.rowCount) || 0);
-  const rowIndex = Number.isFinite(Number(payload.rowIndex)) ? Math.round(Number(payload.rowIndex)) : -1;
-  const remainingBottom = Math.max(0, Number(payload.remainingBottom) || 0);
-  const virtualRemainingBottom = Math.max(0, Number(payload.virtualRemainingBottom) || 0);
-  const terminalRowsRemaining = rowIndex >= 0 && rowCount > 0 ? Math.max(0, rowCount - rowIndex - 1) : Infinity;
-  const terminal = maxLoadedChunk >= totalChunks && chunk >= totalChunks;
-  const actualBottom = terminal && remainingBottom <= 2;
-  const virtualBottom = virtualRemainingBottom <= 2;
-  const viewportAnchorTerminal = virtualBottom && terminalRowsRemaining <= 1;
-  const trusted = terminal && actualBottom && (virtualBottom || viewportAnchorTerminal || terminalRowsRemaining >= 0);
-  const trustMode = trusted
-    ? (virtualBottom && terminalRowsRemaining <= 1 ? 'actual-virtual-terminal-row' : 'actual-dom-terminal-bottom')
-    : '';
-  if (trusted && trustMode === 'actual-dom-terminal-bottom') {
-    v.actualBottomProgressTrustPass = READER_ACTUAL_BOTTOM_PROGRESS_TRUST_PASS;
-    v.lastActualBottomProgressTrust = {
-      pass: READER_ACTUAL_BOTTOM_PROGRESS_TRUST_PASS,
-      remainingBottom: Math.round(remainingBottom),
-      virtualRemainingBottom: Math.round(virtualRemainingBottom),
-      rowIndex,
-      rowCount,
-      terminalRowsRemaining: Number.isFinite(terminalRowsRemaining) ? terminalRowsRemaining : null,
-      reason: 'actual DOM bottom is authoritative for terminal progress; viewport anchor row may still be above the last body row on tall screens',
-      at: Date.now()
-    };
-  }
-  const result = {
-    pass: READER_TRUSTED_BOTTOM_PROGRESS_PASS,
-    actualBottomProgressTrustPass: trusted && trustMode === 'actual-dom-terminal-bottom' ? READER_ACTUAL_BOTTOM_PROGRESS_TRUST_PASS : '',
-    trustMode,
-    trusted,
-    reason: trusted
-      ? (trustMode === 'actual-dom-terminal-bottom' ? 'actual DOM bottom reached at terminal chunk' : 'dom and virtual bottoms agree at terminal row')
-      : !terminal
-        ? 'not terminal chunk or final chunk not loaded'
-        : remainingBottom > 2
-          ? 'dom bottom still has remaining space'
-          : virtualRemainingBottom > 2
-            ? 'actual bottom reached but virtual bottom accounting still has remaining space'
-            : 'visible row is not terminal enough for 100% clamp',
-    chunk,
-    totalChunks,
-    maxLoadedChunk,
-    remainingBottom: Math.round(remainingBottom),
-    virtualRemainingBottom: Math.round(virtualRemainingBottom),
-    rowIndex,
-    rowCount,
-    terminalRowsRemaining: Number.isFinite(terminalRowsRemaining) ? terminalRowsRemaining : null,
-    rowId: String(payload.rowId || '')
-  };
-  v.trustedBottomProgressPass = READER_TRUSTED_BOTTOM_PROGRESS_PASS;
-  v.lastTrustedBottomProgress = { ...result, at: Date.now() };
-  return result;
-}
+// v826: viewport/progress APIs moved to virtual-viewport-controller.mjs and re-exported below.
 
 export function invalidateVirtualLayout(app) {
   const v = ensureVirtualState(app);
@@ -5388,35 +3223,11 @@ export function invalidateVirtualLayout(app) {
 }
 
 export function pruneVirtualMeasureCache(app) {
-  const v = ensureVirtualState(app);
-  if (!(v.measureCache instanceof Map) || !v.measureCache.size) return;
-  const liveIds = new Set(v.rows.map(row => row.id));
-  for (const key of Array.from(v.measureCache.keys())) {
-    if (!liveIds.has(key)) v.measureCache.delete(key);
-  }
+  return pruneVirtualMeasureCacheState(ensureVirtualState(app));
 }
 
-export function pruneVirtualRowElementPool(app) {
-  const v = ensureVirtualState(app);
-  if (!(v.rowElementPool instanceof Map) || !v.rowElementPool.size) return;
-  const stats = v.rowElementPoolStats || createRowElementPoolStats();
-  const liveIds = new Set((v.rows || []).map(row => row?.id).filter(Boolean));
-  for (const key of Array.from(v.rowElementPool.keys())) {
-    if (!liveIds.has(key)) {
-      v.rowElementPool.delete(key);
-      stats.pruned += 1;
-    }
-  }
-  while (v.rowElementPool.size > VIRTUAL_ROW_DOM_POOL_MAX) {
-    let victimKey = '';
-    let oldest = Number.POSITIVE_INFINITY;
-    for (const [key, entry] of v.rowElementPool.entries()) {
-      const lastUsed = Number(entry?.lastUsed) || 0;
-      if (lastUsed < oldest) { oldest = lastUsed; victimKey = key; }
-    }
-    if (!victimKey) break;
-    v.rowElementPool.delete(victimKey);
-    stats.evicted += 1;
-  }
-  v.rowElementPoolStats = stats;
+export function pruneVirtualRowElementPool(app,{afterRender=false}={}) {
+  const comic=app.state.current?.novel?.isComic===true;
+  const lowMemory=app.isMobileProfile===true||Number(globalThis.navigator?.deviceMemory||8)<=4;
+  return pruneVirtualRowElementPoolState(ensureVirtualState(app), VIRTUAL_ROW_DOM_POOL_MAX, createRowElementPoolStats,comic&&afterRender?(lowMemory?8:16):Infinity,comic&&afterRender?(lowMemory?32:64)*1024**2:Infinity);
 }

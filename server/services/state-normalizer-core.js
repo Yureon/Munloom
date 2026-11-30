@@ -61,7 +61,15 @@ function sanitizeStringList(input, maxItems, maxLen) {
   return out;
 }
 
+// Optional logical comic cursor; no new required fields or schema migration.
+function normalizeComicHalfCursor(value) {
+  if(!ensurePlainObject(value)||typeof value.id!=='string'||!/^cbz-page-[0-9]{1,10}$/.test(value.id)||
+     typeof value.contentHash!=='string'||! /^[a-f0-9]{64}$/.test(value.contentHash)||!['left','right'].includes(value.side))return null;
+  return {id:value.id,contentHash:value.contentHash,side:value.side};
+}
+
 module.exports = {
+  normalizeComicHalfCursor,
   jsonSizeOf,
   ensurePlainObject,
   isSafeRecordKey,

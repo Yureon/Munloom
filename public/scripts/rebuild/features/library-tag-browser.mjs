@@ -1,3 +1,5 @@
+import {libraryFacetContext,libraryFacetContextKey,assertLibraryFacetContext} from './library-facet-context.mjs';
+
 export const LIBRARY_TAG_BROWSER_PASS = 'v603-library-tag-browser-pass';
 const PAGE_LIMIT = 500;
 const INITIAL_EXPANDED_LIMIT = 500;
@@ -22,7 +24,9 @@ export async function loadInitialExpandedTagFacets(app, payload, initialItems, s
   let hasMore = threshold === 1 ? !!payload?.tagPage?.hasMore : true;
   let total = threshold === 1 ? Math.max(items.length, Number(payload?.tagPage?.total) || 0) : items.length;
   while (hasMore && items.length < maxItems) {
-    const page = await app.api.novelShelfFilterTags({ cursor, limit:Math.min(PAGE_LIMIT, maxItems-items.length), minCount:threshold }, { signal });
+    const context=libraryFacetContext(app),contextKey=libraryFacetContextKey(app);
+    const page = await app.api.novelShelfFilterTags({ context, cursor, limit:Math.min(PAGE_LIMIT, maxItems-items.length), minCount:threshold }, { signal });
+    assertLibraryFacetContext(app,contextKey);
     items = mergeItems(items, page?.items);
     total = Math.max(total, Number(page?.total) || 0);
     const nextCursor = String(page?.nextCursor || '');
@@ -36,7 +40,9 @@ export async function loadMoreTagFacets(app, pageState = {}, signal) {
   const minCount = Math.max(1, Number(pageState.minCount) || 1);
   const cursor = String(pageState.nextCursor || '');
   if (!pageState.hasMore || !cursor) return { items:[], nextCursor:'', hasMore:false, total:Number(pageState.total)||0, minCount, pass:LIBRARY_TAG_BROWSER_PASS };
-  const page = await app.api.novelShelfFilterTags({ cursor, limit:PAGE_LIMIT, minCount }, { signal });
+  const context=libraryFacetContext(app),contextKey=libraryFacetContextKey(app);
+    const page = await app.api.novelShelfFilterTags({ context, cursor, limit:PAGE_LIMIT, minCount }, { signal });
+    assertLibraryFacetContext(app,contextKey);
   return { items:Array.isArray(page?.items)?page.items:[], nextCursor:String(page?.nextCursor||''), hasMore:!!page?.hasMore, total:Math.max(0,Number(page?.total)||0), minCount, pass:LIBRARY_TAG_BROWSER_PASS };
 }
 
@@ -44,7 +50,9 @@ export async function searchTagFacets(app, query, minCount, signal) {
   const text = String(query || '').trim().slice(0,80);
   const threshold = Math.max(1,Number(minCount)||1);
   if (!text) return { query:'', items:[], total:0, nextCursor:'', hasMore:false, minCount:threshold, pass:LIBRARY_TAG_BROWSER_PASS };
-  const page = await app.api.novelShelfFilterTags({ query:text, limit:200, minCount:threshold }, { signal });
+  const context=libraryFacetContext(app),contextKey=libraryFacetContextKey(app);
+    const page = await app.api.novelShelfFilterTags({ context, query:text, limit:200, minCount:threshold }, { signal });
+    assertLibraryFacetContext(app,contextKey);
   return { query:text, items:Array.isArray(page?.items)?page.items:[], total:Math.max(0,Number(page?.total)||0), nextCursor:String(page?.nextCursor||''), hasMore:!!page?.hasMore, minCount:threshold, pass:LIBRARY_TAG_BROWSER_PASS };
 }
 
@@ -53,6 +61,8 @@ export async function loadMoreTagSearchFacets(app, searchState = {}, signal) {
   const cursor = String(searchState.nextCursor || '');
   const minCount = Math.max(1, Number(searchState.minCount) || 1);
   if (!query || !cursor || !searchState.hasMore) return { query, items:[], total:Number(searchState.total)||0, nextCursor:'', hasMore:false, minCount, pass:LIBRARY_TAG_BROWSER_PASS };
-  const page = await app.api.novelShelfFilterTags({ query, cursor, limit:200, minCount }, { signal });
+  const context=libraryFacetContext(app),contextKey=libraryFacetContextKey(app);
+    const page = await app.api.novelShelfFilterTags({ context, query, cursor, limit:200, minCount }, { signal });
+    assertLibraryFacetContext(app,contextKey);
   return { query, items:Array.isArray(page?.items)?page.items:[], total:Math.max(0,Number(page?.total)||0), nextCursor:String(page?.nextCursor||''), hasMore:!!page?.hasMore, minCount, pass:LIBRARY_TAG_BROWSER_PASS };
 }

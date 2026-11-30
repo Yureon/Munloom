@@ -1,13 +1,17 @@
 const { createAsyncSafeRouter } = require('../utils/async-route');
+const { sendJsonMaybeCompressed } = require('../utils/json-response');
 const crypto = require('crypto');
 const { buildAuthCacheScopeMemoized, AUTH_CACHE_SCOPE_MEMO_PASS } = require('../utils/auth-cache-scope');
 const {
   getUserLibraryAccessFromRequest,
   assertNovelAllowed,
-  assertEpisodeAllowed
+  assertEpisodeAllowed,
+  filterLibraryByAccess
 } = require('../services/library-access-service');
+const { readLibraryForRequest } = require('../services/library-request-access');
 
 const BLOCK_MANIFEST_CONDITIONAL_CACHE_PASS = 'v434-block-manifest-conditional-cache-pass';
+const manifestHashPrefixes = new WeakMap();
 
 function sendAclFailure(res, auth) {
   return res.status(auth && auth.status || 403).json({
@@ -20,6 +24,7 @@ function sendAclFailure(res, auth) {
 }
 
 function sendManifestError(res, err) {
+  if (err && err.code === 'ILLUSTRATED_BUNDLE_INVALID') return res.status(Number(err.statusCode) || 422).json({ ok:false, error:'illustrated_bundle_invalid', message:err.message, entry:err.entry || '', size:err.size || 0, maxBytes:err.maxBytes || 0 });
   if (err && (err.name === 'AbortError' || err.code === 'ABORT_ERR')) {
     if (!res.headersSent) return res.status(499).json({ ok: false, error: 'request_aborted', message: 'Request aborted before block manifest completed.' });
     return undefined;
@@ -42,24 +47,6 @@ function sendManifestError(res, err) {
   return res.status(500).json({ error:'internal_server_error', message:'block manifest request failed' });
 }
 
-function sha256(value) {
-  return crypto.createHash('sha256').update(String(value || '')).digest('hex');
-}
-
-function stableClone(value) {
-  if (Array.isArray(value)) return value.map(stableClone);
-  if (!value || typeof value !== 'object') return value;
-  const out = {};
-  for (const key of Object.keys(value).sort()) {
-    out[key] = stableClone(value[key]);
-  }
-  return out;
-}
-
-function stableHash(value) {
-  return sha256(JSON.stringify(stableClone(value)));
-}
-
 function cloneForManifestEtag(value) {
   if (Array.isArray(value)) return value.map(cloneForManifestEtag);
   if (!value || typeof value !== 'object') return value;
@@ -76,12 +63,18 @@ function buildAuthCacheScope(auth, accountService) {
 }
 
 function buildManifestEtag(body, auth, accountService) {
-  const stable = {
-    pass: BLOCK_MANIFEST_CONDITIONAL_CACHE_PASS,
-    scope: buildAuthCacheScope(auth, accountService),
-    manifest: cloneForManifestEtag(body || {})
-  };
-  return 'W/"' + stableHash(stable) + '"';
+  // The sorted JSON starts with the manifest. Keep the small hash state for
+  // cached snapshots and append the current permission scope for each request.
+  const cacheable = body && typeof body === 'object' && Object.isFrozen(body);
+  let prefix = cacheable ? manifestHashPrefixes.get(body) : null;
+  if (!prefix) {
+    prefix = crypto.createHash('sha256').update('{"manifest":')
+      .update(JSON.stringify(cloneForManifestEtag(body || {})));
+    if (cacheable) manifestHashPrefixes.set(body, prefix);
+  }
+  const { accessSig, accessVersion, userId } = buildAuthCacheScope(auth, accountService);
+  const suffix = JSON.stringify({ pass:BLOCK_MANIFEST_CONDITIONAL_CACHE_PASS, scope:{ accessSig, accessVersion, userId } });
+  return 'W/"' + prefix.copy().update(',').update(suffix.slice(1)).digest('hex') + '"';
 }
 
 function appendVaryHeader(res, value) {
@@ -135,10 +128,12 @@ function sendManifestResponse(req, res, result, auth, accountService) {
   res.setHeader('ETag', etag);
   res.setHeader('X-Block-Manifest-Conditional-Cache', BLOCK_MANIFEST_CONDITIONAL_CACHE_PASS);
   appendVaryHeader(res, 'Cookie');
+  appendVaryHeader(res, 'Accept-Encoding');
   if (clientHasMatchingEtag(req, etag)) {
     return res.status(304).end();
   }
-  return res.status(200).json(body);
+  res.status(200);
+  return sendJsonMaybeCompressed(req, res, body);
 }
 
 function createBlockManifestRouter(options = {}) {
@@ -162,67 +157,61 @@ function createBlockManifestRouter(options = {}) {
     return auth;
   }
 
+  async function readNovel(novelId, signal) {
+    const library = await readLibraryForRequest(libraryService, { signal });
+    return typeof libraryService.getNovelByIdCached === 'function'
+      ? libraryService.getNovelByIdCached(novelId, library)
+      : library.find(novel => novel?.id === novelId);
+  }
+
   router.get('/novels/:novelId/block-manifest', async (req, res) => {
     // setNoStore(res) libraryService.setLibraryMetaHeaders(res) blockManifestService.getSingleManifest req.params.novelId req.query
     setNoStore(res);
+    const abortContext = createRequestAbortContext(req, res);
     try {
       const auth = getAuth(req, res);
       if (!auth) return;
       libraryService.setLibraryMetaHeaders(res);
+      let novel;
       if (!aclBypassForStructureSmoke) {
-        const library = typeof libraryService.getLibraryCachedForRequestAsync === 'function'
-          ? await libraryService.getLibraryCachedForRequestAsync()
-          : typeof libraryService.getLibraryCachedAsync === 'function'
-            ? await libraryService.getLibraryCachedAsync()
-            : libraryService.getLibraryCached();
-        const novel = typeof libraryService.getNovelByIdCached === 'function'
-          ? libraryService.getNovelByIdCached(req.params.novelId, library)
-          : library.find(n => n && n.id === req.params.novelId);
+        novel = await readNovel(req.params.novelId, abortContext.signal);
         if (!novel) return res.status(404).json({ error: 'Not found' });
-        assertNovelAllowed(auth.access, novel);
+        if (novel.isMultiFile) {
+          [novel] = filterLibraryByAccess([novel], auth.access);
+          if (!novel) return sendAclFailure(res, { status:403 });
+        } else assertNovelAllowed(auth.access, novel);
       }
-      const abortContext = createRequestAbortContext(req, res);
-      try {
-        const result = await blockManifestService.getSingleManifest(req.params.novelId, req.query, { signal: abortContext.signal });
-        return sendManifestResponse(req, res, result, auth, accountService);
-      } finally {
-        abortContext.cleanup();
-      }
+      const result = await blockManifestService.getSingleManifest(req.params.novelId, req.query, { signal:abortContext.signal, novel });
+      return await sendManifestResponse(req, res, result, auth, accountService);
     } catch (err) {
       sendManifestError(res, err);
+    } finally {
+      abortContext.cleanup();
     }
   });
 
   router.get('/novels/:novelId/episodes/:episodeId/block-manifest', async (req, res) => {
     // setNoStore(res) libraryService.setLibraryMetaHeaders(res) blockManifestService.getEpisodeManifest req.params.novelId req.params.episodeId req.query
     setNoStore(res);
+    const abortContext = createRequestAbortContext(req, res);
     try {
       const auth = getAuth(req, res);
       if (!auth) return;
       libraryService.setLibraryMetaHeaders(res);
+      let novel, episode;
       if (!aclBypassForStructureSmoke) {
-        const library = typeof libraryService.getLibraryCachedForRequestAsync === 'function'
-          ? await libraryService.getLibraryCachedForRequestAsync()
-          : typeof libraryService.getLibraryCachedAsync === 'function'
-            ? await libraryService.getLibraryCachedAsync()
-            : libraryService.getLibraryCached();
-        const novel = typeof libraryService.getNovelByIdCached === 'function'
-          ? libraryService.getNovelByIdCached(req.params.novelId, library)
-          : library.find(n => n && n.id === req.params.novelId);
+        novel = await readNovel(req.params.novelId, abortContext.signal);
         if (!novel) return res.status(404).json({ error: 'Novel not found' });
-        const episode = (novel.episodes || []).find(e => e && e.id === req.params.episodeId);
+        episode = (novel.episodes || []).find(e => e?.id === req.params.episodeId);
         if (!episode) return res.status(404).json({ error: 'Episode not found' });
         assertEpisodeAllowed(auth.access, novel, episode);
       }
-      const abortContext = createRequestAbortContext(req, res);
-      try {
-        const result = await blockManifestService.getEpisodeManifest(req.params.novelId, req.params.episodeId, req.query, { signal: abortContext.signal });
-        return sendManifestResponse(req, res, result, auth, accountService);
-      } finally {
-        abortContext.cleanup();
-      }
+      const result = await blockManifestService.getEpisodeManifest(req.params.novelId, req.params.episodeId, req.query, { signal:abortContext.signal, novel, episode });
+      return await sendManifestResponse(req, res, result, auth, accountService);
     } catch (err) {
       sendManifestError(res, err);
+    } finally {
+      abortContext.cleanup();
     }
   });
 

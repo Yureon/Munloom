@@ -7,6 +7,7 @@ import { writeChunkPayloadToCache } from './cache-store.mjs';
 import { ensureVirtualState, rebuildVirtualRows } from './virtual-layout.mjs';
 import { updateNav, updateProgressFromViewport } from './progress.mjs';
 import { buildReaderChunkFailureReport, rememberReaderFailureReport } from './failure-reporting.mjs';
+import {selectChapterView,chapterViewChunks} from './chapter-view.mjs';
 
 export const READER_LOAD_CHUNK_SIDE_EFFECTS_PASS = 'v243-reader-load-chunk-side-effects-pass';
 export const READER_CHUNK_COMMIT_BUDGET_PASS = 'v286-reader-chunk-commit-budget-pass';
@@ -18,6 +19,11 @@ export async function commitLoadedChunk(app, context = {}) {
   const { current, targetChunk, data, mode = 'replace', options = {}, prev = null } = context;
   if (!app?.state || !current || !data) return null;
   const actualChunk = Number(data.currentChunk) || (Number(targetChunk) === -1 ? 1 : Number(targetChunk) || 1);
+  if(options.canCommit&&(!options.canCommit()||Number(data.currentChunk)!==targetChunk||
+      Number(data.totalChunks)!==Number(current.totalChunks)||!current.contentHash||data.contentHash!==current.contentHash))return null;
+  if(current.contentHash && data.contentHash && current.contentHash!==data.contentHash)throw new Error('읽는 동안 파일이 갱신되었습니다. 작품을 다시 열면 회차 기준으로 이어읽기를 복원합니다.');
+  const range=chapterViewChunks(current);
+  if((mode==='append' || mode==='prepend') && (actualChunk<range.first || actualChunk>range.last))return null;
   const previousChunk = Number(current.chunk) || 1;
   const shouldMoveCurrentChunk = mode === 'replace' || mode === 'jump' || !app.state.loadedChunks?.size;
   if (shouldMoveCurrentChunk) current.chunk = actualChunk;
@@ -26,6 +32,7 @@ export async function commitLoadedChunk(app, context = {}) {
   recordBufferAppendCurrentChunkRetain(app, { mode, actualChunk, previousChunk, retained: !shouldMoveCurrentChunk });
   current.title = current.episode ? `${current.novel.title} · ${data.title || current.episode.title}` : (data.title || current.novel.title);
   setToolbarTitle(app, current.title);
+  if(data.contentHash)current.contentHash=data.contentHash;
   const content = String(data.content || '');
   const blocks = Array.isArray(data.__blocks) ? data.__blocks : splitContentBlocks(content);
   registerChunkBlocks(app, actualChunk, blocks.length);
@@ -34,8 +41,13 @@ export async function commitLoadedChunk(app, context = {}) {
     title: data.title || current.title,
     content,
     totalChunks: current.totalChunks,
-    blocks
+    blocks,
+    fileCharStart:Number.isSafeInteger(data.fileCharStart) ? data.fileCharStart : null,
+    illustrations: Array.isArray(data.illustrations) ? data.illustrations : []
   };
+  if(mode==='replace' || mode==='jump' || !current.chapterView)selectChapterView(current,{
+    chunk:actualChunk,...(options.targetAddress || {}),searchIndex:options.searchIndex,ratio:options.restoreRatio
+  },loaded);
   if (mode === 'replace') {
     app.state.loadedChunks.clear();
     context.resetVirtualDocument?.(app, { clearMeasures: false });
@@ -43,10 +55,12 @@ export async function commitLoadedChunk(app, context = {}) {
   app.state.loadedChunks.set(actualChunk, loaded);
   app.state.chunkTextCache.set(actualChunk, content);
   limitChunkTextCache(app);
-  if (!data.__fromReaderCache) writeChunkPayloadToCache(app, current, actualChunk, data, blocks).catch(() => {});
+  if (!data.__fromReaderCache) writeChunkPayloadToCache(app, current, actualChunk, data, blocks, data.__readerCacheWriteToken).catch(() => {});
   app.offlineStatus?.refreshCoverage?.();
   app.offlineStatus?.update?.('chunk-loaded');
-  await yieldBeforeVirtualRebuild(app, { mode, options, actualChunk });
+  // A guarded explicit gap repair commits synchronously once admitted.
+  // Do not yield between inserting into the loaded map and rebuilding rows.
+  if(!options.canCommit)await yieldBeforeVirtualRebuild(app, { mode, options, actualChunk });
   const rebuildStartedAt = nowForCommitDiagnostics();
   rebuildVirtualRows(app, mode, actualChunk, { ...options, prev });
   recordChunkCommitBudget(app, {
@@ -56,8 +70,9 @@ export async function commitLoadedChunk(app, context = {}) {
     phase: 'virtual-rebuild',
     durationMs: Math.round((nowForCommitDiagnostics() - rebuildStartedAt) * 10) / 10
   });
-  updateNav(app);
-  updateProgressFromViewport(app);
+  // Gap insertion is a staging operation. The page transaction publishes
+  // progress only after reconciling its original source and destination.
+  if(!options.canCommit){updateNav(app);updateProgressFromViewport(app);}
   return loaded;
 }
 
@@ -138,7 +153,11 @@ export function reportChunkLoadFailure(app, error, context = {}) {
     if (foreground) toast(app, 'warn', '본문 처리 대기', '서버의 대용량 TXT 처리 대기열이 사용 중입니다. 잠시 뒤 다시 시도해 주세요.');
     return foreground;
   }
-  const offlineHint = navigator.onLine === false ? '오프라인 캐시에 없는 구간입니다. 연결 후 다시 시도하거나 오프라인 준비를 실행하세요.' : (error?.message || String(error));
+  const sizeLimit = ['illustrated_bundle_invalid','text_file_too_large'].includes(error?.data?.error) && Number(error?.data?.maxBytes) > 0;
+  const sizeDetail = sizeLimit
+    ? ` (${error.data.entry || 'TXT 본문'}: ${Math.ceil(Number(error.data.size || 0) / 1048576)} MiB / 허용 ${Math.ceil(Number(error.data.maxBytes) / 1048576)} MiB)`
+    : '';
+  const offlineHint = navigator.onLine === false ? '오프라인 캐시에 없는 구간입니다. 연결 후 다시 시도하거나 오프라인 준비를 실행하세요.' : `${error?.message || String(error)}${sizeDetail}`;
   toast(app, 'error', '본문 로드 실패', offlineHint);
   return true;
 }
@@ -155,4 +174,29 @@ function recordBufferAppendCurrentChunkRetain(app, payload = {}) {
     at: Date.now()
   };
   return v.lastBufferAppendCurrentChunkRetain;
+}
+
+// One retry of the same read, only while the foreground request still owns
+// its signal. The existing connection monitor owns the health probes.
+export function waitForReaderConnection(signal) {
+  if (document.hidden || signal?.aborted) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const finish = recovered => {
+      clearTimeout(timer);
+      window.removeEventListener('txt-reader:server-probe-healthy', onHealthy);
+      window.removeEventListener('pagehide', stop);
+      document.removeEventListener('visibilitychange', onVisibility);
+      signal?.removeEventListener('abort', stop);
+      resolve(recovered);
+    };
+    const stop = () => finish(false);
+    const onVisibility = () => { if (document.hidden) stop(); };
+    const onHealthy = () => finish(!document.hidden && !signal?.aborted);
+    const timer = setTimeout(stop, 30000);
+    signal?.addEventListener('abort', stop, {once:true});
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', stop, {once:true});
+    window.addEventListener('txt-reader:server-probe-healthy', onHealthy, {once:true});
+    window.dispatchEvent(new CustomEvent('txt-reader:connection-suspect', {detail:{readerWait:true}}));
+  });
 }

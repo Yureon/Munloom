@@ -43,13 +43,13 @@ async function sha256FileAsync(filePath) {
   });
 }
 
-function readCompressedJsonSync(filePath) {
+function readCompressedJsonSync(filePath, options = {}) {
   assertRegularFileSync(filePath);
   const compressed = fs.readFileSync(filePath);
-  const jsonBuffer = zlib.gunzipSync(compressed);
+  const jsonBuffer = zlib.gunzipSync(compressed, options.maxOutputBytes ? {maxOutputLength:options.maxOutputBytes} : {});
   return { data:JSON.parse(jsonBuffer.toString('utf8')), jsonBytes:jsonBuffer.length, compressedBytes:compressed.length, compressedSha256:sha256Buffer(compressed) };
 }
-function parseCompressedJsonSync(filePath) { return readCompressedJsonSync(filePath).data; }
+function parseCompressedJsonSync(filePath, options) { return readCompressedJsonSync(filePath, options).data; }
 
 async function readCompressedJsonAsync(filePath) {
   await assertRegularFileAsync(filePath);

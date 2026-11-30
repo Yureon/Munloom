@@ -1,29 +1,31 @@
+const { epoch: shelfDisplayEpoch } = require('./shelf-display-patch-proof');
+const { createNovelsSerializers } = require('./novels-serializers');
 const path = require('path');
-const crypto = require('crypto');
-const { createAsyncSafeRouter } = require('../utils/async-route');
-const {
-  getUserLibraryAccessFromRequest,
-  filterLibraryByAccess,
-  assertNovelAllowed,
-  assertEpisodeAllowed
-} = require('../services/library-access-service');
+const { isIllustratedBundle } = require('../services/illustrated-bundle-service');
+const { createAsyncSafeRouter, getPublicApiError } = require('../utils/async-route');
+const { sha256, stableHash, appendVaryHeader, clientHasMatchingEtag, buildWeakEtag, sendConditionalJson, sendConditionalPreparedJson, sendConditionalContentJson, createRequestAbortContext, isAbortError } = require('../utils/novels-route-http-utils');
+const { getUserLibraryAccessFromRequest, filterLibraryByAccess } = require('../services/library-access-service');
+const { readLibraryForRequest } = require('../services/library-request-access');
 const { metadataProviderMatchesFilter, metadataProviderIdFromApplied } = require('../services/metadata-filter-service');
 const { buildAuthCacheScopeMemoized, AUTH_CACHE_SCOPE_MEMO_PASS } = require('../utils/auth-cache-scope');
-const {
-  LIBRARY_BULK_SELECTION_TOKEN_PASS,
-  authKeyFromSession:bulkSelectionAuthKey,
-  createSelection:createBulkSelectionToken,
-  refreshSelection:refreshBulkSelectionToken,
-  releaseSelection:releaseBulkSelectionToken,
-  pageSelection:pageBulkSelectionToken
-} = require('../services/library-bulk-selection-token-service');
+const { LIBRARY_BULK_SELECTION_TOKEN_PASS, authKeyFromSession:bulkSelectionAuthKey, createSelection:createBulkSelectionToken, waitForSelectionDurability:waitForBulkSelectionDurability, refreshSelection:refreshBulkSelectionToken, releaseSelection:releaseBulkSelectionToken, pageSelection:pageBulkSelectionToken } = require('../services/library-bulk-selection-token-service');
 const { createShelfStateRevisionBuilder, LIBRARY_SHELF_REVISION_MEMO_PASS } = require('../utils/shelf-state-revision-cache');
 const { hashTreePageItems, LIBRARY_TREE_BODY_HASH_FAST_PATH_PASS } = require('../utils/tree-page-hash');
-const {
-  LIBRARY_VARIANT_GROUPING_PASS,
-  LIBRARY_VARIANT_PRESENTATION_PASS,
-  buildLibraryVariantPresentation
-} = require('../services/library-variant-service');
+const { LIBRARY_VARIANT_GROUPING_PASS, LIBRARY_VARIANT_PRESENTATION_PASS } = require('../services/library-variant-service');
+const { LIBRARY_VARIANT_PRESENTATION_ENGINE_PASS, createLibraryVariantPresentationManager } = require('../services/library-variant-presentation-manager');
+const { LIBRARY_SHELF_SEARCH_INDEX_PASS, createLibraryShelfSearchIndex } = require('../services/library-shelf-search-index');
+const { createNovelsCatalogRouteHandlers } = require('./novels-catalog-route-handlers');
+const { createNovelsContentRouteHandlers } = require('./novels-content-route-handlers');
+const { createNovelsVariantRouteHandlers } = require('./novels-variant-route-handlers');
+const createNovelsRouteCursorUtils = require('./novels-route-cursor-utils');
+const { NOVELS_SHELF_RUNTIME_PASS, createNovelsShelfRuntime } = require('./novels-shelf-runtime');
+const { readFacetContext, buildContextualShelfFacets } = require('./novels-shelf-contextual-facets');
+const { NOVELS_SHELF_QUERY_HELPERS_PASS, createNovelsShelfQueryHelpers, normalizeFolderFacetPathWith, folderFacetPrefixesWith } = require('./novels-shelf-query');
+const { createLibraryShuffleService } = require('../services/library-shuffle-service');
+const { hasFeaturePermission } = require('../services/feature-permissions');
+const { normalizeTitleInitial } = require('./novels-shelf-title-index');
+const { NOVELS_SHELF_RESPONSE_ASSEMBLY_PASS, buildShelfResponseCacheKey, buildShelfResponseBody, prepareShelfJsonResponse, SHELF_CARD_WIRE, SHELF_VARIANT_DETAILS, SHELF_VARIANT_MEMBERS, packShelfCardBody, preserveShelfCompressionThreshold } = require('./novels-shelf-response');
+const { SHELF_LIVE_PAGING_PASS, normalizeLivePaging, livePagingScope, resolveLiveShelfPage } = require('./novels-shelf-live-paging');
 
 const NOVELS_CONDITIONAL_CACHE_PASS = 'v434-novels-conditional-cache-pass';
 const CONTENT_CHUNK_CONDITIONAL_CACHE_PASS = 'v434-content-chunk-conditional-cache-pass';
@@ -36,7 +38,10 @@ const LIBRARY_SHELF_SELECTION_API_PASS = 'v746-library-shelf-selection-api-pass'
 const LIBRARY_SHELF_SELECTION_TOKEN_API_PASS = 'v748-library-shelf-selection-token-lifecycle-api-pass';
 const LIBRARY_SHELF_CURSOR_PASS = 'v566-library-shelf-cursor-pass';
 const NOVEL_EPISODE_SUMMARY_API_PASS = 'v566-novel-episode-summary-api-pass';
+const LIBRARY_TARGETED_NOVEL_READ_PASS = 'v812-library-targeted-novel-read-pass';
+const LEGACY_NOVELS_PAGINATION_PASS = 'v815-legacy-novels-pagination-pass';
 const LIBRARY_SHELF_QUERY_CACHE_PASS = 'v567-library-shelf-query-cache-pass';
+const LIBRARY_SHELF_SELECTION_SNAPSHOT_CACHE_PASS = 'v803-library-shelf-selection-snapshot-cache-pass';
 const CONTENT_WORKER_OVERLOAD_PASS = 'v567-content-worker-overload-pass';
 const LIBRARY_SEPARATE_PAGE_PASS = 'v574-library-separate-page-pass';
 const LIBRARY_TREE_API_PASS = 'v575-library-tree-api-pass';
@@ -49,11 +54,15 @@ const LIBRARY_SHELF_TAG_PAGE_PASS = 'v602-library-shelf-tag-page-pass';
 const LIBRARY_SHELF_TAG_CURSOR_PASS = 'v602-library-shelf-tag-cursor-pass';
 const LIBRARY_SHELF_FOCUS_PASS = 'v575-library-shelf-focus-pass';
 const LIBRARY_SHELF_STABILITY_PASS = 'v646-library-shelf-stability-pass';
+const LIBRARY_SHELF_SNAPSHOT_REVISION_PASS = 'v800-library-shelf-snapshot-revision-pass';
 const LIBRARY_SHELF_HOT_PATH_PASS = 'v673-library-shelf-hot-path-pass';
 const LIBRARY_SHELF_LAZY_USER_TAGS_PASS = 'v683-library-shelf-lazy-user-tags-pass';
 const LIBRARY_SHELF_STATE_HASH_CACHE_PASS = 'v683-library-shelf-state-hash-cache-pass';
 const LIBRARY_SHELF_MEMBERSHIP_CACHE_PASS = 'v683-library-shelf-membership-cache-pass';
 const LIBRARY_VARIANT_VIEW_CONTRACT_PASS = 'v693-library-variant-view-contract-pass';
+const LIBRARY_VARIANT_INCREMENTAL_METADATA_PASS = 'v814-library-variant-incremental-metadata-pass';
+const LIBRARY_VARIANT_LOCAL_REGROUP_PASS = 'v817-library-variant-local-regroup-pass';
+const LIBRARY_AUTHORIZED_CACHE_BUDGET_PASS = 'v814-library-authorized-cache-budget-pass';
 const LIBRARY_VARIANT_REPRESENTATIVE_ROUTE_PASS = 'v693-library-variant-representative-route-pass';
 const LIBRARY_VARIANT_MANUAL_GROUP_ROUTE_PASS = 'v721-library-variant-manual-group-route-pass';
 const LIBRARY_VARIANT_CANDIDATE_ROUTE_PASS = 'v721-library-variant-candidate-route-pass';
@@ -74,6 +83,15 @@ function sendAclFailure(res, auth) {
 }
 
 function sendRouteError(res, err) {
+  if(res.destroyed||res.writableEnded)return;
+  if(err?.code==='SHELF_FACET_CONTEXT_INVALID')return res.status(400).json({ok:false,error:'invalid_facet_context',message:err.message});
+  if (err && ['CONTENT_WORKER_TASK_TIMEOUT','LIBRARY_VARIANT_PRESENTATION_TASK_TIMEOUT','LIBRARY_SHELF_TASK_TIMEOUT'].includes(err.code)) {
+    const publicError = getPublicApiError(err);
+    res.setHeader('Retry-After', String(publicError.retryAfterSeconds));
+    return res.status(publicError.status).json({ok:false,error:publicError.error,message:publicError.message,retryAfterSeconds:publicError.retryAfterSeconds});
+  }
+  if (err && err.code === 'ILLUSTRATED_BUNDLE_INVALID') return res.status(Number(err.statusCode) || 422).json({ ok:false, error:'illustrated_bundle_invalid', message:err.message, entry:err.entry || '', size:err.size || 0, maxBytes:err.maxBytes || 0 });
+  if (err?.code === 'EPUB_READ_FAILED') return res.status(err.statusCode).json({ ok:false, error:'epub_read_failed', message:err.message });
   if (err && (err.code === 'TEXT_FILE_TOO_LARGE' || Number(err.status || err.statusCode) === 413)) {
     return res.status(413).json({ ok: false, error: 'text_file_too_large', message: 'TXT 파일이 MAX_TEXT_FILE_BYTES 한도를 초과했습니다.', maxBytes: err.maxBytes || 0, size: err.size || 0, pass: err.pass || '' });
   }
@@ -100,6 +118,16 @@ function sendRouteError(res, err) {
       pass:err.pass || LIBRARY_SHELF_STABILITY_PASS
     });
   }
+  if (err && err.code === 'LIBRARY_SHELF_SNAPSHOT_CHANGED') {
+    return res.status(409).json({
+      ok:false,
+      error:'library_shelf_snapshot_changed',
+      message:err.message || '서재 데이터 세대가 페이지 요청 사이에 변경되었습니다. 현재 화면 기준으로 다시 동기화합니다.',
+      expectedSnapshotRevision:String(err.expectedSnapshotRevision || '').slice(0,160),
+      snapshotRevision:String(err.snapshotRevision || '').slice(0,160),
+      pass:err.pass || LIBRARY_SHELF_SNAPSHOT_REVISION_PASS
+    });
+  }
   if (err && (err.code === 'LIBRARY_ACCESS_DENIED' || Number(err.status || err.statusCode) === 403)) {
     return res.status(403).json({ ok: false, error: 'library_access_denied', message: 'Library access denied for this user.' });
   }
@@ -107,156 +135,19 @@ function sendRouteError(res, err) {
   return res.status(500).json({ error:'internal_server_error', message:'request failed' });
 }
 
-function sha256(value) {
-  return crypto.createHash('sha256').update(String(value || '')).digest('hex');
-}
-
-function stableClone(value) {
-  if (Array.isArray(value)) return value.map(stableClone);
-  if (!value || typeof value !== 'object') return value;
-  const out = {};
-  for (const key of Object.keys(value).sort()) out[key] = stableClone(value[key]);
-  return out;
-}
-
-function stableHash(value) {
-  return sha256(JSON.stringify(stableClone(value)));
-}
-
-function appendVaryHeader(res, value) {
-  const target = String(value || '').trim();
-  if (!target) return;
-  const current = res.getHeader('Vary');
-  if (!current) {
-    res.setHeader('Vary', target);
-    return;
-  }
-  const parts = String(current).split(',').map(item => item.trim()).filter(Boolean);
-  const lower = new Set(parts.map(item => item.toLowerCase()));
-  if (!lower.has(target.toLowerCase()) && !lower.has('*')) {
-    parts.push(target);
-    res.setHeader('Vary', parts.join(', '));
-  }
-}
-
-function clientHasMatchingEtag(req, etag) {
-  const inm = String(req && req.headers && req.headers['if-none-match'] || '').trim();
-  if (!inm || !etag) return false;
-  const candidates = inm.split(',').map(item => item.trim());
-  return candidates.includes('*') || candidates.includes(etag);
-}
-
 function buildAuthCacheScope(auth, accountService) {
-  return buildAuthCacheScopeMemoized(auth, accountService);
+  const scope = auth?.metadataView ? {...buildAuthCacheScopeMemoized(auth, accountService),metadataView:true,accessSig:stableHash(auth.access)} : buildAuthCacheScopeMemoized(auth, accountService);
+  return auth?.personalTrashRevision ? {...scope,personalTrashRevision:auth.personalTrashRevision} : scope;
 }
 
-function buildWeakEtag(payload) {
-  return 'W/"' + stableHash(payload) + '"';
-}
-
-function encodeShelfCursor(offset = 0) {
-  return Buffer.from(JSON.stringify({ pass: LIBRARY_SHELF_CURSOR_PASS, offset: Math.max(0, Number(offset) || 0) }), 'utf8').toString('base64url');
-}
-
-function decodeShelfCursor(value = '') {
-  if (!value) return 0;
-  try {
-    const parsed = JSON.parse(Buffer.from(String(value), 'base64url').toString('utf8'));
-    if (parsed && parsed.pass === LIBRARY_SHELF_CURSOR_PASS) return Math.max(0, Number(parsed.offset) || 0);
-  } catch {}
-  return 0;
-}
-
-function encodeTreeCursor(offset = 0, revision = '', focusFolder = '', scope = '') {
-  return Buffer.from(JSON.stringify({
-    pass:LIBRARY_TREE_CURSOR_PASS,
-    offset:Math.max(0, Number(offset) || 0),
-    revision:String(revision || '').slice(0,160),
-    focusFolder:String(focusFolder || '').slice(0,480),
-    scope:String(scope || '').slice(0,24)
-  }), 'utf8').toString('base64url');
-}
-function decodeTreeCursor(value = '') {
-  if (!value) return { offset:0, revision:'', focusFolder:'', scope:'', valid:false };
-  try {
-    const parsed = JSON.parse(Buffer.from(String(value), 'base64url').toString('utf8'));
-    if (parsed && parsed.pass === LIBRARY_TREE_CURSOR_PASS) return {
-      offset:Math.max(0, Number(parsed.offset) || 0),
-      revision:String(parsed.revision || ''),
-      focusFolder:String(parsed.focusFolder || ''),
-      scope:String(parsed.scope || ''),
-      valid:true
-    };
-  } catch {}
-  return { offset:0, revision:'', focusFolder:'', scope:'', valid:false };
-}
-function encodeFolderFilterCursor(offset = 0, revision = '', query = '') {
-  return Buffer.from(JSON.stringify({ pass:LIBRARY_FOLDER_FILTER_CURSOR_PASS, offset:Math.max(0, Number(offset) || 0), revision:String(revision || '').slice(0,160), query:String(query || '').slice(0,160) }), 'utf8').toString('base64url');
-}
-function decodeFolderFilterCursor(value = '') {
-  if (!value) return { offset:0, revision:'', query:'', valid:false };
-  try {
-    const parsed = JSON.parse(Buffer.from(String(value), 'base64url').toString('utf8'));
-    if (parsed && parsed.pass === LIBRARY_FOLDER_FILTER_CURSOR_PASS) return { offset:Math.max(0, Number(parsed.offset) || 0), revision:String(parsed.revision || ''), query:String(parsed.query || ''), valid:true };
-  } catch {}
-  return { offset:0, revision:'', query:'', valid:false };
-}
-
-function normalizeShelfTagQuery(value) { return String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, 80).toLocaleLowerCase('ko-KR'); }
-
-function encodeShelfTagCursor(offset = 0, options = {}) {
-  return Buffer.from(JSON.stringify({
-    pass:LIBRARY_SHELF_TAG_CURSOR_PASS,
-    offset:Math.max(0, Number(offset) || 0),
-    revision:String(options.revision || '').slice(0, 160),
-    minCount:Math.max(1, Math.floor(Number(options.minCount) || 1)),
-    query:normalizeShelfTagQuery(options.query)
-  }), 'utf8').toString('base64url');
-}
-
-function decodeShelfTagCursor(value = '') {
-  if (!value) return { offset:0, revision:'', minCount:1, query:'', valid:false };
-  try {
-    const parsed = JSON.parse(Buffer.from(String(value), 'base64url').toString('utf8'));
-    if (parsed && parsed.pass === LIBRARY_SHELF_TAG_CURSOR_PASS) {
-      return {
-        offset:Math.max(0, Number(parsed.offset) || 0),
-        revision:String(parsed.revision || '').slice(0, 160),
-        minCount:Math.max(1, Math.floor(Number(parsed.minCount) || 1)),
-        query:normalizeShelfTagQuery(parsed.query),
-        valid:true
-      };
-    }
-  } catch {}
-  return { offset:0, revision:'', minCount:1, query:'', valid:false };
-}
-
-function eligibleShelfTagCount(entries = [], minCount = 1) {
-  const items = Array.isArray(entries) ? entries : [];
-  const threshold = Math.max(1, Math.floor(Number(minCount) || 1));
-  let low = 0;
-  let high = items.length;
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-    const count = Math.max(0, Number(items[middle] && items[middle].count) || 0);
-    if (count >= threshold) low = middle + 1;
-    else high = middle;
-  }
-  return low;
-}
-
-function setPrivateRevalidationHeaders(res, etag) {
-  res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
-  res.setHeader('ETag', etag);
-  appendVaryHeader(res, 'Cookie');
-}
-
-function sendConditionalJson(req, res, body, etag, markerHeader, markerValue) {
-  setPrivateRevalidationHeaders(res, etag);
-  if (markerHeader && markerValue) res.setHeader(markerHeader, markerValue);
-  if (clientHasMatchingEtag(req, etag)) return res.status(304).end();
-  return res.status(200).json(body);
-}
+const {
+  encodeShelfCursor, decodeShelfCursor, encodeTreeCursor, decodeTreeCursor,
+  encodeFolderFilterCursor, decodeFolderFilterCursor, normalizeShelfTagQuery,
+  encodeShelfTagCursor, decodeShelfTagCursor, eligibleShelfTagCount
+} = createNovelsRouteCursorUtils({
+  LIBRARY_SHELF_CURSOR_PASS, LIBRARY_TREE_CURSOR_PASS,
+  LIBRARY_FOLDER_FILTER_CURSOR_PASS, LIBRARY_SHELF_TAG_CURSOR_PASS
+});
 
 function buildNovelsEtag(body, auth, accountService, librarySignature, options = {}) {
   const scope = options.scope || buildAuthCacheScope(auth, accountService);
@@ -270,31 +161,6 @@ function buildNovelsEtag(body, auth, accountService, librarySignature, options =
 }
 
 
-
-function createRequestAbortContext(req, res) {
-  const controller = new AbortController();
-  let cleaned = false;
-  const abort = () => {
-    if (!cleaned && !controller.signal.aborted) controller.abort();
-  };
-  const onResponseClose = () => {
-    if (!res.writableEnded) abort();
-  };
-  if (req && typeof req.once === 'function') req.once('aborted', abort);
-  if (res && typeof res.once === 'function') res.once('close', onResponseClose);
-  return {
-    signal: controller.signal,
-    cleanup() {
-      cleaned = true;
-      if (req && typeof req.off === 'function') req.off('aborted', abort);
-      if (res && typeof res.off === 'function') res.off('close', onResponseClose);
-    }
-  };
-}
-
-function isAbortError(err) {
-  return !!(err && (err.name === 'AbortError' || err.code === 'CONTENT_WORKER_TASK_ABORTED'));
-}
 
 function isSearchScanRequest(req) {
   const header = typeof req.get === 'function' ? req.get('X-Search-Scan') : '';
@@ -337,6 +203,7 @@ function createNovelsRouter(options = {}) {
   const libraryPath = options.libraryPath;
   const libraryService = options.libraryService;
   const contentService = options.contentService;
+  const illustratedBundleService = options.illustratedBundleService || null;
   const sessionStore = options.sessionStore || { getSession: () => ({ kind: 'user', userId: '__test__' }) };
   const accountService = options.accountService || { getUserLibraryAccess: () => ({ mode: 'all', folders: [] }) };
   const userStateServiceManager = options.userStateServiceManager || null;
@@ -346,20 +213,17 @@ function createNovelsRouter(options = {}) {
   const requireSameOrigin = options.requireSameOrigin || ((_req, _res, next) => next());
   const requireCsrf = options.requireCsrf || ((_req, _res, next) => next());
   const checkApiWriteLimit = options.checkApiWriteLimit || (() => true);
+  router.use(require('../middleware/feature-permissions').createFeaturePermissionGate({sessionStore,accountService}));
   const aclBypassForStructureSmoke = !options.sessionStore && !options.accountService;
+  const libraryShuffle = createLibraryShuffleService();
+  const shuffleIdentity = auth => ({actor:String(auth.session?.userId || auth.session?.id || ''),exempt:hasFeaturePermission(auth.session,accountService,'shuffleCooldownBypass')});
   const novelsResponseCache = new Map();
-  const shelfResponseCache = new Map();
-  const shelfFacetResponseCache = new Map();
-  const shelfFacetDatasetCache = new Map();
-  const folderFacetDatasetCache = new Map();
   const authorizedLibraryCache = new WeakMap();
-  const variantPresentationCache = new WeakMap();
-  const variantFingerprintSchedule = new WeakMap();
-  const variantUndoTokens = new Map();
-  const VARIANT_UNDO_TTL_MS = Math.max(15000, Math.min(5 * 60 * 1000, Number(options.variantUndoTtlMs) || 90 * 1000));
-  const VARIANT_UNDO_MAX = Math.max(4, Math.min(64, Number(options.variantUndoMax) || 16));
+  const AUTHORIZED_LIBRARY_CACHE_MAX = Math.max(1, Math.min(32, Number(options.authorizedLibraryCacheMax) || 12));
+  const AUTHORIZED_LIBRARY_CACHE_MAX_REFS = Math.max(1000, Math.min(4_000_000, Number(options.authorizedLibraryCacheMaxRefs) || 480_000));
   const treeCatalogCache = new WeakMap();
   const shelfFacetCache = new WeakMap();
+  const shelfStaticFacetCache = new WeakMap();
   const shelfStateRevisionBuilder = createShelfStateRevisionBuilder({
     stableHash,
     stateRevisionPass:LIBRARY_STATE_REVISION_SPLIT_PASS,
@@ -368,69 +232,55 @@ function createNovelsRouter(options = {}) {
   });
   const shelfSelectionMembershipCache = new WeakMap();
   const shelfVariantIdsCache = new WeakMap();
+  const shelfSearchIndex = createLibraryShelfSearchIndex({
+    getAliases:novel => variantIdsForNovel(novel),
+    getMetadataChanges:revision=>metadataService?.getPresentationChangesSince?.(revision),
+    maxQueriesPerCatalog:options.shelfSearchPrefixCacheMax
+  });
   const NOVELS_RESPONSE_CACHE_MAX = Math.max(0, Number(options.novelsResponseCacheMax) || 128);
   const NOVELS_RESPONSE_CACHE_MAX_BYTES = Math.max(0, Number(options.novelsResponseCacheMaxBytes) || 16 * 1024 * 1024);
   const NOVELS_RESPONSE_CACHE_ENTRY_MAX_BYTES = Math.max(0, Number(options.novelsResponseCacheEntryMaxBytes) || 2 * 1024 * 1024);
+  const LEGACY_NOVELS_MAX_UNPAGED = Math.max(100, Math.min(20000, Number(options.legacyNovelsMaxUnpaged) || 5000));
+  const LEGACY_NOVELS_PAGE_MAX = Math.max(100, Math.min(2000, Number(options.legacyNovelsPageMax) || 1000));
   let novelsResponseCacheBytes = 0;
-  const SHELF_RESPONSE_CACHE_MAX = Math.max(8, Math.min(512, Number(options.shelfResponseCacheMax) || 96));
-  const SHELF_FACET_RESPONSE_CACHE_MAX = Math.max(4, Math.min(128, Number(options.shelfFacetResponseCacheMax) || 32));
-  const SHELF_FACET_DATASET_CACHE_MAX = Math.max(2, Math.min(64, Number(options.shelfFacetDatasetCacheMax) || 16));
-  const FOLDER_FACET_DATASET_CACHE_MAX = Math.max(2, Math.min(64, Number(options.folderFacetDatasetCacheMax) || 16));
   const LIBRARY_FINGERPRINT_ENTRY_DELAY_MS = Math.max(1000, Math.min(120000, Number(options.libraryFingerprintEntryDelayMs) || 15000));
-  const LIBRARY_SHELF_BUILD_CONCURRENCY = Math.max(1, Math.min(4, Number(options.libraryShelfBuildConcurrency) || 1));
-  const LIBRARY_SHELF_BUILD_MAX_PENDING = Math.max(LIBRARY_SHELF_BUILD_CONCURRENCY, Math.min(64, Number(options.libraryShelfBuildMaxPending) || 8));
-  const libraryPresentationTasks = new Map();
-  const libraryPresentationQueue = [];
-  let libraryPresentationActive = 0;
-  const libraryPresentationMetrics = { started:0, completed:0, failed:0, joined:0, rejected:0, maxPending:0 };
-
-  function drainLibraryPresentationQueue() {
-    while (libraryPresentationActive < LIBRARY_SHELF_BUILD_CONCURRENCY && libraryPresentationQueue.length) {
-      const item = libraryPresentationQueue.shift();
-      libraryPresentationActive += 1;
-      libraryPresentationMetrics.started += 1;
-      setImmediate(() => {
-        Promise.resolve().then(item.task).then(value => {
-          libraryPresentationMetrics.completed += 1;
-          item.resolve(value);
-        }, error => {
-          libraryPresentationMetrics.failed += 1;
-          item.reject(error);
-        }).finally(() => {
-          libraryPresentationActive = Math.max(0, libraryPresentationActive - 1);
-          drainLibraryPresentationQueue();
-        });
-      });
-    }
+  const shelfRuntime = createNovelsShelfRuntime({
+    responseCacheMax:options.shelfResponseCacheMax,
+    responseCacheMaxBytes:options.shelfResponseCacheMaxBytes,
+    selectionSnapshotCacheMax:options.shelfSelectionSnapshotCacheMax,
+    selectionSnapshotCacheMaxRefs:options.shelfSelectionSnapshotCacheMaxRefs,
+    facetResponseCacheMax:options.shelfFacetResponseCacheMax,
+    facetResponseCacheMaxBytes:options.shelfFacetResponseCacheMaxBytes,
+    facetDatasetCacheMax:options.shelfFacetDatasetCacheMax,
+    facetDatasetCacheMaxRefs:options.shelfFacetDatasetCacheMaxRefs,
+    folderFacetDatasetCacheMax:options.folderFacetDatasetCacheMax,
+    folderFacetDatasetCacheMaxRefs:options.folderFacetDatasetCacheMaxRefs,
+    presentationConcurrency:options.libraryShelfBuildConcurrency,
+    presentationMaxPending:options.libraryShelfBuildMaxPending,
+    taskTimeoutMs:options.libraryShelfTaskTimeoutMs,
+    busyPass:LIBRARY_SHELF_STABILITY_PASS
+  });
+  const {
+    getShelfResponseCache,
+    setShelfResponseCache,
+    getShelfSelectionSnapshotCache,
+    setShelfSelectionSnapshotCache,
+    getShelfFacetResponseCache,
+    setShelfFacetResponseCache,
+    getShelfFacetDatasetCache,
+    setShelfFacetDatasetCache,
+    getFolderFacetDatasetCache,
+    setFolderFacetDatasetCache,
+    runLibraryPresentationTask
+  } = shelfRuntime;
+  async function runRequestPresentationTask(res,key,task){
+    const context=createRequestAbortContext(null,res);
+    try{if(res.destroyed)throw Object.assign(new Error('Aborted'),{name:'AbortError'});return await runLibraryPresentationTask(key,task,{signal:context.signal});}
+    finally{context.cleanup();}
   }
 
-  function runLibraryPresentationTask(taskKey, task) {
-    const key = String(taskKey || '');
-    const existing = key ? libraryPresentationTasks.get(key) : null;
-    if (existing) {
-      libraryPresentationMetrics.joined += 1;
-      return existing;
-    }
-    const pending = libraryPresentationActive + libraryPresentationQueue.length;
-    libraryPresentationMetrics.maxPending = Math.max(libraryPresentationMetrics.maxPending, pending);
-    if (pending >= LIBRARY_SHELF_BUILD_MAX_PENDING) {
-      libraryPresentationMetrics.rejected += 1;
-      const error = new Error('library shelf build queue is full');
-      error.code = 'LIBRARY_SHELF_BUSY';
-      error.retryAfterSeconds = 1;
-      error.pass = LIBRARY_SHELF_STABILITY_PASS;
-      return Promise.reject(error);
-    }
-    let resolveTask;
-    let rejectTask;
-    const promise = new Promise((resolve, reject) => { resolveTask = resolve; rejectTask = reject; })
-      .finally(() => { if (key && libraryPresentationTasks.get(key) === promise) libraryPresentationTasks.delete(key); });
-    if (key) libraryPresentationTasks.set(key, promise);
-    libraryPresentationQueue.push({ key, task, resolve:resolveTask, reject:rejectTask });
-    libraryPresentationMetrics.maxPending = Math.max(libraryPresentationMetrics.maxPending, libraryPresentationActive + libraryPresentationQueue.length);
-    drainLibraryPresentationQueue();
-    return promise;
-  }
+
+
 
   if (!libraryPath) throw new Error('libraryPath is required');
   if (!libraryService) throw new Error('libraryService is required');
@@ -445,111 +295,126 @@ function createNovelsRouter(options = {}) {
     return metadataService && typeof metadataService.enrichNovel === 'function' ? metadataService.enrichNovel(novel) : novel;
   }
 
-  function getShelfResponseCache(cacheKey) {
-    const hit = shelfResponseCache.get(cacheKey);
-    if (!hit) return null;
-    shelfResponseCache.delete(cacheKey);
-    shelfResponseCache.set(cacheKey, hit);
-    return hit;
-  }
 
-  function setShelfResponseCache(cacheKey, entry) {
-    if (!cacheKey || !entry) return;
-    if (shelfResponseCache.has(cacheKey)) shelfResponseCache.delete(cacheKey);
-    shelfResponseCache.set(cacheKey, entry);
-    while (shelfResponseCache.size > SHELF_RESPONSE_CACHE_MAX) {
-      const oldest = shelfResponseCache.keys().next().value;
-      if (!oldest) break;
-      shelfResponseCache.delete(oldest);
-    }
-  }
 
-  function getShelfFacetResponseCache(cacheKey) {
-    const hit = shelfFacetResponseCache.get(cacheKey);
-    if (!hit) return null;
-    shelfFacetResponseCache.delete(cacheKey);
-    shelfFacetResponseCache.set(cacheKey, hit);
-    return hit;
-  }
-
-  function setShelfFacetResponseCache(cacheKey, entry) {
-    if (!cacheKey || !entry) return;
-    if (shelfFacetResponseCache.has(cacheKey)) shelfFacetResponseCache.delete(cacheKey);
-    shelfFacetResponseCache.set(cacheKey, entry);
-    while (shelfFacetResponseCache.size > SHELF_FACET_RESPONSE_CACHE_MAX) {
-      const oldest = shelfFacetResponseCache.keys().next().value;
-      if (!oldest) break;
-      shelfFacetResponseCache.delete(oldest);
-    }
-  }
-
-  function getShelfFacetDatasetCache(cacheKey) {
-    const hit = shelfFacetDatasetCache.get(cacheKey);
-    if (!hit) return null;
-    shelfFacetDatasetCache.delete(cacheKey);
-    shelfFacetDatasetCache.set(cacheKey, hit);
-    return hit;
-  }
-
-  function setShelfFacetDatasetCache(cacheKey, entry) {
-    if (!cacheKey || !entry) return;
-    if (shelfFacetDatasetCache.has(cacheKey)) shelfFacetDatasetCache.delete(cacheKey);
-    shelfFacetDatasetCache.set(cacheKey, entry);
-    while (shelfFacetDatasetCache.size > SHELF_FACET_DATASET_CACHE_MAX) {
-      const oldest = shelfFacetDatasetCache.keys().next().value;
-      if (!oldest) break;
-      shelfFacetDatasetCache.delete(oldest);
-    }
-  }
-
-  function getFolderFacetDatasetCache(cacheKey) {
-    const hit = folderFacetDatasetCache.get(cacheKey);
-    if (!hit) return null;
-    folderFacetDatasetCache.delete(cacheKey);
-    folderFacetDatasetCache.set(cacheKey, hit);
-    return hit;
-  }
-
-  function setFolderFacetDatasetCache(cacheKey, entry) {
-    if (!cacheKey || !entry) return;
-    if (folderFacetDatasetCache.has(cacheKey)) folderFacetDatasetCache.delete(cacheKey);
-    folderFacetDatasetCache.set(cacheKey, entry);
-    while (folderFacetDatasetCache.size > FOLDER_FACET_DATASET_CACHE_MAX) {
-      const oldest = folderFacetDatasetCache.keys().next().value;
-      if (!oldest) break;
-      folderFacetDatasetCache.delete(oldest);
-    }
-  }
-
-  async function getAuthorizedLibrary(req, res) {
-    const auth = aclBypassForStructureSmoke ? { ok: true, session: { kind: 'user', userId: '__test__' }, access: { mode: 'all', folders: [] } } : getUserLibraryAccessFromRequest(req, { sessionStore, accountService });
+  async function getAuthorizedLibrary(req, res, opdsAuth = null) {
+    const auth = opdsAuth || (aclBypassForStructureSmoke ? { ok: true, session: { kind: 'user', userId: '__test__' }, access: { mode: 'all', folders: [] } } : getUserLibraryAccessFromRequest(req, { sessionStore, accountService }));
     if (!auth.ok) {
       sendAclFailure(res, auth);
       return null;
     }
-    const library = typeof libraryService.getLibraryCachedForRequestAsync === 'function'
-      ? await libraryService.getLibraryCachedForRequestAsync()
-      : typeof libraryService.getLibraryCachedAsync === 'function'
-        ? await libraryService.getLibraryCachedAsync()
-        : libraryService.getLibraryCached();
+    if (/^\/novels\/shelf(?:\/|$)/.test(String(req.path || ''))) appendVaryHeader(res,'X-Metadata-View');
+    if (!opdsAuth && req.get?.('X-Metadata-View') === '1' && /^\/novels\/shelf(?:\/|$)/.test(String(req.path || ''))) {
+      if (!(auth.session?.kind==='owner'||require('../services/feature-permissions').currentPermissions(auth.session,accountService)?.metadataAccess===true)) {sendAclFailure(res,{status:403,error:'metadata_access_required'});return null;}
+      auth.access={mode:'all',folders:[]}; auth.metadataView=true;
+    }
+    const library = await readLibraryForRequest(libraryService);
     libraryService.setLibraryMetaHeaders(res);
     if (!Array.isArray(library)) return { auth, library:[], filtered:[] };
-    if (auth.access && auth.access.mode === 'all') return { auth, library, filtered:library };
+    if (auth.access && auth.access.mode === 'all') return applyAdultDisplayFilter(req, res, { auth, library, filtered:library }, !!opdsAuth);
     const accessSig = stableHash(auth.access || {});
-    let byAccess = authorizedLibraryCache.get(library);
-    if (!byAccess) {
-      byAccess = new Map();
-      authorizedLibraryCache.set(library, byAccess);
+    let cache = authorizedLibraryCache.get(library);
+    if (!cache) {
+      cache = { entries:new Map(), refs:0, pass:LIBRARY_AUTHORIZED_CACHE_BUDGET_PASS };
+      authorizedLibraryCache.set(library, cache);
     }
-    let filtered = byAccess.get(accessSig);
-    if (!filtered) {
+    let entry = cache.entries.get(accessSig);
+    let filtered = entry && entry.filtered;
+    if (filtered) {
+      cache.entries.delete(accessSig);
+      cache.entries.set(accessSig, entry);
+    } else {
       filtered = filterLibraryByAccess(library, auth.access);
-      byAccess.set(accessSig, filtered);
-      while (byAccess.size > 128) byAccess.delete(byAccess.keys().next().value);
+      entry = { filtered, refs:Math.max(0, filtered.length) };
+      cache.entries.set(accessSig, entry);
+      cache.refs += entry.refs;
+      while (cache.entries.size > 1 && (cache.entries.size > AUTHORIZED_LIBRARY_CACHE_MAX || cache.refs > AUTHORIZED_LIBRARY_CACHE_MAX_REFS)) {
+        const oldestKey = cache.entries.keys().next().value;
+        const oldest = cache.entries.get(oldestKey);
+        cache.entries.delete(oldestKey);
+        cache.refs = Math.max(0, cache.refs - Math.max(0, Number(oldest && oldest.refs) || 0));
+      }
     }
-    return { auth, library, filtered };
+    return applyAdultDisplayFilter(req, res, { auth, library, filtered }, !!opdsAuth);
   }
 
+  async function applyAdultDisplayFilter(req, res, ctx, force = false) {
+    if (ctx.auth.metadataView) return ctx;
+    const catalogRequest = force || /^\/novels(?:\/(?:shelf|tree)(?:\/|$).*)?$/.test(String(req.path || ''));
+    if (options.personalTrashService && catalogRequest) {
+      const record = await options.personalTrashService.read(ctx.auth.session.userId);
+      ctx.auth.personalTrashRevision = record.revision;
+      ctx.filtered = options.personalTrashService.filter(ctx.filtered, record);
+      res.setHeader('X-Library-Signature', `${res.getHeader('X-Library-Signature') || ''}:personal:${record.revision}`);
+    }
+    const service = options.libraryAdultDisplayService;
+    if (!service || !catalogRequest) return ctx;
+    const [preference, policy] = await Promise.all([service.readPreference(ctx.auth.session.userId), service.readPolicy(ctx.auth.session.userId)]);
+    const shared = preference.showAdultWorks ? {} : getSharedStateForAuth(ctx.auth);
+    const tagRevision = preference.showAdultWorks ? '' : buildShelfStateRevisions(shared).tree;
+    const metadataRevision = getMetadataRevision();
+    const tags = createUserTagContext(shared);
+    // Keep the public signature unchanged. Only the internal selection scope may
+    // ignore metadata revisions when adult filtering cannot change membership.
+    if (preference.showAdultWorks) ctx.selectionLibrarySignature = stableHash([String(res.getHeader('X-Library-Signature') || ''), preference.revision, policy.revision, policy.tags]);
+    const displayRevision = stableHash([preference.revision, preference.showAdultWorks, policy.revision, policy.tags, metadataRevision, tagRevision]);
+    res.setHeader('X-Library-Signature', `${res.getHeader('X-Library-Signature') || ''}:${displayRevision}`);
+    ctx.adultDisplay = { source:ctx.filtered, preference, policy, metadataRevision, tagRevision, tags };
+    if (!preference.showAdultWorks) ctx.filtered = await runRequestPresentationTask(res,`adult-display:${displayRevision}:${String(res.getHeader('X-Library-Signature'))}:${stableHash(buildAuthCacheScope(ctx.auth, accountService))}`,
+      () => service.filter(ctx.filtered, { preference, policy, enrichNovel, userTags:novel => userTagsForNovel(tags, novel), metadataRevision, tagRevision }));
+    ctx.displayFiltered = !preference.showAdultWorks;
+    return ctx;
+  }
+
+  const adultSourceIndexes = new WeakMap();
+  const adultPresentationViews = new WeakMap();
+  async function getDisplayVariantPresentation(ctx, presentationOptions = {}) {
+    const display = ctx.adultDisplay;
+    const presentation = await getVariantPresentationAsync(display?.source || ctx.filtered, presentationOptions);
+    if (!display || display.preference.showAdultWorks) return presentation;
+    let index = adultSourceIndexes.get(display.source);
+    if (!index) { index = new Map(display.source.map(novel => [String(novel.id), novel])); adultSourceIndexes.set(display.source, index); }
+    const items = await options.libraryAdultDisplayService.filter(presentation.items, {
+      ...display, enrichNovel:novel => novel,
+      tagRevision:`${display.tagRevision}:${presentation.fingerprintRevision}:${presentation.preferenceRevision}`,
+      userTags:novel => [...userTagsForNovel(display.tags, novel), ...variantIdsForNovel(novel).flatMap(id => {
+        const raw = index.get(id); if (!raw) return [];
+        const value = enrichNovel(raw);
+        return [value.tags, value.genres].flatMap(tags => Array.isArray(tags) ? tags : []);
+      })]
+    });
+    if (items.length === presentation.items.length) return presentation;
+    const revision = `${presentation.metadataRevision}:${presentation.fingerprintRevision}:${presentation.preferenceRevision}`;
+    const cached = adultPresentationViews.get(items);
+    if (cached?.source === presentation && cached.revision === revision) return cached.value;
+    const value = { ...presentation, items, byAlias:new Map(items.flatMap(novel => variantIdsForNovel(novel).map(id => [id, novel]))),
+      byId:new Map(items.map(novel => [String(novel.id), novel])), hiddenVariantCount:items.reduce((sum, novel) => sum + (Number(novel.hiddenVariantCount) || 0), 0) };
+    adultPresentationViews.set(items, { source:presentation, revision, value });
+    return value;
+  }
+
+  async function getAuthorizedNovelForRead(req, res, novelId, options = {}) {
+    const auth = aclBypassForStructureSmoke ? { ok:true, session:{ kind:'user', userId:'__test__' }, access:{ mode:'all', folders:[] } } : getUserLibraryAccessFromRequest(req, { sessionStore, accountService });
+    if (!auth.ok) {
+      sendAclFailure(res, auth);
+      return null;
+    }
+    let novel = null;
+    if (libraryService && typeof libraryService.getNovelByIdCachedAsync === 'function') {
+      novel = await libraryService.getNovelByIdCachedAsync(novelId, options);
+      libraryService.setLibraryMetaHeaders(res);
+    } else {
+      const ctx = await getAuthorizedLibrary(req, res);
+      if (!ctx) return null;
+      novel = getNovelFromAuthorizedContext(ctx, novelId);
+      return { auth:ctx.auth, novel, pass:LIBRARY_TARGETED_NOVEL_READ_PASS, fallback:true };
+    }
+    if (!novel) return { auth, novel:null, pass:LIBRARY_TARGETED_NOVEL_READ_PASS };
+    if (options.filterEpisodes === true && novel.isMultiFile && !(auth.access && auth.access.mode === 'all')) {
+      novel = filterLibraryByAccess([novel], auth.access)[0] || null;
+    }
+    return { auth, novel, pass:LIBRARY_TARGETED_NOVEL_READ_PASS, fallback:false };
+  }
 
 
 
@@ -617,196 +482,10 @@ function createNovelsRouter(options = {}) {
     return { body, bodyHash, payloadBytes, scope, cacheHit: false, serializeMs, responseCacheBytes: novelsResponseCacheBytes, cacheSkipped, cacheSkipReason };
   }
 
-  function mutationPermissionPathForFilePath(value) {
-    const normalized = String(value || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-    if (!normalized) return '';
-    const parent = path.posix.dirname(normalized);
-    return parent === '.' || parent === '/' ? '' : parent.replace(/^\/+|\/+$/g, '');
-  }
+  const { mutationPermissionPathForFilePath, novelMutationPermissionPath, serializeNovelMeta, shelfText, normalizeFacetText, shelfGroupKind, shelfPublicationStatus, shelfCategories, shelfFilterTags, deriveShelfFacets, serializeTreeNovel, serializeShelfNovel, serializeVariantCandidateNovel } = createNovelsSerializers({ LIBRARY_EPISODE_BOUNDARY_PAYLOAD_PASS, LIBRARY_VARIANT_VIEW_CONTRACT_PASS, LIBRARY_FOCUSED_FOLDER_COMPACT_PAYLOAD_PASS, LIBRARY_VARIANT_GROUPING_PASS, LIBRARY_VARIANT_COMPARE_ROUTE_PASS });
 
-  function novelMutationPermissionPath(novel) {
-    if (!novel) return '';
-    if (novel.isMultiFile) {
-      const episode = (Array.isArray(novel.episodes) ? novel.episodes : []).find(item => item && item.path);
-      return mutationPermissionPathForFilePath(episode && episode.path);
-    }
-    return mutationPermissionPathForFilePath(novel.singlePath);
-  }
-
-  function serializeNovelMeta(novel) {
-    return {
-      id: novel.id,
-      title: novel.title,
-      fileName: novel.isMultiFile ? novel.title : path.basename(novel.singlePath || '', '.txt'),
-      categoryPath: novel.categoryPath || '',
-      mutationPermissionPath: shelfText(novelMutationPermissionPath(novel), 720),
-      category: novel.category || [],
-      isMultiFile: novel.isMultiFile,
-      episodeCount: novel.isMultiFile ? novel.episodes.length : 1,
-      episodes: novel.isMultiFile ? novel.episodes.map(e => ({
-        id: e.id,
-        title: e.title,
-        fileName: path.basename(e.path || '', '.txt'),
-      })) : [],
-      isVirtualEpisodeGroup: !!novel.isVirtualEpisodeGroup,
-      episodeGroupingKind: shelfText(novel.episodeGroupingKind, 48),
-      episodeGroupingPass: shelfText(novel.episodeGroupingPass, 96),
-      coverUrl: shelfCoverUrl(novel.coverUrl || novel.cover || ''),
-      author: shelfText(novel.author, 160),
-      description: shelfText(novel.description || novel.synopsis, 500),
-      genres: (Array.isArray(novel.genres) ? novel.genres : []).slice(0, 24).map(value => shelfText(value, 100)).filter(Boolean),
-      tags: (Array.isArray(novel.tags) ? novel.tags : []).slice(0, 40).map(value => shelfText(value, 100)).filter(Boolean),
-      userTags: (Array.isArray(novel.userTags) ? novel.userTags : []).slice(0, 20).map(value => shelfText(value, 40)).filter(Boolean),
-      publicationStatus:shelfText(novel.publicationStatus, 80),
-      publicationYear: Number.isFinite(Number(novel.publicationYear)) ? Number(novel.publicationYear) : null,
-      metadata: novel.metadata || null
-    };
-  }
-
-  function shelfText(value, maxLength = 240) {
-    return String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, Math.max(0, Number(maxLength) || 0));
-  }
-
-  function shelfCoverUrl(value) {
-    const raw = shelfText(value, 2048);
-    if (!raw) return '';
-    if (raw.startsWith('/') && !raw.startsWith('//')) return raw;
-    return '';
-  }
-
-  function normalizeFacetText(value, maxLength = 160) {
-    return shelfText(value, maxLength).replace(/\s+/g, ' ').trim();
-  }
-
-  function hasCompleteMarker(novel) {
-    if (Array.isArray(novel && novel.variants) && novel.variants.some(item => item && item.complete)) return true;
-    const source = [novel && novel.title, novel && novel.fileName, novel && novel.singlePath]
-      .map(value => String(value || ''))
-      .join(' ');
-    return /(?:^|[\s._()\[\]-])(?:완결|완|完)(?=$|[\s._()\[\]-])/u.test(source);
-  }
-
-  function shelfGroupKind(novel) {
-    if (Number(novel && novel.hiddenVariantCount) > 0 || novel && novel.isVariantGroup) return 'variants';
-    if (novel && novel.isVirtualEpisodeGroup) return 'sequence';
-    if (novel && novel.isMultiFile) return 'series';
-    return 'single';
-  }
-
-  function shelfPublicationStatus(novel) {
-    const explicitStatus = normalizeFacetText(novel && novel.publicationStatus, 80).toLocaleLowerCase('ko-KR');
-    return /완결|complete|completed|finished|end/.test(explicitStatus)
-      ? 'complete'
-      : /연재|ongoing|serial|publishing/.test(explicitStatus)
-        ? 'ongoing'
-        : hasCompleteMarker(novel) ? 'complete' : 'ongoing';
-  }
-
-  function shelfCategories(novel) {
-    return (Array.isArray(novel && novel.category) ? novel.category : String(novel && novel.categoryPath || '').split('>'))
-      .map(value => normalizeFacetText(value, 120)).filter(Boolean).slice(0, 24);
-  }
-
-  function shelfFilterTags(novel, userTags = null) {
-    const filterTags = [];
-    const seenFilterTags = new Set();
-    const appendFilterTags = (values, maxItems) => {
-      let appended = 0;
-      for (const raw of Array.isArray(values) ? values : []) {
-        const value = normalizeFacetText(raw, 100);
-        const key = value.toLocaleLowerCase('ko-KR');
-        if (!value || seenFilterTags.has(key)) continue;
-        seenFilterTags.add(key);
-        filterTags.push(value);
-        appended += 1;
-        if (appended >= maxItems) break;
-      }
-    };
-    // User-defined tags are resolved lazily from the immutable per-user shelf
-    // snapshot. This avoids cloning the complete catalog merely to run filters.
-    appendFilterTags(userTags, 20);
-    appendFilterTags(novel && novel.userTags, 20);
-    appendFilterTags(novel && novel.tags, 40);
-    appendFilterTags(novel && novel.genres, 24);
-    return filterTags;
-  }
-
-  function deriveShelfFacets(novel, options = {}) {
-    return {
-      publicationStatus:shelfPublicationStatus(novel),
-      author:normalizeFacetText(novel && novel.author, 160),
-      categories:shelfCategories(novel),
-      filterTags:shelfFilterTags(novel, options.userTags),
-      groupKind:shelfGroupKind(novel)
-    };
-  }
-
-  function buildTreeEpisodeSearchText(novel) {
-    if (!novel || !novel.isMultiFile || !Array.isArray(novel.episodes)) return '';
-    const maxChars = 32768;
-    const labels = [];
-    let used = 0;
-    for (const item of novel.episodes) {
-      const title = shelfText(item && item.title, 240);
-      const fileName = shelfText(path.basename(item && item.path || '', '.txt'), 240);
-      const value = title && fileName && title !== fileName ? `${title} ${fileName}` : title || fileName;
-      if (!value) continue;
-      const remaining = maxChars - used - (labels.length ? 1 : 0);
-      if (remaining <= 0) break;
-      labels.push(value.slice(0, remaining));
-      used += Math.min(value.length, remaining) + (labels.length > 1 ? 1 : 0);
-      if (used >= maxChars) break;
-    }
-    return labels.join(' ').toLocaleLowerCase('ko-KR');
-  }
-
-  function serializeTreeNovel(novel, duplicateInfo = null, options = {}) {
-    const duplicate = duplicateInfo && duplicateInfo.count > 1 ? duplicateInfo : null;
-    const base = {
-      id:String(novel && novel.id || '').slice(0, 200),
-      title:shelfText(novel && novel.title, 240),
-      fileName:shelfText(novel && novel.isMultiFile ? novel.title : path.basename(novel && novel.singlePath || '', '.txt'), 240),
-      categoryPath:shelfText(novel && novel.categoryPath, 480),
-      mutationPermissionPath:shelfText(novelMutationPermissionPath(novel), 720),
-      category:(Array.isArray(novel && novel.category) ? novel.category : []).slice(0, 24).map(value => shelfText(value, 120)).filter(Boolean),
-      isMultiFile:!!(novel && novel.isMultiFile),
-      episodeCount:novel && novel.isMultiFile ? Math.max(0, Number((novel.episodes || []).length) || 0) : 1,
-      episodes:[],
-      episodesLoaded:!(novel && novel.isMultiFile),
-      episodeSearchText:options.includeEpisodeSearchText === false ? '' : buildTreeEpisodeSearchText(novel),
-      episodeBoundaryPass:novel && novel.isMultiFile ? LIBRARY_EPISODE_BOUNDARY_PAYLOAD_PASS : '',
-      progressAliases:Array.from(new Set([
-        novel && novel.id,
-        ...(Array.isArray(novel && novel.progressAliases) ? novel.progressAliases : []),
-        ...(Array.isArray(duplicate && duplicate.progressAliases) ? duplicate.progressAliases : [])
-      ].map(value => shelfText(value, 200)).filter(Boolean))),
-      variantMemberIds:Array.from(new Set([
-        novel && novel.id,
-        ...(Array.isArray(duplicate && duplicate.variantMemberIds) ? duplicate.variantMemberIds : []),
-        ...(Array.isArray(duplicate && duplicate.progressAliases) ? duplicate.progressAliases : [])
-      ].map(value => shelfText(value, 200)).filter(Boolean))),
-      isVirtualEpisodeGroup:!!(novel && novel.isVirtualEpisodeGroup),
-      episodeGroupingKind:shelfText(novel && novel.episodeGroupingKind, 48),
-      episodeGroupingPass:shelfText(novel && novel.episodeGroupingPass, 96),
-      duplicateEstimated:!!duplicate,
-      duplicateGroupId:duplicate ? shelfText(duplicate.groupId, 80) : '',
-      duplicateCount:duplicate ? Math.max(2, Number(duplicate.count) || 2) : 0,
-      duplicateRepresentativeId:duplicate ? shelfText(duplicate.representativeId, 200) : '',
-      duplicateRelation:duplicate ? shelfText(duplicate.relation, 40) : '',
-      duplicateIsRepresentative:!!(duplicate && String(duplicate.representativeId || '') === String(novel && novel.id || '')),
-      duplicateViewContractPass:LIBRARY_VARIANT_VIEW_CONTRACT_PASS
-    };
-    if (options.focusedCompact === true) return { ...base, focusedCompactPayloadPass:LIBRARY_FOCUSED_FOLDER_COMPACT_PAYLOAD_PASS };
-    return {
-      ...base,
-      author:shelfText(novel && novel.author, 160),
-      description:shelfText(novel && (novel.description || novel.synopsis), 500),
-      tags:[...(Array.isArray(novel && novel.tags) ? novel.tags : []), ...(Array.isArray(novel && novel.genres) ? novel.genres : [])].slice(0,40).map(value => shelfText(value,100)).filter(Boolean),
-      userTags:(Array.isArray(novel && novel.userTags) ? novel.userTags : []).slice(0,20).map(value => shelfText(value,40)).filter(Boolean),
-      coverUrl:shelfCoverUrl(novel && (novel.coverUrl || novel.cover || '')),
-      metadata:novel && novel.metadata || null
-    };
-  }
+  const normalizeFolderFacetPath = value => normalizeFolderFacetPathWith(normalizeFacetText, value);
+  const folderFacetPrefixes = novel => folderFacetPrefixesWith(normalizeFacetText, novel);
 
   function treeDuplicateInfoForNovel(presentation, novel) {
     const id = String(novel && novel.id || '');
@@ -830,7 +509,7 @@ function createNovelsRouter(options = {}) {
   }
 
   function getTreeCatalogSource(ctx) {
-    if (ctx && ctx.auth && ctx.auth.access && ctx.auth.access.mode === 'all' && typeof libraryService.getShelfTitleCatalog === 'function') {
+    if (ctx && !ctx.displayFiltered && ctx.auth && ctx.auth.access && ctx.auth.access.mode === 'all' && typeof libraryService.getShelfTitleCatalog === 'function') {
       const titleCatalog = libraryService.getShelfTitleCatalog();
       if (Array.isArray(titleCatalog) && titleCatalog.length === ctx.library.length) return titleCatalog;
     }
@@ -873,146 +552,31 @@ function createNovelsRouter(options = {}) {
     return byFolder.get(normalizeFolderFacetPath(folderPath)) || [];
   }
 
-  function serializeShelfNovel(novel) {
-    const aliases = (Array.isArray(novel.progressAliases) ? novel.progressAliases : [novel.id])
-      .map(value => String(value || '').slice(0, 200)).filter(Boolean);
-    const variants = (Array.isArray(novel.variants) ? novel.variants : []).slice(0, 128).map(item => ({
-      id:shelfText(item && item.id, 200),
-      title:shelfText(item && item.title, 240),
-      fileName:shelfText(item && item.fileName, 240),
-      categoryPath:shelfText(item && item.categoryPath, 480),
-      relativePath:shelfText(item && item.relativePath, 720),
-      author:shelfText(item && item.author, 160),
-      rangeStart:item && item.rangeStart != null && Number.isFinite(Number(item.rangeStart)) ? Number(item.rangeStart) : null,
-      rangeEnd:item && item.rangeEnd != null && Number.isFinite(Number(item.rangeEnd)) ? Number(item.rangeEnd) : null,
-      complete:!!(item && item.complete),
-      explicitCopy:!!(item && item.explicitCopy),
-      relation:shelfText(item && item.relation, 40),
-      similarity:item && item.similarity ? {
-        score:Number.isFinite(Number(item.similarity.score)) ? Number(item.similarity.score) : null,
-        confidence:shelfText(item.similarity.confidence, 24),
-        manualIncluded:!!item.similarity.manualIncluded,
-        exactContent:!!item.similarity.exactContent,
-        metadataStrong:!!item.similarity.metadataStrong,
-        contentStrong:!!item.similarity.contentStrong,
-        contentIdentityStrong:!!item.similarity.contentIdentityStrong,
-        breakdown:item.similarity.breakdown && typeof item.similarity.breakdown === 'object' ? {
-          title:Number.isFinite(Number(item.similarity.breakdown.title)) ? Number(item.similarity.breakdown.title) : null,
-          author:Number.isFinite(Number(item.similarity.breakdown.author)) ? Number(item.similarity.breakdown.author) : null,
-          synopsis:Number.isFinite(Number(item.similarity.breakdown.synopsis)) ? Number(item.similarity.breakdown.synopsis) : null,
-          prefix:Number.isFinite(Number(item.similarity.breakdown.prefix)) ? Number(item.similarity.breakdown.prefix) : null,
-          middle:Number.isFinite(Number(item.similarity.breakdown.middle)) ? Number(item.similarity.breakdown.middle) : null,
-          range:Number.isFinite(Number(item.similarity.breakdown.range)) ? Number(item.similarity.breakdown.range) : null
-        } : null
-      } : null
-    }));
-    return {
-      id: String(novel.id || '').slice(0, 200),
-      title: shelfText(novel.title, 240),
-      fileName: shelfText(novel.isMultiFile ? novel.title : path.basename(novel.singlePath || '', '.txt'), 240),
-      categoryPath: shelfText(novel.categoryPath, 480),
-      mutationPermissionPath: shelfText(novelMutationPermissionPath(novel), 720),
-      category: (Array.isArray(novel.category) ? novel.category : []).slice(0, 24).map(value => shelfText(value, 120)).filter(Boolean),
-      isMultiFile: !!novel.isMultiFile,
-      episodeCount: novel.isMultiFile ? (novel.episodes || []).length : 1,
-      episodesLoaded: !novel.isMultiFile,
-      isVirtualEpisodeGroup: !!novel.isVirtualEpisodeGroup,
-      episodeGroupingKind: shelfText(novel.episodeGroupingKind, 48),
-      episodeGroupingPass: shelfText(novel.episodeGroupingPass, 96),
-      coverUrl: shelfCoverUrl(novel.coverUrl || novel.cover || ''),
-      author: shelfText(novel.author, 160),
-      description: shelfText(novel.description || novel.synopsis, 360),
-      synopsis: shelfText(novel.synopsis || novel.description, 360),
-      genres: (Array.isArray(novel.genres) ? novel.genres : []).slice(0, 24).map(value => shelfText(value, 100)).filter(Boolean),
-      tags: (Array.isArray(novel.tags) ? novel.tags : []).slice(0, 40).map(value => shelfText(value, 100)).filter(Boolean),
-      userTags: (Array.isArray(novel.userTags) ? novel.userTags : []).slice(0, 20).map(value => shelfText(value, 40)).filter(Boolean),
-      publicationStatus:shelfText(novel.publicationStatus, 80),
-      publicationYear: Number.isFinite(Number(novel.publicationYear)) ? Number(novel.publicationYear) : null,
-      sourceLanguage: shelfText(novel.sourceLanguage, 24),
-      metadata: novel.metadata || null,
-      groupKind:shelfGroupKind(novel),
-      variantGroupId:shelfText(novel.variantGroupId, 80),
-      variantPreferenceKey:shelfText(novel.variantPreferenceKey, 80),
-      variantManualRepresentativeId:shelfText(novel.variantManualRepresentativeId, 200),
-      variantGroupMode:shelfText(novel.variantGroupMode, 24),
-      variantManualGroupId:shelfText(novel.variantManualGroupId, 80),
-      variantReviewCandidateCount:Math.max(0, Number(novel.variantReviewCandidateCount) || 0),
-      variantCount:Math.max(1, Number(novel.variantCount) || aliases.length || 1),
-      hiddenVariantCount:Math.max(0, Number(novel.hiddenVariantCount) || 0),
-      isVariantGroup:!!novel.isVariantGroup,
-      progressAliases:aliases,
-      variantMemberIds:aliases,
-      variants,
-      variantGroupingPass:LIBRARY_VARIANT_GROUPING_PASS
-    };
-  }
+  // Catalog IDs are opaque encoded paths, not display text. Never truncate them:
+  // a long Unicode path can exceed 200 characters and share that prefix with another file.
+  const variantPresentationManager = options.variantPresentationManager || createLibraryVariantPresentationManager({
+    metadataService,
+    libraryService,
+    libraryContentFingerprintService,
+    libraryVariantPreferenceService,
+    enrichNovel,
+    getMetadataRevision,
+    libraryFingerprintEntryDelayMs:LIBRARY_FINGERPRINT_ENTRY_DELAY_MS,
+    incrementalMetadataPass:LIBRARY_VARIANT_INCREMENTAL_METADATA_PASS,
+    localRegroupPass:LIBRARY_VARIANT_LOCAL_REGROUP_PASS,
+    variantWorkerCount:options.libraryVariantWorkerCount,
+    variantWorkerMaxPending:options.libraryVariantWorkerMaxPending,
+    variantWorkerIdleTtlMs:options.libraryVariantWorkerIdleTtlMs,
+    variantSnapshotCachePath:options.libraryVariantSnapshotCachePath,
+    variantSnapshotCacheEnabled:options.libraryVariantSnapshotCacheEnabled,
+    variantSnapshotCompressionLevel:options.libraryVariantSnapshotCompressionLevel,
+    variantSnapshotWriteDelayMs:options.libraryVariantSnapshotWriteDelayMs
+  });
+  const getVariantPresentation = variantPresentationManager.getVariantPresentation;
+  const getVariantPresentationAsync = variantPresentationManager.getVariantPresentationAsync;
+  const getCachedVariantPresentation = variantPresentationManager.getCachedVariantPresentation;
 
-  function serializeVariantQuality(quality) {
-    if (!quality || typeof quality !== 'object') return null;
-    return {
-      score:Number.isFinite(Number(quality.score)) ? Number(quality.score) : null,
-      manual:!!quality.manual,
-      rangeStart:Number.isFinite(Number(quality.rangeStart)) ? Number(quality.rangeStart) : null,
-      rangeEnd:Number.isFinite(Number(quality.rangeEnd)) ? Number(quality.rangeEnd) : null,
-      complete:!!quality.complete,
-      bytes:Math.max(0, Number(quality.bytes) || 0),
-      mtimeMs:Math.max(0, Number(quality.mtimeMs) || 0),
-      metadataCompleteness:Math.max(0, Math.min(3, Number(quality.metadataCompleteness) || 0)),
-      reasons:(Array.isArray(quality.reasons) ? quality.reasons : []).slice(0, 8).map(value => shelfText(value, 80)).filter(Boolean)
-    };
-  }
-
-  function serializeVariantCandidateNovel(novel) {
-    const serialized = serializeShelfNovel(novel);
-    serialized.variantCompare = serializeVariantQuality(novel && novel.representativeQuality);
-    const sourceVariants = Array.isArray(novel && novel.variants) ? novel.variants : [];
-    serialized.variants = serialized.variants.map((item, index) => ({
-      ...item,
-      variantCompare:serializeVariantQuality(sourceVariants[index] && sourceVariants[index].representativeQuality)
-    }));
-    serialized.variantComparePass = LIBRARY_VARIANT_COMPARE_ROUTE_PASS;
-    return serialized;
-  }
-
-  function scheduleVariantFingerprintWork(filtered, enriched) {
-    if (!Array.isArray(filtered) || !libraryContentFingerprintService || typeof libraryContentFingerprintService.requestLibrary !== 'function') return;
-    const now = Date.now();
-    const current = variantFingerprintSchedule.get(filtered);
-    if (current?.timer || now - Math.max(0, Number(current?.lastRunAt) || 0) < Math.max(60000, LIBRARY_FINGERPRINT_ENTRY_DELAY_MS * 4)) return;
-    const state = { timer:null, scheduledAt:now, lastRunAt:Math.max(0, Number(current?.lastRunAt) || 0) };
-    state.timer = setTimeout(() => {
-      state.timer = null;
-      state.lastRunAt = Date.now();
-      try { libraryContentFingerprintService.requestLibrary(enriched); } catch {}
-    }, LIBRARY_FINGERPRINT_ENTRY_DELAY_MS);
-    state.timer.unref?.();
-    variantFingerprintSchedule.set(filtered, state);
-  }
-
-  function getVariantPresentation(filtered) {
-    if (!Array.isArray(filtered)) return buildLibraryVariantPresentation([], { queueFingerprintWork:false });
-    const metadataRevision = getMetadataRevision();
-    const fingerprintRevision = libraryContentFingerprintService && typeof libraryContentFingerprintService.getRevision === 'function'
-      ? libraryContentFingerprintService.getRevision()
-      : 0;
-    const preferenceRevision = libraryVariantPreferenceService && typeof libraryVariantPreferenceService.getRevision === 'function'
-      ? libraryVariantPreferenceService.getRevision()
-      : 0;
-    const cached = variantPresentationCache.get(filtered);
-    if (cached && cached.metadataRevision === metadataRevision && cached.fingerprintRevision === fingerprintRevision && cached.preferenceRevision === preferenceRevision) return cached.value;
-    const enriched = filtered.map(enrichNovel);
-    const value = buildLibraryVariantPresentation(enriched, {
-      fingerprintService:libraryContentFingerprintService,
-      preferenceService:libraryVariantPreferenceService,
-      queueFingerprintWork:false
-    });
-    scheduleVariantFingerprintWork(filtered, enriched);
-    value.metadataRevision = metadataRevision;
-    value.fingerprintRevision = fingerprintRevision;
-    value.preferenceRevision = preferenceRevision;
-    variantPresentationCache.set(filtered, { metadataRevision, fingerprintRevision, preferenceRevision, value });
-    return value;
-  }
+  require('./personal-trash-routes').registerPersonalTrashRoutes({router,service:options.personalTrashService,sessionStore,accountService,getAuthorizedLibrary,getPresentation:getDisplayVariantPresentation,aliases:variantIdsForNovel,requireSameOrigin,requireCsrf,setNoStore,checkApiWriteLimit});
 
   function variantIdsForNovel(novel) {
     if (novel && typeof novel === 'object') {
@@ -1143,71 +707,40 @@ function createNovelsRouter(options = {}) {
     return built.all;
   }
 
-  function normalizeQueryList(value, maxItems = 24, maxLength = 160) {
-    const source = Array.isArray(value) ? value : value == null || value === '' ? [] : [value];
-    return Array.from(new Set(source.map(item => normalizeFacetText(item, maxLength)).filter(Boolean))).slice(0, maxItems);
+  function shelfPresentationRevisionBundle(ctx, res, shared, stateRevisions = null) {
+    const revisions = stateRevisions || buildShelfStateRevisions(shared);
+    const librarySignature = String(res.getHeader('X-Library-Signature') || '');
+    const authScope = buildAuthCacheScope(ctx.auth, accountService);
+    const metadataRevision = getMetadataRevision();
+    const fingerprintRevision = libraryContentFingerprintService && typeof libraryContentFingerprintService.getRevision === 'function'
+      ? Math.max(0, Number(libraryContentFingerprintService.getRevision()) || 0)
+      : 0;
+    const preferenceRevision = libraryVariantPreferenceService && typeof libraryVariantPreferenceService.getRevision === 'function'
+      ? Math.max(0, Number(libraryVariantPreferenceService.getRevision()) || 0)
+      : 0;
+    const snapshotRevision = stableHash({
+      pass:LIBRARY_SHELF_SNAPSHOT_REVISION_PASS,
+      librarySignature,
+      authScope,
+      metadataRevision,
+      fingerprintRevision,
+      preferenceRevision,
+      stateRevision:revisions.all
+    });
+    const selectionScope = stableHash({ pass:'v1222-selection-scope',
+      librarySignature:ctx.selectionLibrarySignature || librarySignature, authScope,
+      fingerprintRevision, preferenceRevision, stateRevision:revisions.all });
+    return { revisions, librarySignature, authScope, metadataRevision, fingerprintRevision, preferenceRevision, snapshotRevision, selectionScope };
   }
 
-  function normalizeFolderFacetPath(value) {
-    return normalizeFacetText(value, 480)
-      .replace(/\\/g, '/')
-      .replace(/\s*>\s*/g, '/')
-      .replace(/\/{2,}/g, '/')
-      .replace(/^\/+|\/+$/g, '');
-  }
-
-  function folderFacetPrefixes(novel) {
-    const full = normalizeFolderFacetPath(novel && novel.categoryPath);
-    if (!full) return [];
-    const parts = full.split('/').filter(Boolean);
-    const out = [];
-    let current = '';
-    for (const part of parts) {
-      current = current ? `${current}/${part}` : part;
-      out.push(current);
-    }
-    return out.slice(0, 24);
-  }
-
-  function normalizeShelfQuery(query = {}) {
-    const scope = ['all', 'favorites', 'recent'].includes(String(query.scope || '')) ? String(query.scope) : 'all';
-    const search = String(query.search || query.q || query.query || '').trim().toLocaleLowerCase('ko-KR').slice(0, 160);
-    const sort = ['title', 'recent'].includes(String(query.sort || '')) ? String(query.sort) : (scope === 'recent' ? 'recent' : 'title');
-    const focusNovelId = shelfText(query.focusNovelId || query.focus || '', 200);
-    return {
-      scope,
-      search,
-      sort,
-      focusNovelId,
-      publicationStatuses:normalizeQueryList(query.publicationStatuses || query.status, 4, 32).filter(value => ['complete', 'ongoing'].includes(value)),
-      authors:normalizeQueryList(query.authors || query.author, 24, 160),
-      categories:normalizeQueryList(query.categories || query.category, 24, 120),
-      tags:normalizeQueryList(query.tags || query.tag, 40, 100),
-      groupKinds:normalizeQueryList(query.groupKinds || query.group, 8, 32).filter(value => ['single', 'series', 'sequence', 'variants'].includes(value)),
-      metadataStatuses:normalizeQueryList(query.metadataStatuses || query.metadataStatus || query.metadata, 2, 16).filter(value => ['applied', 'missing'].includes(value)),
-      metadataProviderIds:normalizeQueryList(query.metadataProviderIds || query.metadataProvider || query.provider, 24, 120),
-      folders:normalizeQueryList(query.folders || query.folder, 24, 480).map(normalizeFolderFacetPath).filter(Boolean)
-    };
-  }
-
-  function matchesShelfFacets(novel, query, options = {}) {
-    if (query.publicationStatuses.length && !query.publicationStatuses.includes(shelfPublicationStatus(novel))) return false;
-    if (query.authors.length && !query.authors.includes(normalizeFacetText(novel && novel.author, 160))) return false;
-    if (query.categories.length && !shelfCategories(novel).some(value => query.categories.includes(value))) return false;
-    if (query.tags.length && !shelfFilterTags(novel, options.userTags).some(value => query.tags.includes(value))) return false;
-    if (query.groupKinds.length && !query.groupKinds.includes(shelfGroupKind(novel))) return false;
-    const metadata = novel && novel.metadata && typeof novel.metadata === 'object' ? novel.metadata : null;
-    const hasMetadata = !!metadata;
-    if (query.metadataStatuses.length === 1) {
-      if (query.metadataStatuses[0] === 'applied' && !hasMetadata) return false;
-      if (query.metadataStatuses[0] === 'missing' && hasMetadata) return false;
-    }
-    if (!metadataProviderMatchesFilter(metadata, query.metadataProviderIds)) return false;
-    if (query.folders.length) {
-      const folderPath = normalizeFolderFacetPath(novel && novel.categoryPath);
-      if (!folderPath || !query.folders.some(folder => folderPath === folder || folderPath.startsWith(`${folder}/`))) return false;
-    }
-    return true;
+  function shelfSnapshotChangedError(expectedSnapshotRevision, snapshotRevision) {
+    return Object.assign(new Error('서재 데이터 세대가 presentation 생성 전에 변경되었습니다. 현재 화면 기준으로 다시 동기화합니다.'), {
+      code:'LIBRARY_SHELF_SNAPSHOT_CHANGED',
+      statusCode:409,
+      expectedSnapshotRevision:String(expectedSnapshotRevision || '').slice(0,160),
+      snapshotRevision:String(snapshotRevision || '').slice(0,160),
+      pass:LIBRARY_SHELF_SNAPSHOT_REVISION_PASS
+    });
   }
 
   function summarizeTagDistribution(entries = []) {
@@ -1226,13 +759,109 @@ function createNovelsRouter(options = {}) {
     };
   }
 
-  function getShelfFacets(items, options = {}) {
-    if (!Array.isArray(items)) return { facets:{ authors:[], categories:[], folders:[], tags:[], publicationStatuses:[], groupKinds:[], metadataStatuses:[], metadataProviderIds:[] }, tagDistribution:{ distinct:0, totalUsage:0, histogram:[] } };
-    const metadataRevision = getMetadataRevision();
-    const userTagContext = options.userTagContext || null;
-    const cached = userTagContext ? null : shelfFacetCache.get(items);
-    if (cached && cached.metadataRevision === metadataRevision) return cached.bundle;
+  function sortedFacetEntries(map) {
+    return Array.from(map, ([value, count]) => ({ value, count }))
+      .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value, 'ko', { numeric:true, sensitivity:'base' }));
+  }
 
+  function getShelfStaticFacetIndex(items) {
+    if (!Array.isArray(items)) return null;
+    const metadataRevision = getMetadataRevision();
+    const cached = shelfStaticFacetCache.get(items);
+    if (cached && cached.metadataRevision === metadataRevision) return cached;
+    // Keep compact previous contributions for a bounded number of applied
+    // metadata records. Non-grouping tag/genre/status edits can then subtract
+    // the old contribution and add the new one without recounting every work.
+    const contribution = (values, maxLength = 160) => {
+      const seen = new Set();
+      const result = [];
+      for (const raw of Array.isArray(values) ? values : [values]) {
+        const value = normalizeFacetText(raw, maxLength);
+        if (!value) continue;
+        const key = value.toLocaleLowerCase('ko-KR');
+        if (seen.has(key)) continue;
+        seen.add(key);
+        result.push(value);
+      }
+      return result;
+    };
+    const isFacetDeltaField = field => field === 'tags' || field === 'genres' || field === 'publicationStatus' || field === '$metadata';
+    const safeFacetFields = field => isFacetDeltaField(field) || field === 'publicationYear' || field === 'sourceLanguage';
+    const journalValid = delta => delta?.complete === true
+      && Number(delta.fromRevision) === cached?.metadataRevision
+      && Number(delta.toRevision) === metadataRevision && Array.isArray(delta.changes)
+      && delta.changes.every(change => change && change.groupingSensitive === false && change.groupLocal === false
+        && change.presenceChanged === false && Array.isArray(change.changedFields));
+    const deltaForCache = () => {
+      if (!cached || metadataRevision <= cached.metadataRevision
+        || typeof metadataService?.getPresentationChangesSince !== 'function') return null;
+      try { return metadataService.getPresentationChangesSince(cached.metadataRevision); } catch { return null; }
+    };
+    const delta = deltaForCache();
+    if (journalValid(delta) && delta.changes.every(change => change.changedFields.every(field => field === 'publicationYear' || field === 'sourceLanguage'))) {
+      cached.metadataRevision = metadataRevision;
+      return cached;
+    }
+    if (journalValid(delta) && delta.changes.length > 0 && delta.changes.length <= 64
+      && delta.changes.every(change => change.changedFields.every(safeFacetFields))
+      && cached.contributions instanceof Map && cached.publicationStatusCounts instanceof Map && cached.providerCounts instanceof Map) {
+      const affected = new Set();
+      let eligible = true;
+      for (const change of delta.changes) {
+        if (!change.changedFields.some(isFacetDeltaField)) continue;
+        // A multi-alias or grouped record can represent multiple presentation
+        // items. Never assume its changed contribution maps to only one work.
+        const ids = Array.isArray(change.novelIds) ? change.novelIds : [];
+        const id = ids.length === 1 ? String(ids[0] || '') : '';
+        if (!id || !cached.contributions.get(id)?.item?.metadata) { eligible = false; break; }
+        affected.add(id);
+      }
+      if (eligible && affected.size) {
+        const nextTags = new Map(cached.tagCounts);
+        const nextStatuses = new Map(cached.publicationStatusCounts);
+        const nextProviders = new Map(cached.providerCounts);
+        const updates = [];
+        const adjust = (map, values, step) => {
+          for (const value of values) {
+            const count = (map.get(value) || 0) + step;
+            if (count <= 0) map.delete(value);
+            else map.set(value, count);
+          }
+        };
+        for (const id of affected) {
+          const old = cached.contributions.get(id);
+          const derived = deriveShelfFacets(old.item, { userTags:null });
+          const tags = contribution(derived.filterTags);
+          const statuses = contribution(derived.publicationStatus);
+          const providers = contribution(metadataProviderIdFromApplied(old.item.metadata));
+          adjust(nextTags, old.tags, -1);
+          adjust(nextTags, tags, 1);
+          adjust(nextStatuses, old.statuses, -1);
+          adjust(nextStatuses, statuses, 1);
+          adjust(nextProviders, old.providers, -1);
+          adjust(nextProviders, providers, 1);
+          updates.push({id, item:old.item, tags, statuses, providers});
+        }
+        const tagEntries = sortedFacetEntries(nextTags);
+        cached.tagCounts = nextTags;
+        cached.publicationStatusCounts = nextStatuses;
+        cached.providerCounts = nextProviders;
+        const providerEntries = sortedFacetEntries(nextProviders);
+        cached.baseBundle = {
+          ...cached.baseBundle,
+          facets:{...cached.baseBundle.facets,
+            tags:tagEntries.slice(0, 500),
+            publicationStatuses:sortedFacetEntries(nextStatuses).slice(0, 8),
+            metadataProviderIds:providerEntries.slice(0, 64)},
+          facetEntries:{...cached.baseBundle.facetEntries, metadataProviderIds:providerEntries},
+          tagEntries,
+          tagDistribution:summarizeTagDistribution(tagEntries)
+        };
+        for (const row of updates) cached.contributions.set(row.id, row);
+        cached.metadataRevision = metadataRevision;
+        return cached;
+      }
+    }
     const maps = {
       authors:new Map(),
       categories:new Map(),
@@ -1243,58 +872,151 @@ function createNovelsRouter(options = {}) {
       metadataStatuses:new Map(),
       metadataProviderIds:new Map()
     };
+    // Avoid building and then discarding 16,384 contribution snapshots when
+    // metadata coverage is above the cap. For smaller catalogs, the item count
+    // itself proves that the cap cannot be exceeded, so skip this preflight.
+    // A full recount remains the safe fallback for over-budget catalogs.
+    const MAX_TRACKED_FACET_ITEMS = 16384;
+    let trackContributions = true;
+    if (items.length > MAX_TRACKED_FACET_ITEMS) {
+      let applied = 0;
+      for (const item of items) {
+        if (item?.metadata && typeof item.metadata === 'object'
+          && ++applied > MAX_TRACKED_FACET_ITEMS) {
+          trackContributions = false;
+          break;
+        }
+      }
+    }
+    let contributions = trackContributions ? new Map() : null;
     const addValues = (target, values, maxLength = 160) => {
-      const countedForItem = new Set();
-      for (const raw of Array.isArray(values) ? values : [values]) {
+      const count = raw => {
         const value = normalizeFacetText(raw, maxLength);
-        if (!value || countedForItem.has(value)) continue;
-        countedForItem.add(value);
+        if (value) target.set(value, (target.get(value) || 0) + 1);
+      };
+      if (!Array.isArray(values)) { count(values); return; }
+      if (values.length === 1) { count(values[0]); return; }
+      if (values.length < 2) return;
+      const countedForItem = new Set();
+      for (const raw of values) {
+        const value = normalizeFacetText(raw, maxLength);
+        const key = value.toLocaleLowerCase('ko-KR');
+        if (!value || countedForItem.has(key)) continue;
+        countedForItem.add(key);
         target.set(value, (target.get(value) || 0) + 1);
       }
     };
     for (const item of items) {
-      const derived = deriveShelfFacets(item, { userTags:userTagContext ? userTagsForNovel(userTagContext, item) : null });
+      const derived = deriveShelfFacets(item, { userTags:null });
+      if (contributions && item?.metadata && typeof item.metadata === 'object') {
+        const id = String(item.id || '');
+        if (!id || contributions.has(id) || contributions.size >= MAX_TRACKED_FACET_ITEMS) contributions = null;
+        else contributions.set(id, {
+          item,
+          tags:contribution(derived.filterTags),
+          statuses:contribution(derived.publicationStatus),
+          providers:contribution(metadataProviderIdFromApplied(item.metadata))
+        });
+      }
       addValues(maps.authors, derived.author);
       addValues(maps.categories, derived.categories);
       addValues(maps.folders, folderFacetPrefixes(item), 480);
       addValues(maps.tags, derived.filterTags);
       addValues(maps.publicationStatuses, derived.publicationStatus);
+      if (item?.hasIllustrations === true || (!item?.isMultiFile && isIllustratedBundle(item?.singlePath))
+        || item?.variants?.some(variant => !variant?.isMultiFile && isIllustratedBundle(variant?.relativePath))) addValues(maps.publicationStatuses, 'illustrated');
       addValues(maps.groupKinds, derived.groupKind);
       const metadata = item && item.metadata && typeof item.metadata === 'object' ? item.metadata : null;
       addValues(maps.metadataStatuses, metadata ? 'applied' : 'missing');
       if (metadata) addValues(maps.metadataProviderIds, metadataProviderIdFromApplied(metadata));
     }
-    const sortedEntries = map => Array.from(map, ([value, count]) => ({ value, count }))
-      .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value, 'ko', { numeric:true, sensitivity:'base' }));
-    const authorEntries = sortedEntries(maps.authors);
-    const categoryEntries = sortedEntries(maps.categories);
-    const metadataProviderEntries = sortedEntries(maps.metadataProviderIds);
-    const tagEntries = sortedEntries(maps.tags);
-    const folderEntries = sortedEntries(maps.folders);
-    const bundle = {
-      facets:{
-        authors:authorEntries.slice(0, 120),
-        categories:categoryEntries.slice(0, 160),
-        folders:folderEntries.slice(0, 500),
-        tags:tagEntries.slice(0, 500),
-        publicationStatuses:sortedEntries(maps.publicationStatuses).slice(0, 8),
-        groupKinds:sortedEntries(maps.groupKinds).slice(0, 8),
-        metadataStatuses:sortedEntries(maps.metadataStatuses).slice(0, 4),
-        metadataProviderIds:metadataProviderEntries.slice(0, 64)
-      },
-      facetEntries:{
-        authors:authorEntries,
-        categories:categoryEntries,
-        metadataProviderIds:metadataProviderEntries,
-        folderPaths:folderEntries
-      },
+    const authorEntries = sortedFacetEntries(maps.authors);
+    const categoryEntries = sortedFacetEntries(maps.categories);
+    const metadataProviderEntries = sortedFacetEntries(maps.metadataProviderIds);
+    const tagEntries = sortedFacetEntries(maps.tags);
+    const folderEntries = sortedFacetEntries(maps.folders);
+    const value = {
+      metadataRevision,
+      tagCounts:maps.tags,
+      publicationStatusCounts:maps.publicationStatuses,
+      providerCounts:maps.metadataProviderIds,
+      contributions,
+      baseBundle:{
+        facets:{
+          authors:authorEntries.slice(0, 120),
+          categories:categoryEntries.slice(0, 160),
+          folders:folderEntries.slice(0, 500),
+          tags:tagEntries.slice(0, 500),
+          publicationStatuses:sortedFacetEntries(maps.publicationStatuses).slice(0, 8),
+          groupKinds:sortedFacetEntries(maps.groupKinds).slice(0, 8),
+          metadataStatuses:sortedFacetEntries(maps.metadataStatuses).slice(0, 4),
+          metadataProviderIds:metadataProviderEntries.slice(0, 64)
+        },
+        facetEntries:{
+          authors:authorEntries,
+          categories:categoryEntries,
+          metadataProviderIds:metadataProviderEntries,
+          folderPaths:folderEntries
+        },
+        tagEntries,
+        folderEntries,
+        tagDistribution:summarizeTagDistribution(tagEntries)
+      }
+    };
+    shelfStaticFacetCache.set(items, value);
+    return value;
+  }
+
+  function getShelfFacets(items, options = {}) {
+    if (!Array.isArray(items)) return { facets:{ authors:[], categories:[], folders:[], tags:[], publicationStatuses:[], groupKinds:[], metadataStatuses:[], metadataProviderIds:[] }, tagDistribution:{ distinct:0, totalUsage:0, histogram:[] } };
+    const metadataRevision = getMetadataRevision();
+    const userTagContext = options.userTagContext || null;
+    const cached = userTagContext ? null : shelfFacetCache.get(items);
+    if (cached && cached.metadataRevision === metadataRevision) return cached.bundle;
+    const staticIndex = getShelfStaticFacetIndex(items);
+    if (!staticIndex) return { facets:{ authors:[], categories:[], folders:[], tags:[], publicationStatuses:[], groupKinds:[], metadataStatuses:[], metadataProviderIds:[] }, tagDistribution:{ distinct:0, totalUsage:0, histogram:[] } };
+    if (!userTagContext) {
+      shelfFacetCache.set(items, { metadataRevision, bundle:staticIndex.baseBundle });
+      return staticIndex.baseBundle;
+    }
+
+    // A user with no tag definitions or assignments has no per-work delta.
+    // Reuse the static facet bundle rather than visiting every work again.
+    if (!userTagContext.definitions?.size || !Object.keys(userTagContext.assignments || {}).length) return staticIndex.baseBundle;
+
+    // Most works have no user tags. Only allocate per-item de-duplication
+    // sets when there is a real user-tag delta to merge.
+    const tagCounts = new Map(staticIndex.tagCounts);
+    const assignedIds = new Set(Object.keys(userTagContext.assignments || {}));
+    for (const item of items) {
+      if (!variantIdsForNovel(item).some(id => assignedIds.has(id))) continue;
+      let staticKeys;
+      let countedUserKeys;
+      for (const raw of userTagsForNovel(userTagContext, item)) {
+        const value = normalizeFacetText(raw, 100);
+        if (!value) continue;
+        const key = value.toLocaleLowerCase('ko-KR');
+        if (!staticKeys) {
+          staticKeys = new Set(shelfFilterTags(item, null)
+            .map(tag => normalizeFacetText(tag, 100).toLocaleLowerCase('ko-KR'))
+            .filter(Boolean));
+          countedUserKeys = new Set();
+        }
+        if (staticKeys.has(key) || countedUserKeys.has(key)) continue;
+        countedUserKeys.add(key);
+        tagCounts.set(value, (tagCounts.get(value) || 0) + 1);
+      }
+    }
+    const tagEntries = sortedFacetEntries(tagCounts);
+    return {
+      facets:{ ...staticIndex.baseBundle.facets, tags:tagEntries.slice(0, 500) },
+      facetEntries:staticIndex.baseBundle.facetEntries,
       tagEntries,
-      folderEntries,
+      folderEntries:staticIndex.baseBundle.folderEntries,
       tagDistribution:summarizeTagDistribution(tagEntries)
     };
-    if (!userTagContext) shelfFacetCache.set(items, { metadataRevision, bundle });
-    return bundle;
   }
+
 
   function getShelfSelectionMembership(filtered, shared, stateRevisions = buildShelfStateRevisions(shared)) {
     if (!Array.isArray(filtered)) return { favoriteIds:new Set(), recentOrder:new Map(), favoriteCount:0, recentCount:0, pass:LIBRARY_SHELF_MEMBERSHIP_CACHE_PASS };
@@ -1321,10 +1043,10 @@ function createNovelsRouter(options = {}) {
       });
     let favoriteCount = 0;
     let recentCount = 0;
-    for (const novel of filtered) {
+    if(favoriteIds.size || recentOrder.size) for (const novel of filtered) {
       const ids = variantIdsForNovel(novel);
-      if (ids.some(id => favoriteIds.has(id))) favoriteCount += 1;
-      if (ids.some(id => recentOrder.has(id))) recentCount += 1;
+      if (favoriteIds.size && ids.some(id => favoriteIds.has(id))) favoriteCount += 1;
+      if (recentOrder.size && ids.some(id => recentOrder.has(id))) recentCount += 1;
     }
     const value = { favoriteIds, recentOrder, favoriteCount, recentCount, pass:LIBRARY_SHELF_MEMBERSHIP_CACHE_PASS };
     byState.set(cacheKey, value);
@@ -1332,72 +1054,22 @@ function createNovelsRouter(options = {}) {
     return value;
   }
 
-  function shelfSearchValueMatches(value, search, maxLength = 4000) {
-    const raw = String(value || '').slice(0, Math.max(0, Number(maxLength) || 0));
-    if (!raw) return false;
-    if (raw.includes(search)) return true;
-    // Korean and numeric values usually match without case folding. Only pay the
-    // locale-lowercase cost when the direct comparison misses.
-    return raw.toLocaleLowerCase('ko-KR').replace(/\s+/g, ' ').includes(search);
-  }
+  const { normalizeShelfQuery, prepareShelfFacetQuery, matchesShelfFacets, selectShelfNovels, getOrBuildShelfSelectionSnapshot, getIndexedFacetMembership, getShelfFacetIndexStatus, getShelfSelectionReuseStatus } = createNovelsShelfQueryHelpers({ indexedFacets:true, getMetadataChanges:revision=>metadataService?.getPresentationChangesSince?.(revision), getMetadataCollectionState:novel => metadataService?.getCollectionState?.(novel) || {}, getMetadataCollectionRevision:() => metadataService?.getCollectionRevision?.() || "", normalizeFacetText, shelfText, shelfPublicationStatus, shelfCategories, shelfFilterTags, shelfGroupKind, metadataProviderMatchesFilter, variantIdsForNovel, userTagsForNovel, createUserTagContext, getSharedStateForAuth, buildShelfStateRevisions, shelfSearchIndex, getShelfSelectionMembership, stableHash, selectionSnapshotPass:LIBRARY_SHELF_SELECTION_SNAPSHOT_CACHE_PASS, getShelfSelectionSnapshotCache, setShelfSelectionSnapshotCache });
 
-  function shelfSearchMatches(novel, search, userTagContext) {
-    if (!search) return true;
-    const priorityValues = [
-      novel && novel.shelfSearchKey,
-      novel && novel.title,
-      novel && novel.author,
-      ...(Array.isArray(novel && novel.tags) ? novel.tags : []),
-      ...(Array.isArray(novel && novel.genres) ? novel.genres : []),
-      novel && novel.categoryPath,
-      ...(Array.isArray(novel && novel.category) ? novel.category : [])
-    ];
-    for (const value of priorityValues) {
-      if (shelfSearchValueMatches(value, search)) return true;
+  router.post('/novels/shelf/shuffle', requireSameOrigin, requireCsrf, async (req,res) => {
+    setNoStore(res);
+    const ctx = await getAuthorizedLibrary(req,res);
+    if (!ctx) return;
+    if (!checkApiWriteLimit(req,'library-shuffle',60,60*1000)) return res.status(429).json({ok:false,error:'too_many_shuffle_requests'});
+    const {actor,exempt} = shuffleIdentity(ctx.auth);
+    const result = libraryShuffle.shuffle(actor,exempt);
+    if (!result.ok) {
+      const retryAfter = result.busy ? 5 : Math.max(1,Math.ceil(result.shuffle.remainingMs/1000));
+      res.setHeader('Retry-After',String(retryAfter));
+      return res.status(result.busy ? 503 : 429).json({...result,error:result.busy ? 'library_shuffle_busy' : 'library_shuffle_cooldown',retryAfterSeconds:retryAfter});
     }
-    for (const tag of userTagsForNovel(userTagContext, novel)) {
-      if (shelfSearchValueMatches(tag, search, 100)) return true;
-    }
-    // Description fields are checked last because they are the largest strings
-    // and are rarely needed for title/author/tag queries.
-    return shelfSearchValueMatches(novel && novel.description, search)
-      || shelfSearchValueMatches(novel && novel.synopsis, search);
-  }
-
-  function selectShelfNovels(filtered, auth, query = {}, selectionOptions = {}) {
-    const normalizedQuery = normalizeShelfQuery(query);
-    const { scope, search, sort, focusNovelId } = normalizedQuery;
-    const shared = selectionOptions.shared || getSharedStateForAuth(auth);
-    const stateRevisions = selectionOptions.stateRevisions || buildShelfStateRevisions(shared);
-    const userTagContext = selectionOptions.userTagContext || createUserTagContext(shared);
-    const membership = getShelfSelectionMembership(filtered, shared, stateRevisions);
-    const isFavoriteNovel = novel => variantIdsForNovel(novel).some(id => membership.favoriteIds.has(id));
-    const recentRankForNovel = novel => variantIdsForNovel(novel).reduce((best, id) => Math.min(best, membership.recentOrder.get(id) ?? Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER);
-    const isRecentNovel = novel => recentRankForNovel(novel) !== Number.MAX_SAFE_INTEGER;
-
-    const titleCatalog = sort === 'title' && Array.isArray(selectionOptions.titleCatalog) ? selectionOptions.titleCatalog : null;
-    let items = titleCatalog || filtered;
-    if (scope === 'favorites') items = items.filter(isFavoriteNovel);
-    if (scope === 'recent') items = items.filter(isRecentNovel);
-    const needsUserTagDecoration = !!search || normalizedQuery.tags.length > 0;
-    if (search) items = items.filter(novel => shelfSearchMatches(novel, search, userTagContext));
-    if (normalizedQuery.publicationStatuses.length || normalizedQuery.authors.length || normalizedQuery.categories.length || normalizedQuery.tags.length || normalizedQuery.groupKinds.length || normalizedQuery.metadataStatuses.length || normalizedQuery.metadataProviderIds.length || normalizedQuery.folders.length) {
-      items = items.filter(novel => matchesShelfFacets(novel, normalizedQuery, {
-        userTags:needsUserTagDecoration && normalizedQuery.tags.length ? userTagsForNovel(userTagContext, novel) : null
-      }));
-    }
-    if (sort === 'recent') {
-      items = items.slice().sort((a, b) => recentRankForNovel(a) - recentRankForNovel(b));
-    } else if (!titleCatalog) {
-      items = items.slice().sort((a, b) => {
-        const titleCmp = String(a.title || '').localeCompare(String(b.title || ''), 'ko', { numeric: true, sensitivity: 'base' });
-        if (titleCmp !== 0) return titleCmp;
-        return String(a.categoryPath || '').localeCompare(String(b.categoryPath || ''), 'ko', { numeric: true, sensitivity: 'base' });
-      });
-    }
-    const focusIndex = focusNovelId ? items.findIndex(novel => variantIdsForNovel(novel).includes(focusNovelId)) : -1;
-    return { items, scope, sort, search, favoriteCount:membership.favoriteCount, recentCount:membership.recentCount, shared, stateRevisions, userTagContext, focusNovelId, focusIndex, filters:normalizedQuery };
-  }
+    return res.json(result);
+  });
 
   router.get('/novels/shelf', async (req, res) => {
     setNoStore(res);
@@ -1405,84 +1077,142 @@ function createNovelsRouter(options = {}) {
       const ctx = await getAuthorizedLibrary(req, res);
       if (!ctx) return;
       const limit = Math.max(12, Math.min(100, Number(req.query && req.query.limit) || 48));
-      const requestedOffset = decodeShelfCursor(req.query && req.query.cursor || '');
+      const rawRequestedOffset = req.query && req.query.offset;
+      const requestedOffset = rawRequestedOffset != null && rawRequestedOffset !== '' && Number.isFinite(Number(rawRequestedOffset))
+        ? Math.max(0, Math.floor(Number(rawRequestedOffset)))
+        : decodeShelfCursor(req.query && req.query.cursor || '');
       const normalizedQuery = normalizeShelfQuery(req.query || {});
+      const cardWire = req.query?.cardWire === SHELF_CARD_WIRE ? SHELF_CARD_WIRE : '';
+      const variantDetails = cardWire && [SHELF_VARIANT_DETAILS,SHELF_VARIANT_MEMBERS].includes(req.query?.variantDetails) ? req.query.variantDetails : '';
+      if (normalizedQuery.sort === 'random') {
+        const {actor,exempt} = shuffleIdentity(ctx.auth);
+        res.setHeader('X-Library-Shuffle-State',JSON.stringify(libraryShuffle.status(actor,exempt)));
+      }
+      const titleInitial = normalizedQuery.sort === 'title' ? normalizeTitleInitial(req.query?.titleInitial) : '';
       const shared = getSharedStateForAuth(ctx.auth);
       const stateRevisions = buildShelfStateRevisions(shared);
-      const librarySignature = String(res.getHeader('X-Library-Signature') || '');
-      const authScope = buildAuthCacheScope(ctx.auth, accountService);
-      const metadataRevision = getMetadataRevision();
-      const cacheKey = stableHash({
-        pass: LIBRARY_SHELF_QUERY_CACHE_PASS,
-        librarySignature,
-        authScope,
-        metadataRevision,
-        fingerprintRevision:libraryContentFingerprintService && typeof libraryContentFingerprintService.getRevision === 'function' ? libraryContentFingerprintService.getRevision() : 0,
-        preferenceRevision:libraryVariantPreferenceService && typeof libraryVariantPreferenceService.getRevision === 'function' ? libraryVariantPreferenceService.getRevision() : 0,
+      const collectionSnapshot = bundle => normalizedQuery.metadataCollectionRevision == null ? bundle : { ...bundle, snapshotRevision:stableHash([bundle.snapshotRevision, String(metadataService?.getCollectionRevision?.() || '')]) };
+      const revisionBundle = collectionSnapshot(shelfPresentationRevisionBundle(ctx, res, shared, stateRevisions));
+      const { librarySignature, authScope, metadataRevision, fingerprintRevision, preferenceRevision, snapshotRevision } = revisionBundle;
+      const expectedSnapshotRevision = String(req.query && req.query.snapshotRevision || '').trim().slice(0,160);
+      const livePaging = normalizeLivePaging(req.query || {});
+      const pagingScope = livePagingScope(stableHash, authScope, normalizedQuery, ctx.adultDisplay);
+      const boundaryPaging = !!(livePaging?.direction && livePaging.ids.length && livePaging.scope === pagingScope);
+      // Live continuation is authorized against the current account/query, not
+      // against the revision of every unrelated file in the catalog.
+      if (livePaging?.direction && !boundaryPaging) throw shelfSnapshotChangedError(livePaging.scope, pagingScope);
+      const validatePageRevision=body=>{if(!boundaryPaging&&expectedSnapshotRevision&&expectedSnapshotRevision!==body.snapshotRevision)throw shelfSnapshotChangedError(expectedSnapshotRevision,body.snapshotRevision);};
+      const responseKey = (revisions, shared, stateRevisions) => buildShelfResponseCacheKey({
+        stableHash,
+        queryCachePass:LIBRARY_SHELF_QUERY_CACHE_PASS,
+        librarySignature:revisions.librarySignature,
+        authScope:revisions.authScope,
+        metadataRevision:revisions.metadataRevision,
+        fingerprintRevision:revisions.fingerprintRevision,
+        preferenceRevision:revisions.preferenceRevision,
+        collectionSnapshot:normalizedQuery.metadataCollectionRevision == null ? undefined : revisions.snapshotRevision,
         sharedRevision:shelfStateCacheRevision(shared, normalizedQuery.scope === 'favorites' ? 'favorites' : normalizedQuery.scope === 'recent' ? 'recents' : 'all', stateRevisions),
         favoriteRevision:shelfStateCacheRevision(shared, 'favorites', stateRevisions),
         recentRevision:shelfStateCacheRevision(shared, 'recents', stateRevisions),
         tagRevision:shelfStateCacheRevision(shared, 'tree', stateRevisions),
-        query: { ...normalizedQuery, requestedOffset, limit }
+        normalizedQuery,
+        cardWire,
+        variantDetails,
+        titleInitial,
+        livePaging,
+        requestedOffset,
+        limit
       });
+      const cacheKey = responseKey(revisionBundle, shared, stateRevisions);
       const cached = getShelfResponseCache(cacheKey);
       if (cached) {
+        validatePageRevision(cached);
         res.setHeader('X-Library-Shelf-Cache', 'hit');
         res.setHeader('X-Library-Shelf-Query-Cache', LIBRARY_SHELF_QUERY_CACHE_PASS);
-        return sendConditionalJson(req, res, cached.body, cached.etag, 'X-Library-Shelf-Api', LIBRARY_SHELF_API_PASS);
+        return sendConditionalPreparedJson(req, res, cached, 'X-Library-Shelf-Api', LIBRARY_SHELF_API_PASS);
       }
 
-      const built = await runLibraryPresentationTask(`shelf:${cacheKey}`, () => {
+      const built = await runRequestPresentationTask(res,`shelf:${cacheKey}`, async () => {
         const revalidated = getShelfResponseCache(cacheKey);
         if (revalidated) return { ...revalidated, source:'joined-cache' };
-        const presentation = getVariantPresentation(ctx.filtered);
-        const titleCatalog = presentation.items;
-        const selected = selectShelfNovels(presentation.items, ctx.auth, normalizedQuery, { shared, stateRevisions, titleCatalog });
-        const offset = requestedOffset > 0 || !selected.focusNovelId || selected.focusIndex < 0
+        const taskShared = getSharedStateForAuth(ctx.auth);
+        const taskStateRevisions=buildShelfStateRevisions(taskShared);
+        const taskRevisionBundle = collectionSnapshot(shelfPresentationRevisionBundle(ctx, res, taskShared,taskStateRevisions));
+        const presentation = await getDisplayVariantPresentation(ctx, { allowStale:true });
+        const presentationRevisions = Object.fromEntries(['metadataRevision','fingerprintRevision','preferenceRevision']
+          .map(key => [key, presentation[key] ?? taskRevisionBundle[key]]));
+        const currentPresentation = Object.keys(presentationRevisions)
+          .every(key => String(presentationRevisions[key]) === String(taskRevisionBundle[key]));
+        // A newer request can join an older in-flight worker. Its finished view
+        // is usable, but must not poison the newer request's response/selection
+        // cache or make stale search data appear to have the newest revision.
+        const selectionRevisionBundle = currentPresentation ? taskRevisionBundle : {
+          ...taskRevisionBundle, ...presentationRevisions, selectionScope:null,
+          snapshotRevision:stableHash([taskRevisionBundle.snapshotRevision, presentationRevisions])
+        };
+        const selectionSnapshot = getOrBuildShelfSelectionSnapshot(presentation, ctx.auth, normalizedQuery, {
+          shared:taskShared,
+          stateRevisions:taskStateRevisions,
+          revisionBundle:selectionRevisionBundle
+        });
+        const selected = selectionSnapshot.selected;
+        const livePage = !titleInitial && boundaryPaging ? resolveLiveShelfPage(selected.items, livePaging, requestedOffset, limit, variantIdsForNovel) : null;
+        const titleGroup = titleInitial ? selected.titleIndex.find(group => group.key === titleInitial) : null;
+        const offset = titleGroup ? titleGroup.index : livePage ? livePage.offset : requestedOffset > 0 || !selected.focusNovelId || selected.focusIndex < 0
           ? requestedOffset
           : Math.floor(selected.focusIndex / limit) * limit;
-        const page = selected.items.slice(offset, offset + limit)
-          .map(novel => withUserTags(novel, selected.shared, { userTagContext:selected.userTagContext, includeSearchKey:false }))
-          .map(serializeShelfNovel);
-        const nextOffset = offset + page.length;
-        const body = {
-          ok: true,
-          pass: LIBRARY_SHELF_API_PASS,
+        const page = selected.items.slice(offset, livePage ? livePage.end : offset + limit)
+          .map(novel => withUserTags(novel, {}, { userTagContext:selected.userTagContext, includeSearchKey:false }))
+          .map(novel => serializeShelfNovel(novel,{deferVariantDetails:!!variantDetails,deferVariantMembers:variantDetails===SHELF_VARIANT_MEMBERS}));
+        const body = buildShelfResponseBody({
+          titleInitial,
+          titleGroup,
+          apiPass:LIBRARY_SHELF_API_PASS,
           stabilityPass:LIBRARY_SHELF_STABILITY_PASS,
           hotPathPass:LIBRARY_SHELF_HOT_PATH_PASS,
           lazyUserTagsPass:LIBRARY_SHELF_LAZY_USER_TAGS_PASS,
           membershipCachePass:LIBRARY_SHELF_MEMBERSHIP_CACHE_PASS,
-          queryCachePass: LIBRARY_SHELF_QUERY_CACHE_PASS,
+          queryCachePass:LIBRARY_SHELF_QUERY_CACHE_PASS,
+          selectionSnapshotCachePass:LIBRARY_SHELF_SELECTION_SNAPSHOT_CACHE_PASS,
+          searchIndexPass:LIBRARY_SHELF_SEARCH_INDEX_PASS,
           variantPresentationPass:LIBRARY_VARIANT_PRESENTATION_PASS,
-          hiddenVariantCount:presentation.hiddenVariantCount,
-          items: page,
-          total: selected.items.length,
-          nextCursor: nextOffset < selected.items.length ? encodeShelfCursor(nextOffset) : '',
-          scope: selected.scope,
-          sort: selected.sort,
-          focus:{ pass:LIBRARY_SHELF_FOCUS_PASS, requested:selected.focusNovelId || '', found:selected.focusIndex >= 0, index:selected.focusIndex, offset },
-          filters:{ publicationStatuses:selected.filters.publicationStatuses, authors:selected.filters.authors, categories:selected.filters.categories, tags:selected.filters.tags, groupKinds:selected.filters.groupKinds, metadataStatuses:selected.filters.metadataStatuses, metadataProviderIds:selected.filters.metadataProviderIds, folders:selected.filters.folders },
-          metadataRevision,
-          counts: {
-            all: presentation.items.length,
-            favorites: selected.favoriteCount,
-            recent: selected.recentCount
-          }
-        };
+          focusPass:LIBRARY_SHELF_FOCUS_PASS,
+          snapshotPass:LIBRARY_SHELF_SNAPSHOT_REVISION_PASS,
+          presentation,
+          selected,
+          page,
+          offset,
+          limit,
+          encodeShelfCursor,
+          metadataRevision:selectionRevisionBundle.metadataRevision,
+          snapshotRevision:stableHash({pass:'v990-shelf-page-membership-pass',authScope,orderRevision:selectionSnapshot.orderRevision})
+        });
+        if (livePaging) body.livePaging = { pass:SHELF_LIVE_PAGING_PASS, scope:pagingScope,
+          direction:livePaging.direction, boundaryIds:livePaging.ids, requestedOffset,
+          boundaryFound:livePage?.boundaryFound ?? null };
+        if (cardWire) body.cardRevisionEpoch = shelfDisplayEpoch;
+        const wireBody = cardWire ? packShelfCardBody(body) : body;
         const etag = buildWeakEtag({
           pass: LIBRARY_SHELF_API_PASS,
           scope: authScope,
           librarySignature,
           query: { ...selected.filters, offset, limit },
-          body
+          body:wireBody
         });
-        setShelfResponseCache(cacheKey, { body, etag });
-        return { body, etag, source:'built' };
+        const prepared = prepareShelfJsonResponse(wireBody, etag);
+        // Compact pages can cross below the legacy 32KiB compression threshold.
+        // Keep compression available for these negotiated pages.
+        preserveShelfCompressionThreshold(prepared, body, wireBody);
+        // A queued task can start with newer user/metadata revisions than its
+        // original request; never store that response under an older cache key.
+        if (currentPresentation && responseKey(taskRevisionBundle, taskShared, taskStateRevisions) === cacheKey) setShelfResponseCache(cacheKey, prepared);
+        return { ...prepared, source:'built' };
       });
+      validatePageRevision(built);
       res.setHeader('X-Library-Shelf-Cache', built.source === 'built' ? 'miss' : 'joined');
       res.setHeader('X-Library-Shelf-Stability', LIBRARY_SHELF_STABILITY_PASS);
       res.setHeader('X-Library-Shelf-Query-Cache', LIBRARY_SHELF_QUERY_CACHE_PASS);
-      return sendConditionalJson(req, res, built.body, built.etag, 'X-Library-Shelf-Api', LIBRARY_SHELF_API_PASS);
+      return sendConditionalPreparedJson(req, res, built, 'X-Library-Shelf-Api', LIBRARY_SHELF_API_PASS);
     } catch (err) {
       sendRouteError(res, err);
     }
@@ -1494,25 +1224,26 @@ function createNovelsRouter(options = {}) {
     try {
       const ctx = await getAuthorizedLibrary(req, res);
       if (!ctx) return;
-      const limit = Math.max(100, Math.min(2000, Number(req.query && req.query.limit) || 2000));
+      const limit = Math.max(12, Math.min(2000, Number(req.query && req.query.limit) || 2000));
       const requestedOffset = decodeShelfCursor(req.query && req.query.cursor || '');
       const normalizedQuery = normalizeShelfQuery(req.query || {});
       const shared = getSharedStateForAuth(ctx.auth);
       const stateRevisions = buildShelfStateRevisions(shared);
-      const presentation = getVariantPresentation(ctx.filtered);
-      const selected = selectShelfNovels(presentation.items, ctx.auth, normalizedQuery, {
+      const revisionBundle = shelfPresentationRevisionBundle(ctx, res, shared, stateRevisions);
+      const presentation = await getDisplayVariantPresentation(ctx);
+      const selected = getOrBuildShelfSelectionSnapshot(presentation, ctx.auth, normalizedQuery, {
         shared,
         stateRevisions,
-        titleCatalog:presentation.items
-      });
+        revisionBundle
+      }).selected;
       const page = selected.items.slice(requestedOffset, requestedOffset + limit).map(novel => ({
-        id:shelfText(novel && novel.id, 200),
+        id:String(novel && novel.id || ''),
         title:shelfText(novel && (novel.title || novel.fileName), 240),
         fileName:shelfText(novel && novel.fileName, 240),
         categoryPath:shelfText(novel && novel.categoryPath, 480),
         mutationPermissionPath:shelfText(novelMutationPermissionPath(novel), 720),
         isMultiFile:!!(novel && novel.isMultiFile),
-        progressAliases:variantIdsForNovel(novel).slice(0, 128)
+        progressAliases:variantIdsForNovel(novel)
       }));
       const nextOffset = requestedOffset + page.length;
       return res.status(200).json({
@@ -1538,26 +1269,34 @@ function createNovelsRouter(options = {}) {
       const normalizedQuery = normalizeShelfQuery(req.body || {});
       const shared = getSharedStateForAuth(ctx.auth);
       const stateRevisions = buildShelfStateRevisions(shared);
-      const presentation = getVariantPresentation(ctx.filtered);
-      const selected = selectShelfNovels(presentation.items, ctx.auth, normalizedQuery, {
+      const revisionBundle = shelfPresentationRevisionBundle(ctx, res, shared, stateRevisions);
+      const presentation = await getDisplayVariantPresentation(ctx);
+      const selected = getOrBuildShelfSelectionSnapshot(presentation, ctx.auth, normalizedQuery, {
         shared,
         stateRevisions,
-        titleCatalog:presentation.items
-      });
+        revisionBundle
+      }).selected;
       const authKey = bulkSelectionAuthKey(ctx.auth && ctx.auth.session);
       const selection = createBulkSelectionToken({
         authKey,
         ids:selected.items.map(novel => String(novel && novel.id || '')).filter(Boolean),
         metadata:{ scope:selected.scope, sort:selected.sort, filters:selected.filters, createdFrom:'shelf-filter' }
       });
+      const durability = await waitForBulkSelectionDurability(selection);
+      if (!durability?.ok) {
+        const error = durability?.error || new Error('selection journal unavailable');
+        error.code ||= 'LIBRARY_BULK_SELECTION_JOURNAL_UNAVAILABLE';
+        error.statusCode ||= 503;
+        throw error;
+      }
       const preview = selected.items.slice(0, 12).map(novel => ({
-        id:shelfText(novel && novel.id, 200),
+        id:String(novel && novel.id || ''),
         title:shelfText(novel && (novel.title || novel.fileName), 240),
         fileName:shelfText(novel && novel.fileName, 240),
         categoryPath:shelfText(novel && novel.categoryPath, 480),
         mutationPermissionPath:shelfText(novelMutationPermissionPath(novel), 720),
         isMultiFile:!!(novel && novel.isMultiFile),
-        progressAliases:variantIdsForNovel(novel).slice(0, 128)
+        progressAliases:variantIdsForNovel(novel)
       }));
       return res.status(201).json({
         ok:true,
@@ -1582,19 +1321,20 @@ function createNovelsRouter(options = {}) {
       const authKey = bulkSelectionAuthKey(ctx.auth && ctx.auth.session);
       const offset = Math.max(0, Math.floor(Number(req.query && req.query.offset) || 0));
       const limit = Math.max(1, Math.min(2000, Math.floor(Number(req.query && req.query.limit) || 500)));
-      const excluded = normalizeQueryList(req.query && req.query.exclude, 5000, 200);
+      const rawExcluded = req.query && req.query.exclude;
+      const excluded = [...new Set((Array.isArray(rawExcluded) ? rawExcluded : [rawExcluded]).map(value => String(value || '').trim()).filter(Boolean))].slice(0, 5000);
       const page = pageBulkSelectionToken(req.params.selectionToken, authKey, { offset, limit, excludeIds:excluded });
       if (!page) return res.status(404).json({ ok:false, error:'library_selection_token_not_found' });
-      const presentation = getVariantPresentation(ctx.filtered);
-      const byId = new Map(presentation.items.map(novel => [String(novel && novel.id || ''), novel]));
+      const presentation = await getDisplayVariantPresentation(ctx);
+      const byId = presentation.byId instanceof Map ? presentation.byId : new Map(presentation.items.map(novel => [String(novel && novel.id || ''), novel]));
       const items = page.ids.map(id => byId.get(id)).filter(Boolean).map(novel => ({
-        id:shelfText(novel && novel.id, 200),
+        id:String(novel && novel.id || ''),
         title:shelfText(novel && (novel.title || novel.fileName), 240),
         fileName:shelfText(novel && novel.fileName, 240),
         categoryPath:shelfText(novel && novel.categoryPath, 480),
         mutationPermissionPath:shelfText(novelMutationPermissionPath(novel), 720),
         isMultiFile:!!(novel && novel.isMultiFile),
-        progressAliases:variantIdsForNovel(novel).slice(0, 128)
+        progressAliases:variantIdsForNovel(novel)
       }));
       return res.status(200).json({
         ok:true,
@@ -1614,6 +1354,13 @@ function createNovelsRouter(options = {}) {
       const authKey = bulkSelectionAuthKey(ctx.auth && ctx.auth.session);
       const selection = refreshBulkSelectionToken(req.params.selectionToken, authKey);
       if (!selection) return res.status(404).json({ ok:false, error:'library_selection_token_not_found' });
+      const durability = await waitForBulkSelectionDurability(selection);
+      if (!durability?.ok) {
+        const error = durability?.error || new Error('selection journal unavailable');
+        error.code ||= 'LIBRARY_BULK_SELECTION_JOURNAL_UNAVAILABLE';
+        error.statusCode ||= 503;
+        throw error;
+      }
       return res.status(200).json({ ok:true, selectionToken:selection.token, total:selection.total, expiresAt:new Date(selection.expiresAt).toISOString(), pass:LIBRARY_SHELF_SELECTION_TOKEN_API_PASS });
     } catch (err) { sendRouteError(res, err); }
   });
@@ -1624,7 +1371,7 @@ function createNovelsRouter(options = {}) {
       const ctx = await getAuthorizedLibrary(req, res);
       if (!ctx) return;
       const authKey = bulkSelectionAuthKey(ctx.auth && ctx.auth.session);
-      return res.status(200).json({ ok:true, released:releaseBulkSelectionToken(req.params.selectionToken, authKey), pass:LIBRARY_SHELF_SELECTION_TOKEN_API_PASS });
+      return res.status(200).json({ ok:true, released:await releaseBulkSelectionToken(req.params.selectionToken, authKey), pass:LIBRARY_SHELF_SELECTION_TOKEN_API_PASS });
     } catch (err) { sendRouteError(res, err); }
   });
 
@@ -1637,9 +1384,10 @@ function createNovelsRouter(options = {}) {
       const treeRevision = stableHash({ signature:librarySignature, metadataRevision:getMetadataRevision(), fingerprintRevision:libraryContentFingerprintService && typeof libraryContentFingerprintService.getRevision === 'function' ? libraryContentFingerprintService.getRevision() : 0, preferenceRevision:libraryVariantPreferenceService && typeof libraryVariantPreferenceService.getRevision === 'function' ? libraryVariantPreferenceService.getRevision() : 0 });
       const decoded = decodeTreeCursor(req.query && req.query.cursor || '');
       const limit = Math.max(100, Math.min(2000, Number(req.query && req.query.limit) || 1000));
-      const requestedFocus = shelfText(req.query && (req.query.focusNovelId || req.query.focus) || '', 200);
+      const requestedFocus = String(req.query && (req.query.focusNovelId || req.query.focus) || '').trim();
       const focusedScope = String(req.query && req.query.scope || '') === 'focus';
       const focusFolder = focusedScope ? normalizeFolderFacetPath(req.query && (req.query.folderPath || req.query.folder) || '') : '';
+      if (focusedScope && focusFolder && typeof libraryService.touchLibrarySignaturePriority === 'function') libraryService.touchLibrarySignaturePriority(focusFolder);
       const cursorScopeMatches = !focusedScope || (decoded.scope === 'focus' && decoded.focusFolder === focusFolder);
       let offset = decoded.valid && cursorScopeMatches && (!decoded.revision || decoded.revision === treeRevision) ? decoded.offset : 0;
       const rawTreeSource = getTreeCatalogSource(ctx);
@@ -1649,13 +1397,18 @@ function createNovelsRouter(options = {}) {
         if (focusIndex >= 0) offset = Math.floor(focusIndex / limit) * limit;
       }
       const treeTaskKey = stableHash({ pass:LIBRARY_SHELF_STABILITY_PASS, kind:focusedScope ? 'tree-focused-page' : 'tree-page', scope:buildAuthCacheScope(ctx.auth, accountService), signature:librarySignature, treeRevision, focusFolder, focusedScope, offset, limit });
-      const catalog = await runLibraryPresentationTask(`tree:${treeTaskKey}`, () => {
+      const catalog = await runRequestPresentationTask(res,`tree:${treeTaskKey}`, () => {
         // Tree/explorer keeps every raw catalog entry visible. Variant analysis is
         // consulted only to attach a compact duplicate hint; it never replaces
         // the raw item list with grouped representatives. Focused-folder mode
         // returns only direct entries of the selected folder and never serializes
         // the TXT children of a multi-episode directory.
-        const presentation = getVariantPresentation(ctx.filtered);
+        // Tree/Explorer must not trigger the expensive whole-library variant build.
+        // Reuse duplicate hints only when the shelf presentation is already warm;
+        // otherwise return the raw requested page immediately.
+        const presentation = typeof getCachedVariantPresentation === 'function'
+          ? getCachedVariantPresentation(ctx.filtered)
+          : null;
         return getTreeCatalogPage(treeSource, offset, limit, presentation, { includeEpisodeSearchText:!focusedScope, focusedCompact:focusedScope });
       });
       const shared = getSharedStateForAuth(ctx.auth);
@@ -1674,255 +1427,84 @@ function createNovelsRouter(options = {}) {
     } catch (err) { sendRouteError(res, err); }
   });
 
-  router.post('/novels/:novelId/variant-representative', requireSameOrigin, requireCsrf, async (req, res) => {
-    setNoStore(res);
-    try {
-      if (!checkApiWriteLimit(req, 'library-variant-representative', 30, 60 * 1000)) {
-        return res.status(429).json({ ok:false, error:'too_many_variant_representative_writes' });
-      }
-      if (!libraryVariantPreferenceService || typeof libraryVariantPreferenceService.setRepresentative !== 'function' || typeof libraryVariantPreferenceService.clearRepresentative !== 'function') {
-        return res.status(503).json({ ok:false, error:'library_variant_preference_unavailable' });
-      }
-      const ctx = await getAuthorizedLibrary(req, res);
-      if (!ctx) return;
-      if (!ctx.auth?.access || ctx.auth.access.mode !== 'all') {
-        return res.status(403).json({ ok:false, error:'library_variant_representative_requires_full_access', message:'대표작 변경은 전체 라이브러리 접근 권한이 있는 사용자만 사용할 수 있습니다.', pass:LIBRARY_VARIANT_REPRESENTATIVE_ROUTE_PASS });
-      }
-      const novelId = shelfText(req.params && req.params.novelId || '', 200);
-      const presentation = getVariantPresentation(ctx.filtered);
-      const group = presentation.byAlias instanceof Map ? presentation.byAlias.get(novelId) : null;
-      if (!group || !group.isVariantGroup || !group.variantPreferenceKey) {
-        return res.status(404).json({ ok:false, error:'library_variant_group_not_found', pass:LIBRARY_VARIANT_REPRESENTATIVE_ROUTE_PASS });
-      }
-      const representativeId = shelfText(req.body && req.body.representativeId || '', 200);
-      const allowedIds = Array.from(new Set([group.id, ...(Array.isArray(group.variantMemberIds) ? group.variantMemberIds : [])].map(value => String(value || '')).filter(Boolean)));
-      if (representativeId && !allowedIds.includes(representativeId)) {
-        return res.status(400).json({ ok:false, error:'library_variant_representative_invalid', message:'선택한 파일은 현재 중복 묶음의 구성원이 아닙니다.', pass:LIBRARY_VARIANT_REPRESENTATIVE_ROUTE_PASS });
-      }
-      if (representativeId) await libraryVariantPreferenceService.setRepresentative(group.variantPreferenceKey, representativeId);
-      else await libraryVariantPreferenceService.clearRepresentative(group.variantPreferenceKey);
-      const refreshed = getVariantPresentation(ctx.filtered);
-      const updated = refreshed.byAlias instanceof Map ? refreshed.byAlias.get(novelId) : null;
-      return res.json({
-        ok:true,
-        pass:LIBRARY_VARIANT_REPRESENTATIVE_ROUTE_PASS,
-        mode:representativeId ? 'manual' : 'auto',
-        representativeId:String(updated && updated.id || representativeId || ''),
-        item:updated ? serializeShelfNovel(updated) : null
-      });
-    } catch (err) {
-      sendRouteError(res, err);
-    }
+  const variantRouteHandlers = createNovelsVariantRouteHandlers({
+    accountService,
+    setNoStore,
+    checkApiWriteLimit,
+    libraryVariantPreferenceService,
+    getAuthorizedLibrary,
+    shelfText,
+    getVariantPresentation,
+    getVariantPresentationAsync,
+    serializeShelfNovel,
+    serializeVariantCandidateNovel,
+    libraryContentFingerprintService,
+    libraryService,
+    sendRouteError,
+    LIBRARY_VARIANT_REPRESENTATIVE_ROUTE_PASS,
+    LIBRARY_VARIANT_MANUAL_GROUP_ROUTE_PASS,
+    LIBRARY_VARIANT_CANDIDATE_ROUTE_PASS,
+    LIBRARY_VARIANT_UNDO_ROUTE_PASS,
+    LIBRARY_VARIANT_COMPARE_ROUTE_PASS,
+    variantUndoTtlMs:options.variantUndoTtlMs,
+    variantUndoMax:options.variantUndoMax
   });
 
-  function variantGroupMemberIds(group) {
-    return Array.from(new Set([group && group.id, ...(Array.isArray(group && group.variantMemberIds) ? group.variantMemberIds : [])]
-      .map(value => shelfText(value, 200)).filter(Boolean)));
-  }
+  router.post('/novels/:novelId/variant-representative', requireSameOrigin, requireCsrf, variantRouteHandlers.representative);
+  router.get('/novels/:novelId/variant-candidates', variantRouteHandlers.candidates);
+  router.post('/novels/:novelId/variant-merge', requireSameOrigin, requireCsrf, variantRouteHandlers.merge);
+  router.post('/novels/:novelId/variant-separate', requireSameOrigin, requireCsrf, variantRouteHandlers.separate);
+  router.post('/novels/:novelId/variant-exclude', requireSameOrigin, requireCsrf, variantRouteHandlers.exclude);
+  router.post('/novels/:novelId/variant-undo', requireSameOrigin, requireCsrf, variantRouteHandlers.undo);
 
-  function requireVariantFullAccess(ctx, res, message = '중복 묶음 편집은 전체 라이브러리 접근 권한이 있는 사용자만 사용할 수 있습니다.') {
-    if (ctx?.auth?.access?.mode === 'all') return true;
-    res.status(403).json({ ok:false, error:'library_variant_edit_requires_full_access', message, pass:LIBRARY_VARIANT_MANUAL_GROUP_ROUTE_PASS });
-    return false;
-  }
-
-  function variantActorId(ctx) {
-    return shelfText(ctx?.auth?.session?.userId || '', 200) || '__unknown__';
-  }
-
-  function pruneVariantUndoTokens(now = Date.now()) {
-    for (const [token, record] of variantUndoTokens) {
-      if (!record || Number(record.expiresAt) <= now) variantUndoTokens.delete(token);
-    }
-    while (variantUndoTokens.size > VARIANT_UNDO_MAX) variantUndoTokens.delete(variantUndoTokens.keys().next().value);
-  }
-
-  function issueVariantUndoToken(ctx, undoSnapshot, expectedRevision, options = {}) {
-    if (!undoSnapshot || !libraryVariantPreferenceService || typeof libraryVariantPreferenceService.restoreUndoState !== 'function') return null;
-    const now = Date.now();
-    pruneVariantUndoTokens(now);
-    const token = crypto.randomBytes(24).toString('base64url');
-    const record = {
-      actorId:variantActorId(ctx),
-      snapshot:undoSnapshot,
-      expectedRevision:Number(expectedRevision) || 0,
-      focusNovelId:shelfText(options.focusNovelId, 200),
-      action:shelfText(options.action, 32),
-      createdAt:now,
-      expiresAt:now + VARIANT_UNDO_TTL_MS
-    };
-    variantUndoTokens.set(token, record);
-    pruneVariantUndoTokens(now);
-    return { token, expiresAt:record.expiresAt, pass:LIBRARY_VARIANT_UNDO_ROUTE_PASS };
-  }
-
-  router.get('/novels/:novelId/variant-candidates', async (req, res) => {
-    setNoStore(res);
-    try {
-      const ctx = await getAuthorizedLibrary(req, res);
-      if (!ctx) return;
-      if (!requireVariantFullAccess(ctx, res, '중복 후보 확인은 전체 라이브러리 접근 권한이 있는 사용자만 사용할 수 있습니다.')) return;
-      const novelId = shelfText(req.params && req.params.novelId || '', 200);
-      const presentation = getVariantPresentation(ctx.filtered);
-      const current = presentation.byAlias instanceof Map ? presentation.byAlias.get(novelId) : null;
-      if (!current) return res.status(404).json({ ok:false, error:'Novel not found' });
-      const aliases = new Set(variantGroupMemberIds(current));
-      const suggestions = new Map();
-      for (const review of Array.isArray(presentation.reviewGroups) ? presentation.reviewGroups : []) {
-        for (const pair of Array.isArray(review && review.pairs) ? review.pairs : []) {
-          const leftId = shelfText(pair && pair.leftId, 200);
-          const rightId = shelfText(pair && pair.rightId, 200);
-          const touches = aliases.has(leftId) ? rightId : aliases.has(rightId) ? leftId : '';
-          if (!touches || aliases.has(touches)) continue;
-          const candidate = presentation.byAlias instanceof Map ? presentation.byAlias.get(touches) : null;
-          if (!candidate || variantGroupMemberIds(candidate).some(id => aliases.has(id))) continue;
-          const serialized = serializeVariantCandidateNovel(candidate);
-          const existing = suggestions.get(serialized.id);
-          const score = Number(pair && pair.score) || 0;
-          if (existing && Number(existing.similarity && existing.similarity.score) >= score) continue;
-          suggestions.set(serialized.id, {
-            novel:serialized,
-            similarity:{
-              score,
-              confidence:shelfText(pair && pair.confidence, 24),
-              contentReview:!!(pair && pair.contentReview),
-              breakdown:pair && pair.breakdown || null
-            }
-          });
-        }
-      }
-      return res.json({
-        ok:true,
-        pass:LIBRARY_VARIANT_CANDIDATE_ROUTE_PASS,
-        novel:serializeVariantCandidateNovel(current),
-        comparePass:LIBRARY_VARIANT_COMPARE_ROUTE_PASS,
-        suggestions:[...suggestions.values()].sort((a, b) => Number(b.similarity?.score || 0) - Number(a.similarity?.score || 0)).slice(0, 40)
-      });
-    } catch (err) { sendRouteError(res, err); }
-  });
-
-  router.post('/novels/:novelId/variant-merge', requireSameOrigin, requireCsrf, async (req, res) => {
-    setNoStore(res);
-    try {
-      if (!checkApiWriteLimit(req, 'library-variant-merge', 30, 60 * 1000)) return res.status(429).json({ ok:false, error:'too_many_variant_merge_writes' });
-      if (!libraryVariantPreferenceService || typeof libraryVariantPreferenceService.setManualGroup !== 'function' || typeof libraryVariantPreferenceService.captureUndoState !== 'function') return res.status(503).json({ ok:false, error:'library_variant_preference_unavailable' });
-      const ctx = await getAuthorizedLibrary(req, res);
-      if (!ctx || !requireVariantFullAccess(ctx, res)) return;
-      const novelId = shelfText(req.params && req.params.novelId || '', 200);
-      const otherNovelId = shelfText(req.body && req.body.otherNovelId || '', 200);
-      if (!otherNovelId || otherNovelId === novelId) return res.status(400).json({ ok:false, error:'library_variant_merge_invalid_target', message:'서로 다른 두 작품을 선택해 주세요.' });
-      const presentation = getVariantPresentation(ctx.filtered);
-      const left = presentation.byAlias instanceof Map ? presentation.byAlias.get(novelId) : null;
-      const right = presentation.byAlias instanceof Map ? presentation.byAlias.get(otherNovelId) : null;
-      if (!left || !right) return res.status(404).json({ ok:false, error:'library_variant_merge_target_not_found' });
-      const leftIds = variantGroupMemberIds(left);
-      const rightIds = variantGroupMemberIds(right);
-      if (rightIds.some(id => leftIds.includes(id))) return res.status(409).json({ ok:false, error:'library_variant_already_grouped', message:'이미 같은 묶음에 포함된 작품입니다.' });
-      const undoSnapshot = libraryVariantPreferenceService.captureUndoState([...leftIds, ...rightIds]);
-      await libraryVariantPreferenceService.setManualGroup([...leftIds, ...rightIds]);
-      const undo = issueVariantUndoToken(ctx, undoSnapshot, libraryVariantPreferenceService.getRevision?.(), { action:'merge', focusNovelId:novelId });
-      const refreshed = getVariantPresentation(ctx.filtered);
-      const updated = refreshed.byAlias instanceof Map ? refreshed.byAlias.get(novelId) : null;
-      return res.json({ ok:true, pass:LIBRARY_VARIANT_MANUAL_GROUP_ROUTE_PASS, mode:'manual', item:updated ? serializeShelfNovel(updated) : null, undo });
-    } catch (err) { sendRouteError(res, err); }
-  });
-
-  router.post('/novels/:novelId/variant-separate', requireSameOrigin, requireCsrf, async (req, res) => {
-    setNoStore(res);
-    try {
-      if (!checkApiWriteLimit(req, 'library-variant-separate', 30, 60 * 1000)) return res.status(429).json({ ok:false, error:'too_many_variant_separate_writes' });
-      if (!libraryVariantPreferenceService || typeof libraryVariantPreferenceService.excludeGroups !== 'function' || typeof libraryVariantPreferenceService.captureUndoState !== 'function') return res.status(503).json({ ok:false, error:'library_variant_preference_unavailable' });
-      const ctx = await getAuthorizedLibrary(req, res);
-      if (!ctx || !requireVariantFullAccess(ctx, res)) return;
-      const novelId = shelfText(req.params && req.params.novelId || '', 200);
-      const memberId = shelfText(req.body && req.body.memberId || '', 200);
-      const presentation = getVariantPresentation(ctx.filtered);
-      const group = presentation.byAlias instanceof Map ? presentation.byAlias.get(novelId) : null;
-      if (!group || !group.isVariantGroup) return res.status(404).json({ ok:false, error:'library_variant_group_not_found' });
-      const ids = variantGroupMemberIds(group);
-      if (!memberId || !ids.includes(memberId)) return res.status(400).json({ ok:false, error:'library_variant_separate_invalid_member', message:'현재 묶음의 작품을 선택해 주세요.' });
-      const remaining = ids.filter(id => id !== memberId);
-      if (!remaining.length) return res.status(400).json({ ok:false, error:'library_variant_separate_last_member' });
-      const undoSnapshot = libraryVariantPreferenceService.captureUndoState(ids);
-      await libraryVariantPreferenceService.excludeGroups([memberId], remaining);
-      const undo = issueVariantUndoToken(ctx, undoSnapshot, libraryVariantPreferenceService.getRevision?.(), { action:'separate', focusNovelId:memberId });
-      const refreshed = getVariantPresentation(ctx.filtered);
-      const updated = refreshed.byAlias instanceof Map ? refreshed.byAlias.get(memberId) : null;
-      return res.json({ ok:true, pass:LIBRARY_VARIANT_MANUAL_GROUP_ROUTE_PASS, mode:'separated', item:updated ? serializeShelfNovel(updated) : null, undo });
-    } catch (err) { sendRouteError(res, err); }
-  });
-
-  router.post('/novels/:novelId/variant-exclude', requireSameOrigin, requireCsrf, async (req, res) => {
-    setNoStore(res);
-    try {
-      if (!checkApiWriteLimit(req, 'library-variant-exclude', 40, 60 * 1000)) return res.status(429).json({ ok:false, error:'too_many_variant_exclude_writes' });
-      if (!libraryVariantPreferenceService || typeof libraryVariantPreferenceService.excludeGroups !== 'function' || typeof libraryVariantPreferenceService.captureUndoState !== 'function') return res.status(503).json({ ok:false, error:'library_variant_preference_unavailable' });
-      const ctx = await getAuthorizedLibrary(req, res);
-      if (!ctx || !requireVariantFullAccess(ctx, res)) return;
-      const novelId = shelfText(req.params && req.params.novelId || '', 200);
-      const otherNovelId = shelfText(req.body && req.body.otherNovelId || '', 200);
-      if (!otherNovelId || otherNovelId === novelId) return res.status(400).json({ ok:false, error:'library_variant_exclude_invalid_target' });
-      const presentation = getVariantPresentation(ctx.filtered);
-      const left = presentation.byAlias instanceof Map ? presentation.byAlias.get(novelId) : null;
-      const right = presentation.byAlias instanceof Map ? presentation.byAlias.get(otherNovelId) : null;
-      if (!left || !right) return res.status(404).json({ ok:false, error:'library_variant_exclude_target_not_found' });
-      const leftIds = variantGroupMemberIds(left);
-      const rightIds = variantGroupMemberIds(right);
-      if (rightIds.some(id => leftIds.includes(id))) return res.status(409).json({ ok:false, error:'library_variant_exclude_same_group', message:'같은 묶음의 구성원은 묶음에서 분리 기능을 사용해 주세요.' });
-      const undoSnapshot = libraryVariantPreferenceService.captureUndoState([...leftIds, ...rightIds]);
-      await libraryVariantPreferenceService.excludeGroups(leftIds, rightIds);
-      const undo = issueVariantUndoToken(ctx, undoSnapshot, libraryVariantPreferenceService.getRevision?.(), { action:'exclude', focusNovelId:novelId });
-      return res.json({ ok:true, pass:LIBRARY_VARIANT_MANUAL_GROUP_ROUTE_PASS, mode:'excluded', undo });
-    } catch (err) { sendRouteError(res, err); }
-  });
-
-  router.post('/novels/:novelId/variant-undo', requireSameOrigin, requireCsrf, async (req, res) => {
-    setNoStore(res);
-    try {
-      if (!checkApiWriteLimit(req, 'library-variant-undo', 40, 60 * 1000)) return res.status(429).json({ ok:false, error:'too_many_variant_undo_writes' });
-      if (!libraryVariantPreferenceService || typeof libraryVariantPreferenceService.restoreUndoState !== 'function') return res.status(503).json({ ok:false, error:'library_variant_preference_unavailable' });
-      const ctx = await getAuthorizedLibrary(req, res);
-      if (!ctx || !requireVariantFullAccess(ctx, res)) return;
-      pruneVariantUndoTokens();
-      const token = shelfText(req.body && req.body.token || '', 120);
-      const record = token ? variantUndoTokens.get(token) : null;
-      if (!record) return res.status(410).json({ ok:false, error:'library_variant_undo_expired', message:'실행 취소 시간이 지났거나 이미 사용한 작업입니다.', pass:LIBRARY_VARIANT_UNDO_ROUTE_PASS });
-      if (record.actorId !== variantActorId(ctx)) return res.status(403).json({ ok:false, error:'library_variant_undo_owner_mismatch', message:'이 작업을 실행한 사용자만 되돌릴 수 있습니다.', pass:LIBRARY_VARIANT_UNDO_ROUTE_PASS });
-      try {
-        await libraryVariantPreferenceService.restoreUndoState(record.snapshot, record.expectedRevision);
-      } catch (error) {
-        variantUndoTokens.delete(token);
-        if (error && error.code === 'LIBRARY_VARIANT_UNDO_CONFLICT') return res.status(409).json({ ok:false, error:'library_variant_undo_conflict', message:error.message, pass:LIBRARY_VARIANT_UNDO_ROUTE_PASS });
-        throw error;
-      }
-      variantUndoTokens.delete(token);
-      const novelId = shelfText(req.params && req.params.novelId || record.focusNovelId || '', 200);
-      const refreshed = getVariantPresentation(ctx.filtered);
-      const updated = refreshed.byAlias instanceof Map ? refreshed.byAlias.get(novelId) : null;
-      return res.json({ ok:true, pass:LIBRARY_VARIANT_UNDO_ROUTE_PASS, mode:'undone', action:record.action, item:updated ? serializeShelfNovel(updated) : null });
-    } catch (err) { sendRouteError(res, err); }
-  });
-
-  function shelfFacetCacheIdentity(ctx, res, shared, metadataRevision) {
+  function shelfFacetCacheIdentity(ctx, res, shared, metadataRevision, facetQuery) {
+    const fingerprintRevision = libraryContentFingerprintService && typeof libraryContentFingerprintService.getRevision === 'function'
+      ? Math.max(0, Number(libraryContentFingerprintService.getRevision()) || 0)
+      : 0;
+    const preferenceRevision = libraryVariantPreferenceService && typeof libraryVariantPreferenceService.getRevision === 'function'
+      ? Math.max(0, Number(libraryVariantPreferenceService.getRevision()) || 0)
+      : 0;
     return stableHash({
       pass:LIBRARY_SHELF_FILTERS_PASS,
+      facetQuery,
+      membershipRevision:facetQuery?.scope==='favorites'?shelfStateCacheRevision(shared,'favorites'):facetQuery?.scope==='recent'?shelfStateCacheRevision(shared,'recents'):'',
       scope:buildAuthCacheScope(ctx.auth, accountService),
       signature:String(res.getHeader('X-Library-Signature') || ''),
       metadataRevision,
+      fingerprintRevision,
+      preferenceRevision,
       sharedRevision:shelfStateCacheRevision(shared, 'facets')
     });
   }
 
-  async function getOrBuildShelfFacetDataset(ctx, res, shared, metadataRevision) {
-    const cacheKey = shelfFacetCacheIdentity(ctx, res, shared, metadataRevision);
+  async function getOrBuildShelfFacetDataset(ctx, res, shared, metadataRevision, facetQuery = null) {
+    const cacheKey = shelfFacetCacheIdentity(ctx, res, shared, metadataRevision, facetQuery);
     let dataset = getShelfFacetDatasetCache(cacheKey);
     if (!dataset) {
-      dataset = await runLibraryPresentationTask(`facets:${cacheKey}`, () => {
+      dataset = await runRequestPresentationTask(res,`facets:${cacheKey}`, async () => {
         const revalidated = getShelfFacetDatasetCache(cacheKey);
         if (revalidated) return revalidated;
-        const presentation = getVariantPresentation(ctx.filtered);
+        const presentation = await getDisplayVariantPresentation(ctx);
+        // Facet tasks are keyed by the generation at dispatch. If the view
+        // changes while awaiting presentation, never publish it under that
+        // older key (nor spend CPU aggregating an already-stale catalog).
+        const assertFacetGeneration = () => {
+          const currentKey = shelfFacetCacheIdentity(ctx, res, shared, getMetadataRevision(), facetQuery);
+          if (currentKey !== cacheKey) throw shelfSnapshotChangedError(cacheKey, currentKey);
+        };
+        assertFacetGeneration();
         const userTagContext = createUserTagContext(shared);
-        const built = { total:presentation.items.length, facetBundle:getShelfFacets(presentation.items, { userTagContext }) };
+        const contextual=facetQuery && (facetQuery.scope!=='all' || facetQuery.search || Object.values(facetQuery).some(value=>Array.isArray(value) && value.length));
+        const baseQuery=contextual ? {...facetQuery,publicationStatuses:[],excludedPublicationStatuses:[],tags:[],excludedTags:[],folders:[],excludedFolders:[]} : null;
+        const baseItems=baseQuery?selectShelfNovels(presentation.items,ctx.auth,baseQuery,{shared,userTagContext,titleCatalog:presentation.items,searchRevision:String(metadataRevision)}).items:presentation.items;
+        const built = contextual ? buildContextualShelfFacets(baseItems,facetQuery,{
+          normalize:normalizeShelfQuery,prepare:prepareShelfFacetQuery,matches:matchesShelfFacets,describe:deriveShelfFacets,
+          groupMembership:query=>baseItems.length>=128?getIndexedFacetMembership(presentation.items,query,userTagContext,String(metadataRevision)):null,
+          userTags:item=>userTagsForNovel(userTagContext,item),folderPrefixes:folderFacetPrefixes,
+          providerId:metadataProviderIdFromApplied,text:normalizeFacetText,sorted:sortedFacetEntries,summarize:summarizeTagDistribution,
+          illustrated:item=>item?.hasIllustrations===true || (!item?.isMultiFile && isIllustratedBundle(item?.singlePath)) || !!item?.variants?.some(variant=>!variant?.isMultiFile && isIllustratedBundle(variant?.relativePath))
+        }) : { total:presentation.items.length, facetBundle:getShelfFacets(presentation.items, { userTagContext }) };
+        assertFacetGeneration();
         setShelfFacetDatasetCache(cacheKey, built);
         return built;
       });
@@ -1938,13 +1520,13 @@ function createNovelsRouter(options = {}) {
     });
     let dataset = getFolderFacetDatasetCache(cacheKey);
     if (!dataset) {
-      dataset = await runLibraryPresentationTask(`folder-facets:${cacheKey}`, () => {
+      dataset = await runRequestPresentationTask(res,`folder-facets:${cacheKey}`, () => {
         const revalidated = getFolderFacetDatasetCache(cacheKey);
         if (revalidated) return revalidated;
         const counts = new Map();
         for (const novel of Array.isArray(ctx.filtered) ? ctx.filtered : []) {
-          const unique = new Set(folderFacetPrefixes(novel));
-          for (const value of unique) counts.set(value, (counts.get(value) || 0) + 1);
+          // folderFacetPrefixes already returns a unique ancestor chain.
+          for (const value of folderFacetPrefixes(novel)) counts.set(value, (counts.get(value) || 0) + 1);
         }
         const entries = Array.from(counts, ([value,count]) => ({ value, count }))
           .sort((a,b) => b.count - a.count || a.value.localeCompare(b.value, 'ko', { numeric:true, sensitivity:'base' }));
@@ -1963,11 +1545,13 @@ function createNovelsRouter(options = {}) {
       if (!ctx) return;
       const shared = getSharedStateForAuth(ctx.auth);
       const metadataRevision = getMetadataRevision();
-      const { cacheKey:facetCacheKey, dataset } = await getOrBuildShelfFacetDataset(ctx, res, shared, metadataRevision);
-      const { facetBundle } = dataset;
-      let body = getShelfFacetResponseCache(facetCacheKey);
-      if (!body) {
-        body = {
+      const facetQuery = req.query?.facetContext ? readFacetContext(req.query.facetContext,normalizeShelfQuery) : null;
+      const facetCacheKey = shelfFacetCacheIdentity(ctx, res, shared, metadataRevision, facetQuery);
+      let prepared = getShelfFacetResponseCache(facetCacheKey);
+      if (!prepared) {
+        const { dataset } = await getOrBuildShelfFacetDataset(ctx, res, shared, metadataRevision, facetQuery);
+        const { facetBundle } = dataset;
+        const body = {
           ok:true,
           pass:LIBRARY_SHELF_FILTERS_PASS,
           metadataRevision,
@@ -1994,13 +1578,14 @@ function createNovelsRouter(options = {}) {
             hasMore:facetBundle.facets.tags.length < facetBundle.tagEntries.length
           }
         };
-        setShelfFacetResponseCache(facetCacheKey, body);
+        const etag = buildWeakEtag({ pass:LIBRARY_SHELF_FILTERS_PASS, scope:buildAuthCacheScope(ctx.auth, accountService), signature:String(res.getHeader('X-Library-Signature') || ''), body });
+        prepared = prepareShelfJsonResponse(body, etag);
+        setShelfFacetResponseCache(facetCacheKey, prepared);
         res.setHeader('X-Library-Shelf-Filters-Cache', 'miss');
       } else {
         res.setHeader('X-Library-Shelf-Filters-Cache', 'hit');
       }
-      const etag = buildWeakEtag({ pass:LIBRARY_SHELF_FILTERS_PASS, scope:buildAuthCacheScope(ctx.auth, accountService), signature:String(res.getHeader('X-Library-Signature') || ''), body });
-      return sendConditionalJson(req, res, body, etag, 'X-Library-Shelf-Filters', LIBRARY_SHELF_FILTERS_PASS);
+      return sendConditionalPreparedJson(req, res, prepared, 'X-Library-Shelf-Filters', LIBRARY_SHELF_FILTERS_PASS);
     } catch (err) {
       sendRouteError(res, err);
     }
@@ -2013,7 +1598,7 @@ function createNovelsRouter(options = {}) {
       if (!ctx) return;
       const shared = getSharedStateForAuth(ctx.auth);
       const metadataRevision = getMetadataRevision();
-      const { cacheKey:facetCacheKey, dataset } = await getOrBuildShelfFacetDataset(ctx, res, shared, metadataRevision);
+      const { cacheKey:facetCacheKey, dataset } = await getOrBuildShelfFacetDataset(ctx, res, shared, metadataRevision, req.query?.facetContext ? readFacetContext(req.query.facetContext,normalizeShelfQuery) : null);
       const kind = String(req.query && req.query.kind || '').trim();
       const supported = new Set(['authors', 'categories', 'metadataProviderIds', 'folderPaths']);
       if (!supported.has(kind)) return res.status(400).json({ error:'Unsupported shelf facet kind' });
@@ -2053,7 +1638,11 @@ function createNovelsRouter(options = {}) {
     try {
       const ctx = await getAuthorizedLibrary(req, res);
       if (!ctx) return;
-      const { cacheKey:facetCacheKey, dataset } = await getOrBuildFolderFacetDataset(ctx, res);
+      const contextual=req.query?.facetContext
+        ? await getOrBuildShelfFacetDataset(ctx,res,getSharedStateForAuth(ctx.auth),getMetadataRevision(),readFacetContext(req.query.facetContext,normalizeShelfQuery)) : null;
+      const { cacheKey:facetCacheKey, dataset } = contextual
+        ? {cacheKey:contextual.cacheKey,dataset:{entries:contextual.dataset.facetBundle.folderEntries}}
+        : await getOrBuildFolderFacetDataset(ctx,res);
       const query = normalizeFolderFacetPath(req.query && (req.query.q || req.query.query) || '').toLocaleLowerCase('ko-KR');
       const selected = normalizeFolderFacetPath(req.query && req.query.selected || '');
       const decoded = decodeFolderFilterCursor(req.query && req.query.cursor || '');
@@ -2080,7 +1669,7 @@ function createNovelsRouter(options = {}) {
       if (!ctx) return;
       const shared = getSharedStateForAuth(ctx.auth);
       const metadataRevision = getMetadataRevision();
-      const { cacheKey:facetCacheKey, dataset } = await getOrBuildShelfFacetDataset(ctx, res, shared, metadataRevision);
+      const { cacheKey:facetCacheKey, dataset } = await getOrBuildShelfFacetDataset(ctx, res, shared, metadataRevision, req.query?.facetContext ? readFacetContext(req.query.facetContext,normalizeShelfQuery) : null);
       const minCount = Math.max(1, Math.min(1000000, Math.floor(Number(req.query.minCount) || 1)));
       const query = normalizeShelfTagQuery(req.query.q);
       const eligibleCount = eligibleShelfTagCount(dataset.facetBundle.tagEntries, minCount);
@@ -2113,181 +1702,114 @@ function createNovelsRouter(options = {}) {
     }
   });
 
-  router.get('/novels/:novelId/meta', async (req, res) => {
-    setNoStore(res);
-    try {
-      const ctx = await getAuthorizedLibrary(req, res);
-      if (!ctx) return;
-      const presentation = getVariantPresentation(ctx.filtered);
-      const novel = presentation.byAlias.get(String(req.params.novelId || '')) || null;
-      if (!novel) return res.status(404).json({ error: 'Novel not found' });
-      const shared = getSharedStateForAuth(ctx.auth);
-      const body = { ok:true, pass:LIBRARY_SHELF_API_PASS, variantPresentationPass:LIBRARY_VARIANT_PRESENTATION_PASS, novel:serializeShelfNovel(withUserTags(novel, shared)) };
-      const etag = buildWeakEtag({ pass:LIBRARY_SHELF_API_PASS, novel:body.novel, signature:String(res.getHeader('X-Library-Signature') || '') });
-      return sendConditionalJson(req, res, body, etag, 'X-Library-Shelf-Api', LIBRARY_SHELF_API_PASS);
-    } catch (err) {
-      sendRouteError(res, err);
-    }
+  const contentRouteHandlers = createNovelsContentRouteHandlers({
+    setNoStore,
+    getAuthorizedLibrary,
+    getAuthorizedNovelForRead,
+    getVariantPresentation,
+    getVariantPresentationAsync,
+    getSharedStateForAuth,
+    serializeShelfNovel,
+    withUserTags,
+    buildWeakEtag,
+    sendConditionalJson,
+    sendConditionalContentJson,
+    LIBRARY_SHELF_API_PASS,
+    LIBRARY_VARIANT_PRESENTATION_PASS,
+    NOVEL_EPISODE_SUMMARY_API_PASS,
+    shelfText,
+    mutationPermissionPathForFilePath,
+    libraryPath,
+    libraryService,
+    contentService,
+    illustratedBundleService,
+    epubContentService:options.epubContentService,
+    createRequestAbortContext,
+    isSearchScanRequest,
+    isFullSearchAllowedForAuth,
+    accountService,
+    sendFullSearchDenied,
+    buildContentChunkEtag,
+    CONTENT_CHUNK_CONDITIONAL_CACHE_PASS,
+    isAbortError,
+    sendRouteError
+  });
+  const catalogRouteHandlers = createNovelsCatalogRouteHandlers({
+    setNoStore,
+    getAuthorizedLibrary,
+    LEGACY_NOVELS_PAGE_MAX,
+    LEGACY_NOVELS_MAX_UNPAGED,
+    LEGACY_NOVELS_PAGINATION_PASS,
+    enrichNovel,
+    serializeNovelMeta,
+    sha256,
+    LIBRARY_CATALOG_PERFORMANCE_PASS,
+    buildAuthCacheScope,
+    accountService,
+    buildNovelsEtag,
+    sendConditionalJson,
+    NOVELS_CONDITIONAL_CACHE_PASS,
+  NOVELS_SHELF_QUERY_HELPERS_PASS,
+  NOVELS_SHELF_RESPONSE_ASSEMBLY_PASS,
+  NOVELS_SHELF_RUNTIME_PASS,
+    NOVELS_API_PAYLOAD_BUDGET_PASS,
+    NOVELS_API_RESPONSE_CACHE_BUDGET_PASS,
+    getSerializedNovelsBody,
+    sendRouteError
   });
 
+  const downloads = require('./txt-download-routes').registerTxtDownloadRoutes({router,service:options.txtDownloadService,libraryPath,illustratedBundleService,epubContentService:options.epubContentService,getAuthorizedNovelForRead,sessionStore,accountService,requireSameOrigin,requireCsrf,setNoStore,metadataService,coverService:options.coverService});
 
-  router.get('/novels/:novelId/variants', async (req, res) => {
-    setNoStore(res);
-    try {
-      const ctx = await getAuthorizedLibrary(req, res);
-      if (!ctx) return;
-      const presentation = getVariantPresentation(ctx.filtered);
-      const novel = presentation.byAlias.get(String(req.params.novelId || '')) || null;
-      if (!novel) return res.status(404).json({ error:'Novel not found' });
-      const serialized = serializeShelfNovel(novel);
-      const body = {
-        ok:true,
-        pass:LIBRARY_VARIANT_PRESENTATION_PASS,
-        novelId:serialized.id,
-        variantGroupId:serialized.variantGroupId,
-        hiddenVariantCount:serialized.hiddenVariantCount,
-        variants:serialized.variants
-      };
-      const etag = buildWeakEtag({ pass:LIBRARY_VARIANT_PRESENTATION_PASS, body, signature:String(res.getHeader('X-Library-Signature') || '') });
-      return sendConditionalJson(req, res, body, etag, 'X-Library-Variant-Presentation', LIBRARY_VARIANT_PRESENTATION_PASS);
-    } catch (err) {
-      sendRouteError(res, err);
-    }
+  router.get('/novels/:novelId/meta', contentRouteHandlers.meta);
+  router.get('/novels/:novelId/variants', contentRouteHandlers.variants);
+  router.get('/novels/:novelId/episodes', contentRouteHandlers.episodes);
+  router.get('/novels', catalogRouteHandlers.list);
+  router.get('/novels/:novelId/chapters', contentRouteHandlers.chapters);
+  router.get('/novels/:novelId/epub-cover', contentRouteHandlers.epubCover);
+  router.get('/novels/:novelId/content', contentRouteHandlers.content);
+  router.get('/novels/:novelId/illustrations/:index', contentRouteHandlers.illustration);
+  router.get('/novels/:novelId/episodes/:episodeId', contentRouteHandlers.episodeContent);
+
+  router.opdsRouter = require('./opds-routes').createOpdsRouter({
+    tokenService:options.opdsTokenService, accountService, quotaService:options.txtDownloadService, downloads, getAuthorizedLibrary, enrichNovel, setNoStore
   });
-
-  router.get('/novels/:novelId/episodes', async (req, res) => {
-    setNoStore(res);
-    try {
-      const ctx = await getAuthorizedLibrary(req, res);
-      if (!ctx) return;
-      const novel = getNovelFromAuthorizedContext(ctx, req.params.novelId);
-      if (!novel) return res.status(404).json({ error: 'Novel not found' });
-      assertNovelAllowed(ctx.auth.access, novel);
-      const episodes = (novel.episodes || []).map(e => ({
-        id: e.id,
-        title: e.title,
-        fileName: path.basename(e.path || '', '.txt'),
-        mutationPermissionPath: shelfText(mutationPermissionPathForFilePath(e.path), 720)
-      }));
-      const body = { ok:true, pass:NOVEL_EPISODE_SUMMARY_API_PASS, novelId:novel.id, episodes };
-      const etag = buildWeakEtag({ pass:NOVEL_EPISODE_SUMMARY_API_PASS, novelId:novel.id, episodes, signature:String(res.getHeader('X-Library-Signature') || '') });
-      return sendConditionalJson(req, res, body, etag, 'X-Novel-Episode-Summary-Api', NOVEL_EPISODE_SUMMARY_API_PASS);
-    } catch (err) {
-      sendRouteError(res, err);
-    }
-  });
-
-  router.get('/novels', async (req, res) => {
-    setNoStore(res);
-    try {
-      const ctx = await getAuthorizedLibrary(req, res);
-      if (!ctx) return;
-      const librarySignature = res.getHeader('X-Library-Signature');
-      const libraryBuildCount = res.getHeader('X-Library-Build-Count');
-      const serialized = getSerializedNovelsBody(ctx.filtered, ctx.auth, librarySignature, libraryBuildCount);
-      res.setHeader('X-Novels-Api-Performance', LIBRARY_CATALOG_PERFORMANCE_PASS);
-      res.setHeader('X-Novels-Api-Payload-Budget', NOVELS_API_PAYLOAD_BUDGET_PASS);
-      res.setHeader('X-Novels-Api-Response-Cache-Budget', NOVELS_API_RESPONSE_CACHE_BUDGET_PASS);
-      res.setHeader('X-Novels-Api-Serialized-Bytes', String(serialized.payloadBytes || 0));
-      res.setHeader('X-Novels-Api-Serialized-Ms', String(Math.round((serialized.serializeMs || 0) * 1000) / 1000));
-      res.setHeader('X-Novels-Api-Response-Cache', serialized.cacheHit ? 'hit' : 'miss');
-      res.setHeader('X-Novels-Api-Response-Cache-Bytes', String(serialized.responseCacheBytes || 0));
-      if (serialized.cacheSkipped) res.setHeader('X-Novels-Api-Response-Cache-Skip', String(serialized.cacheSkipReason || 'skipped'));
-      const etag = buildNovelsEtag(serialized.body, ctx.auth, accountService, librarySignature, { scope: serialized.scope, bodyHash: serialized.bodyHash });
-      return sendConditionalJson(req, res, serialized.body, etag, 'X-Novels-Conditional-Cache', NOVELS_CONDITIONAL_CACHE_PASS);
-    } catch (err) {
-      sendRouteError(res, err);
-    }
-  });
-
-  router.get('/novels/:novelId/content', async (req, res) => {
-    setNoStore(res);
-    const abortContext = createRequestAbortContext(req, res);
-    try {
-      const ctx = await getAuthorizedLibrary(req, res);
-      if (!ctx) return;
-      const novel = getNovelFromAuthorizedContext(ctx, req.params.novelId);
-      if (!novel) return res.status(404).json({ error: 'Not found' });
-      if (novel.isMultiFile) return res.status(400).json({ error: 'Use episode endpoint' });
-      assertNovelAllowed(ctx.auth.access, novel);
-
-      const filePath = path.join(libraryPath, novel.singlePath);
-      const preprocessOptions = contentService.parsePreprocessOptionsFromQuery(req.query);
-      const preprocessSig = contentService.serializePreprocessOptions(preprocessOptions);
-      let chunkIdx = parseInt(req.query.chunk, 10) || 1;
-      const searchScan = isSearchScanRequest(req);
-      if (searchScan && !isFullSearchAllowedForAuth(ctx.auth, accountService)) return sendFullSearchDenied(res);
-      const chunkPayload = await contentService.getContentChunkAsync(filePath, preprocessOptions, chunkIdx, { searchScan, signal: abortContext.signal });
-      if (searchScan) res.setHeader('X-Content-Search-Scan', 'v537-search-scan-content-load-mitigation-pass');
-      chunkIdx = Math.max(1, Number(chunkPayload.currentChunk) || 1);
-      const totalChunks = Math.max(1, Number(chunkPayload.totalChunks) || 1);
-
-      const chunkContent = chunkPayload.content || '';
-      const body = { title: novel.title, content: chunkContent, currentChunk: chunkIdx, totalChunks, formatted: true, preprocessOptions, formatStats: chunkPayload.formatStats || {} };
-      const etag = buildContentChunkEtag(body, ctx.auth, accountService, {
-        novelId: req.params.novelId,
-        episodeId: '',
-        singleFile: true,
-        chunkIndex: chunkIdx,
-        totalChunks,
-        fileStatSig: chunkPayload.statSig,
-        fileTextHash: chunkPayload.textHash,
-        preprocessSig
-      });
-      return sendConditionalJson(req, res, body, etag, 'X-Content-Chunk-Conditional-Cache', CONTENT_CHUNK_CONDITIONAL_CACHE_PASS);
-    } catch (err) {
-      if (isAbortError(err) && abortContext.signal.aborted) return;
-      sendRouteError(res, err);
-    } finally {
-      abortContext.cleanup();
-    }
-  });
-
-  router.get('/novels/:novelId/episodes/:episodeId', async (req, res) => {
-    setNoStore(res);
-    const abortContext = createRequestAbortContext(req, res);
-    try {
-      const ctx = await getAuthorizedLibrary(req, res);
-      if (!ctx) return;
-      const novel = getNovelFromAuthorizedContext(ctx, req.params.novelId);
-      if (!novel) return res.status(404).json({ error: 'Novel not found' });
-
-      const episode = (novel.episodes || []).find(e => e.id === req.params.episodeId);
-      if (!episode) return res.status(404).json({ error: 'Episode not found' });
-      assertEpisodeAllowed(ctx.auth.access, novel, episode);
-
-      const filePath = path.join(libraryPath, episode.path);
-      const preprocessOptions = contentService.parsePreprocessOptionsFromQuery(req.query);
-      const preprocessSig = contentService.serializePreprocessOptions(preprocessOptions);
-      let chunkIdx = parseInt(req.query.chunk, 10) || 1;
-      const searchScan = isSearchScanRequest(req);
-      if (searchScan && !isFullSearchAllowedForAuth(ctx.auth, accountService)) return sendFullSearchDenied(res);
-      const chunkPayload = await contentService.getContentChunkAsync(filePath, preprocessOptions, chunkIdx, { searchScan, signal: abortContext.signal });
-      if (searchScan) res.setHeader('X-Content-Search-Scan', 'v537-search-scan-content-load-mitigation-pass');
-      chunkIdx = Math.max(1, Number(chunkPayload.currentChunk) || 1);
-      const totalChunks = Math.max(1, Number(chunkPayload.totalChunks) || 1);
-
-      const chunkContent = chunkPayload.content || '';
-      const body = { title: episode.title, novelTitle: novel.title, content: chunkContent, currentChunk: chunkIdx, totalChunks, formatted: true, preprocessOptions, formatStats: chunkPayload.formatStats || {} };
-      const etag = buildContentChunkEtag(body, ctx.auth, accountService, {
-        novelId: req.params.novelId,
-        episodeId: req.params.episodeId,
-        singleFile: false,
-        chunkIndex: chunkIdx,
-        totalChunks,
-        fileStatSig: chunkPayload.statSig,
-        fileTextHash: chunkPayload.textHash,
-        preprocessSig
-      });
-      return sendConditionalJson(req, res, body, etag, 'X-Content-Chunk-Conditional-Cache', CONTENT_CHUNK_CONDITIONAL_CACHE_PASS);
-    } catch (err) {
-      if (isAbortError(err) && abortContext.signal.aborted) return;
-      sendRouteError(res, err);
-    } finally {
-      abortContext.cleanup();
-    }
-  });
-
+  router.variantPresentationManager = variantPresentationManager;
+  router.prepareLibraryPresentation = () => variantPresentationManager.prepareLibraryPresentation();
+  // Metadata bulk actions reuse the exact shelf search/facet semantics instead
+  // of maintaining a second, subtly different filter implementation.
+  router.selectShelfNovelsForMetadata = (presentation, session, query = {}) => {
+    const normalized = normalizeShelfQuery({ ...query, scope:'all', sort:'title' });
+    const auth = { session };
+    const shared = getSharedStateForAuth(auth);
+    return selectShelfNovels(Array.isArray(presentation?.items) ? presentation.items : [], auth, normalized, {
+      shared, stateRevisions:buildShelfStateRevisions(shared),
+      titleCatalog:Array.isArray(presentation?.items) ? presentation.items : [],
+      searchRevision:Number.isSafeInteger(presentation?.metadataRevision) && presentation.metadataRevision>=0 ? String(presentation.metadataRevision) : `metadata-bulk-${Date.now()}-${Math.random()}`
+    }).items;
+  };
+  router.getRuntimeMemoryStatus = () => {
+    const shelf = typeof shelfRuntime.getRuntimeMemoryStatus === 'function' ? shelfRuntime.getRuntimeMemoryStatus() : {};
+    const variant = variantPresentationManager && typeof variantPresentationManager.getVariantWorkerStatus === 'function'
+      ? variantPresentationManager.getVariantWorkerStatus()
+      : {};
+    const variantWorker = variant && variant.worker || variant || {};
+    return {
+      pass:'v858-novels-runtime-memory-status-pass',
+      shelfFacetIndex:getShelfFacetIndexStatus(),
+      shelfSelectionReuse:getShelfSelectionReuseStatus(),
+      shelfSearchIndex:shelfSearchIndex.getStatus(),
+      novelsResponseCacheEntries:novelsResponseCache.size,
+      novelsResponseCacheBytes:novelsResponseCacheBytes,
+      ...shelf,
+      variantWorkers:Math.max(0, Number(variantWorker.workers) || 0),
+      variantActiveTasks:Math.max(0, Number(variantWorker.active) || 0),
+      variantPendingTasks:Math.max(0, Number(variantWorker.queueLength) || 0),
+      variantTaskTimeoutMs:Math.max(0, Number(variantWorker.taskTimeoutMs) || 0),
+      variantOldestTaskAgeMs:Math.max(0, Number(variantWorker.oldestTaskAgeMs) || 0),
+      variantTerminatingWorkers:Math.max(0, Number(variantWorker.terminatingWorkers) || 0),
+      variantTimeoutMetrics:{ timedOutQueued:Number(variantWorker.metrics?.timedOutQueued) || 0, timedOutRunning:Number(variantWorker.metrics?.timedOutRunning) || 0, lastTaskTimeoutAt:Number(variantWorker.metrics?.lastTaskTimeoutAt) || 0 }
+    };
+  };
   return router;
 }
 
@@ -2300,7 +1822,10 @@ module.exports = {
   LIBRARY_SHELF_API_PASS,
   LIBRARY_SHELF_SELECTION_TOKEN_API_PASS,
   NOVEL_EPISODE_SUMMARY_API_PASS,
+  LIBRARY_TARGETED_NOVEL_READ_PASS,
+  LEGACY_NOVELS_PAGINATION_PASS,
   LIBRARY_SHELF_QUERY_CACHE_PASS,
+  LIBRARY_SHELF_SELECTION_SNAPSHOT_CACHE_PASS,
   CONTENT_WORKER_OVERLOAD_PASS,
   LIBRARY_SEPARATE_PAGE_PASS,
   LIBRARY_TREE_API_PASS,
@@ -2316,6 +1841,8 @@ module.exports = {
   LIBRARY_SHELF_MEMBERSHIP_CACHE_PASS,
   LIBRARY_VARIANT_GROUPING_PASS,
   LIBRARY_VARIANT_PRESENTATION_PASS,
+  LIBRARY_VARIANT_LOCAL_REGROUP_PASS,
+  LIBRARY_VARIANT_PRESENTATION_ENGINE_PASS,
   LIBRARY_FOCUSED_FOLDER_AUTOLOAD_PASS,
   LIBRARY_EPISODE_BOUNDARY_PAYLOAD_PASS,
   LIBRARY_FOCUSED_FOLDER_COMPACT_PAYLOAD_PASS,

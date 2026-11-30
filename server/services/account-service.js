@@ -9,6 +9,7 @@ const TXT_READER_MULTI_ACCOUNT_PASSWORD_OPERATIONS_PASS = 'v402-account-password
 const TXT_READER_MULTI_FOLDER_MUTATION_ACCESS_PASS = 'v490-folder-mutation-access-pass';
 const TXT_READER_MULTI_FULL_SEARCH_PERMISSION_PASS = 'v551-full-search-permission-pass';
 const TXT_READER_MULTI_METADATA_ACCESS_PERMISSION_PASS = 'v588-metadata-access-permission-pass';
+const TXT_READER_MULTI_SUBADMIN_PERMISSION_PASS = 'v787-subadmin-permission-pass';
 const LOGIN_TELEMETRY_ASYNC_PASS = 'v661-login-telemetry-async-pass';
 const OWNER_SESSION_KIND = 'owner';
 const USER_SESSION_KIND = 'user';
@@ -39,7 +40,11 @@ function createEmptyAccounts() { return { version: 1, users: [] }; }
 function normalizeLibraryAccess(a = {}) { const mode = ['none', 'all', 'folders'].includes(String(a.mode || 'none')) ? String(a.mode || 'none') : 'none'; const folders = Array.isArray(a.folders) ? a.folders.map(normalizeFolderPermissionPath).filter(Boolean) : []; return { mode, folders: Array.from(new Set(folders)).sort() }; }
 function normalizeFolderPermissionPath(value) { const parts = String(value || '').replace(/\\/g, '/').split('/').map(x => x.trim()).filter(Boolean); if (!parts.length || parts.some(x => x === '.' || x === '..')) return ''; return parts.join('/'); }
 function normalizeFolderMutationAccess(a = {}) { const moveFolders = Array.isArray(a.moveFolders) ? a.moveFolders.map(normalizeFolderPermissionPath).filter(Boolean) : []; const deleteFolders = Array.isArray(a.deleteFolders) ? a.deleteFolders.map(normalizeFolderPermissionPath).filter(Boolean) : []; return { moveFolders: Array.from(new Set(moveFolders)).sort(), deleteFolders: Array.from(new Set(deleteFolders)).sort() }; }
-function normalizeAppPermissions(a = {}) { return { fullSearch: a.fullSearch !== false, metadataAccess: a.metadataAccess === true }; }
+function normalizeAppPermissions(a = {}) { return { fullSearch: a.fullSearch !== false, metadataAccess: a.metadataAccess === true, subAdmin: a.subAdmin === true, ...(Object.prototype.hasOwnProperty.call(a,'features') ? {features:require('./feature-permissions').normalizeFeatures(a.features)} : {}) }; }
+function normalizeStoredAppPermissions(a = {}) {
+  // Privileges require an explicit grant, including pre-subAdmin account records.
+  return normalizeAppPermissions(a || {});
+}
 function isFolderPathInsideLibraryAccess(libraryAccess, folderPath) { const access = normalizeLibraryAccess(libraryAccess || { mode: 'none', folders: [] }); const target = normalizeFolderPermissionPath(folderPath); if (!target) return false; if (access.mode === 'all') return true; if (access.mode !== 'folders') return false; return access.folders.some(folder => target === folder || target.startsWith(folder + '/')); }
 function assertFolderMutationAccessInsideLibraryAccess(libraryAccess, folderMutationAccess) { const access = normalizeLibraryAccess(libraryAccess || { mode: 'none', folders: [] }); const mutation = normalizeFolderMutationAccess(folderMutationAccess || {}); const invalid = mutation.moveFolders.concat(mutation.deleteFolders).filter(folder => !isFolderPathInsideLibraryAccess(access, folder)); if (invalid.length) throw accountError(400, '폴더 이동/삭제 권한은 라이브러리 접근 권한 범위 안에서만 지정할 수 있습니다.', 'FOLDER_MUTATION_ACCESS_OUTSIDE_LIBRARY_ACCESS'); return mutation; }
 function iso(v) { const d = v ? new Date(v) : null; return d && Number.isFinite(d.getTime()) ? d.toISOString() : new Date(0).toISOString(); }
@@ -48,6 +53,7 @@ function generateTemporaryPassword() { return crypto.randomBytes(12).toString('b
 function normalizeAccountRecord(r = {}) {
   const id = normalizeUsername(r.id || r.username), username = normalizeUsername(r.username || id);
   if (!id || !username) return null;
+  const libraryAccess = normalizeLibraryAccess(r.libraryAccess);
   return {
     id,
     username,
@@ -61,9 +67,9 @@ function normalizeAccountRecord(r = {}) {
     lastPasswordResetAt: optionalIso(r.lastPasswordResetAt),
     lastPasswordChangedAt: optionalIso(r.lastPasswordChangedAt),
     lastSessionRevokedAt: optionalIso(r.lastSessionRevokedAt),
-    libraryAccess: normalizeLibraryAccess(r.libraryAccess),
+    libraryAccess,
     folderMutationAccess: normalizeFolderMutationAccess(r.folderMutationAccess),
-    appPermissions: normalizeAppPermissions(r.appPermissions)
+    appPermissions: normalizeStoredAppPermissions(r.appPermissions, libraryAccess)
   };
 }
 function normalizeAccountsDocument(input = {}) { const records = Array.isArray(input && input.users) ? input.users : []; const seen = new Set(), users = []; for (const u of records.map(normalizeAccountRecord).filter(Boolean)) { if (seen.has(u.id) || seen.has(u.username)) continue; seen.add(u.id); seen.add(u.username); users.push(u); } return { version: 1, users }; }
@@ -226,7 +232,11 @@ function createAccountService(options = {}) {
       const nextEnabled = hasEnabled ? patch.enabled !== false : beforeEnabled;
       const nextLibraryAccess = hasLibraryAccess ? normalizeLibraryAccess(patch.libraryAccess) : normalizeLibraryAccess(user.libraryAccess);
       const nextFolderMutationAccess = hasFolderMutationAccess ? normalizeFolderMutationAccess(patch.folderMutationAccess) : normalizeFolderMutationAccess(user.folderMutationAccess);
-      const nextAppPermissions = hasAppPermissions ? normalizeAppPermissions(patch.appPermissions) : normalizeAppPermissions(user.appPermissions);
+      const currentAppPermissions = normalizeAppPermissions(user.appPermissions);
+      const patchAppPermissions = patch.appPermissions || {};
+      const nextAppPermissions = hasAppPermissions
+        ? normalizeAppPermissions({ ...currentAppPermissions,...patchAppPermissions, ...((currentAppPermissions.features||patchAppPermissions.features)?{features:{...currentAppPermissions.features,...patchAppPermissions.features}}:{}) })
+        : currentAppPermissions;
       assertFolderMutationAccessInsideLibraryAccess(nextLibraryAccess, nextFolderMutationAccess);
       if (hasEnabled) {
         if (beforeEnabled !== nextEnabled) {
@@ -432,9 +442,10 @@ function createAccountService(options = {}) {
     getUserAppPermissions: (id) => { const user = findUserById(id); return user ? normalizeAppPermissions(user.appPermissions) : normalizeAppPermissions({}); },
     canUserFullSearch: (id) => { const user = findUserById(id); return user ? normalizeAppPermissions(user.appPermissions).fullSearch !== false : false; },
     canUserMetadataAccess: (id) => { const user = findUserById(id); return user ? normalizeAppPermissions(user.appPermissions).metadataAccess === true : false; },
-    getUserAccessSnapshot: (id) => { const user = findUserById(id); return user ? { userId: user.id, username: user.username, enabled: user.enabled !== false, accessVersion: Math.max(1, Number(user.accessVersion || 1)), libraryAccess: normalizeLibraryAccess(user.libraryAccess), folderMutationAccess: normalizeFolderMutationAccess(user.folderMutationAccess), appPermissions: normalizeAppPermissions(user.appPermissions), permissionPass: TXT_READER_MULTI_FULL_SEARCH_PERMISSION_PASS, metadataPermissionPass: TXT_READER_MULTI_METADATA_ACCESS_PERMISSION_PASS } : null; },
+    canUserSubAdmin: (id) => { const user = findUserById(id); return user ? normalizeAppPermissions(user.appPermissions).subAdmin === true : false; },
+    getUserAccessSnapshot: (id) => { const user = findUserById(id); return user ? { userId: user.id, username: user.username, enabled: user.enabled !== false, accessVersion: Math.max(1, Number(user.accessVersion || 1)), libraryAccess: normalizeLibraryAccess(user.libraryAccess), folderMutationAccess: normalizeFolderMutationAccess(user.folderMutationAccess), appPermissions: normalizeAppPermissions(user.appPermissions), permissionPass: TXT_READER_MULTI_FULL_SEARCH_PERMISSION_PASS, metadataPermissionPass: TXT_READER_MULTI_METADATA_ACCESS_PERMISSION_PASS, subAdminPermissionPass: TXT_READER_MULTI_SUBADMIN_PERMISSION_PASS } : null; },
     normalizeAccountsDocument: () => cloneAccounts()
   };
 }
 
-module.exports = { LOGIN_TELEMETRY_ASYNC_PASS, DUMMY_PASSWORD_HASH, TXT_READER_MULTI_OWNER_CONSOLE_PASS, TXT_READER_MULTI_PASSWORD_HASH_PASS, TXT_READER_MULTI_USER_ACCOUNT_PASS, TXT_READER_MULTI_ACCOUNT_PASSWORD_OPERATIONS_PASS, TXT_READER_MULTI_FOLDER_MUTATION_ACCESS_PASS, TXT_READER_MULTI_FULL_SEARCH_PERMISSION_PASS, TXT_READER_MULTI_METADATA_ACCESS_PERMISSION_PASS, OWNER_SESSION_KIND, USER_SESSION_KIND, DEFAULT_SCRYPT_PARAMS, USER_PASSWORD_MIN_LENGTH, normalizeUsername, validateUsername, validateUserPassword, hashPassword, hashPasswordAsync, verifyPassword, verifyPasswordAsync, generateTemporaryPassword, createEmptyAccounts, normalizeLibraryAccess, normalizeFolderMutationAccess, normalizeAppPermissions, isFolderPathInsideLibraryAccess, assertFolderMutationAccessInsideLibraryAccess, normalizeAccountRecord, normalizeAccountsDocument, createAccountService };
+module.exports = { LOGIN_TELEMETRY_ASYNC_PASS, DUMMY_PASSWORD_HASH, TXT_READER_MULTI_OWNER_CONSOLE_PASS, TXT_READER_MULTI_PASSWORD_HASH_PASS, TXT_READER_MULTI_USER_ACCOUNT_PASS, TXT_READER_MULTI_ACCOUNT_PASSWORD_OPERATIONS_PASS, TXT_READER_MULTI_FOLDER_MUTATION_ACCESS_PASS, TXT_READER_MULTI_FULL_SEARCH_PERMISSION_PASS, TXT_READER_MULTI_METADATA_ACCESS_PERMISSION_PASS, TXT_READER_MULTI_SUBADMIN_PERMISSION_PASS, OWNER_SESSION_KIND, USER_SESSION_KIND, DEFAULT_SCRYPT_PARAMS, USER_PASSWORD_MIN_LENGTH, normalizeUsername, validateUsername, validateUserPassword, hashPassword, hashPasswordAsync, verifyPassword, verifyPasswordAsync, generateTemporaryPassword, createEmptyAccounts, normalizeLibraryAccess, normalizeFolderMutationAccess, normalizeAppPermissions, normalizeStoredAppPermissions, isFolderPathInsideLibraryAccess, assertFolderMutationAccessInsideLibraryAccess, normalizeAccountRecord, normalizeAccountsDocument, createAccountService };

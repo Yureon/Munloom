@@ -1,5 +1,6 @@
-export const DEVTOOLS_REPORT_VERSION = 'rebuild-v769';
-import { appendSection, bool, buildErrorRows, formatTime, mask, number, pushHeader, row, summarizeConnection, summarizeObject } from './report-formatters.mjs';
+export const DEVTOOLS_REPORT_VERSION = 'rebuild-v1222';
+import { devtoolsText, devtoolsFormat, appendSection, bool, buildErrorRows, formatTime, mask, number, pushHeader, row, summarizeConnection, summarizeObject } from './report-formatters.mjs';
+import { activeChapterView } from '../reader/chapter-view.mjs';
 export const DEVTOOLS_REPORT_PASS = 'v162-devtools-friendly-report';
 export const READER_STABILITY_BASELINE_PASS = 'v489-reader-stability-baseline-devtools-pass';
 
@@ -51,23 +52,23 @@ export function collectDevtoolsOptionsFromInputs(app, fallback = DEVTOOLS_DEFAUL
 
 export function summarizeDevtoolsOptions(options = DEVTOOLS_DEFAULT_OPTIONS) {
   const normalized = normalizeDevtoolsOptions(options);
-  if (!normalized.enabled) return '디버그 표시 꺼짐';
-  const active = DEVTOOLS_SECTIONS.filter(item => normalized[item.id]).map(item => item.label);
-  return active.length ? `표시 섹션 ${active.length}개 · ${active.slice(0, 4).join(', ')}${active.length > 4 ? ' …' : ''}` : '표시 섹션 없음';
+  if (!normalized.enabled) return devtoolsText('디버그 표시 꺼짐');
+  const active = DEVTOOLS_SECTIONS.filter(item => normalized[item.id]).map(item => devtoolsText(item.label));
+  return active.length ? devtoolsFormat('표시 섹션 {v0}개 · {v1}{v2}',{v0:active.length,v1:active.slice(0,4).join(', '),v2:active.length>4?' …':''}) : devtoolsText('표시 섹션 없음');
 }
 
 export function formatDevtoolsReport(app, snapshot = {}, options = DEVTOOLS_DEFAULT_OPTIONS) {
   const normalized = normalizeDevtoolsOptions(options);
   const lines = [];
   pushHeader(lines, '개발자 디버그 리포트');
-  lines.push(`생성 시각: ${formatTime(Date.now())}`);
-  lines.push(`리포트 패스: ${DEVTOOLS_REPORT_PASS}`);
-  lines.push(`표시 상태: ${normalized.enabled ? '켜짐' : '꺼짐'}`);
-  lines.push('설명: 각 항목의 주석은 값이 의미하는 런타임 상태를 짧게 풀어쓴 것입니다.');
+  lines.push(devtoolsFormat('생성 시각: {v0}',{v0:formatTime(Date.now())}));
+  lines.push(devtoolsFormat('리포트 패스: {v0}',{v0:DEVTOOLS_REPORT_PASS}));
+  lines.push(devtoolsFormat('표시 상태: {v0}',{v0:devtoolsText(normalized.enabled?'켜짐':'꺼짐')}));
+  lines.push(devtoolsText('설명: 각 항목의 주석은 값이 의미하는 런타임 상태를 짧게 풀어쓴 것입니다.'));
 
   if (!normalized.enabled) {
     lines.push('');
-    lines.push('디버그 표시가 꺼져 있습니다. 왼쪽 토글을 켜면 선택한 섹션만 다시 생성됩니다.');
+    lines.push(devtoolsText('디버그 표시가 꺼져 있습니다. 왼쪽 토글을 켜면 선택한 섹션만 다시 생성됩니다.'));
     return lines.join('\n');
   }
 
@@ -90,6 +91,10 @@ export function formatDevtoolsReport(app, snapshot = {}, options = DEVTOOLS_DEFA
 
   if (normalized.reader) appendSection(lines, '리더 상태', [
     row('readerStabilityBaseline', 'v487 fileChar anchoring baseline · protected by v489 smoke', '사용자가 튐이 사라졌다고 평가한 reader 안정 기준입니다. 최적화 시 docs/reader-anchoring-stability-contract.md를 먼저 확인해야 합니다.'),
+    row('chapterView', summarizeObject((() => { const view = activeChapterView(app.state.current); return view ? { id:view.id, number:view.number, firstChunk:view.firstChunk, lastChunk:view.lastChunk, start:view.start, end:view.end } : null; })()), '신뢰된 목차의 현재 화 범위입니다. episodeId가 없어도 회차 리더인지 확인할 수 있습니다.'),
+    row('chapterIndexRecovery', summarizeObject(app.state.lastReaderChapterIndexRecovery), '목차 자동 재시도·본문 불일치·수동 복원 상태입니다.'),
+    row('chapterIndexError', app.state.internalChapterIndexError || '-', '목차를 적용하지 못한 최근 원인입니다.'),
+    row('chapterJumpTiming', summarizeObject(app.state.lastReaderChapterJumpTiming), '회차 이동의 목차 대기(indexMs)와 위치 이동(positionMs), 전체 시간(totalMs)입니다. 화면의 최종 정렬 시간은 포함하지 않습니다.'),
     row('loadedChunks', String(app.state.loadedChunks?.size || 0), '현재 DOM/메모리에 열린 청크 수입니다.'),
     row('chunkTextCache', String(app.state.chunkTextCache?.size || 0), '메모리 텍스트 캐시에 남아 있는 청크 수입니다.'),
     row('scrollTop', number(app.els.reader?.scrollTop), '리더 스크롤 컨테이너의 현재 세로 위치입니다.'),
@@ -98,6 +103,9 @@ export function formatDevtoolsReport(app, snapshot = {}, options = DEVTOOLS_DEFA
     row('coordinatePolicy', summarizeObject(app.state.lastReaderCoordinatePolicy || snapshot.readerProgressDiagnostics?.coordinatePolicy), 'safe-area/slider/resume 좌표계 정책입니다.'),
     row('appendScrollTop', summarizeObject(snapshot.virtualDiagnostics?.lastAppendSeamScrollTopDiagnostic), 'append 직후 scrollTop 보정 주체와 delta입니다.'),
     row('prependScrollTop', summarizeObject(snapshot.virtualDiagnostics?.lastPrependSeamScrollTopDiagnostic), 'prepend 직후 scrollTop 보정 주체와 delta입니다.'),
+    row('chapterSettleAnchor', summarizeObject(app.state.readerVirtual?.lastChapterSettleDomAnchor), '회차 스크롤 정지 후 실제 문장 위치의 보정량(deltaPx)과 잔여 오차(residualPx)입니다.'),
+    row('nativeForwardMeasureFreeze', summarizeObject(app.state.readerVirtual?.lastNativeForwardMeasureFreeze), '앞으로 스크롤한 뒤 높이를 측정할 때 위치 보정을 차단했는지 보여줍니다.'),
+    row('nativeBackwardMeasureFreeze', summarizeObject(app.state.readerVirtual?.lastNativeBackwardMeasureFreeze), '뒤로 스크롤한 뒤 높이를 측정할 때 위치 보정을 차단했는지 보여줍니다.'),
     row('virtualLayout', summarizeObject(snapshot.virtualLayout || snapshot.virtualDiagnostics), '가상 레이아웃/측정 캐시 상태 요약입니다.')
   ]);
 
@@ -151,12 +159,18 @@ export function formatDevtoolsReport(app, snapshot = {}, options = DEVTOOLS_DEFA
     const perf = app.performanceMetrics || globalThis.__TXT_READER_PERF__ || {};
     const bootStart = Number(perf.phases?.bootStart?.at) || 0;
     const bootComplete = Number(perf.phases?.bootComplete?.at) || 0;
+    const deferredUiMs = Object.entries(perf.resources || {})
+      .filter(([key]) => key.startsWith('deferredUiHtml:') || key.startsWith('deferredUiCss:'))
+      .reduce((sum, [, entry]) => sum + Math.max(0, Number(entry?.durationMs) || 0), 0);
     appendSection(lines, '성능', [
       row('bootDurationMs', bootStart && bootComplete ? number(bootComplete - bootStart) : '-', '앱 부팅 시작부터 라이브러리와 복원 초기화 완료까지의 시간입니다.'),
       row('appShellMs', number(perf.resources?.appShell?.durationMs), '핵심 앱 셸 HTML을 가져와 DOM에 삽입한 시간입니다.'),
-      row('deferredUiMs', number(perf.resources?.deferredUiHtml?.durationMs), '설정·검색·진단 UI를 최초 사용 시 불러온 시간입니다.'),
+      row('deferredUiMs', number(deferredUiMs), '설정·검색·진단 UI를 최초 사용 시 불러온 HTML/CSS 누적 시간입니다.'),
       row('resourceCount', String(perf.resourceSummary?.count ?? '-'), '부팅 완료 시점까지 브라우저가 기록한 resource entry 수입니다.'),
-      row('longTasks', String(perf.longTasks?.length || 0), '최근 기록된 50ms 이상 메인 스레드 long task 수입니다.'),
+      row('longTasksRetained', String(perf.longTasks?.length || 0), '최근 보존 중인 50ms 이상 메인 스레드 long task 수입니다.'),
+      row('longTasksTotal', String(perf.longTaskSummary?.totalCount || 0), '현재 페이지 수명 동안 관측된 long task 누적 횟수입니다.'),
+      row('longTasksTotalMs', number(perf.longTaskSummary?.totalDurationMs), '현재 페이지 수명 동안 long task가 점유한 누적 시간입니다.'),
+      row('longTaskMaxMs', number(perf.longTaskSummary?.maxDurationMs), '현재 페이지 수명 동안 가장 긴 long task 시간입니다.'),
       row('renderedBlocks', String(app.els.content?.children?.length || 0), '현재 본문 DOM에 남아 있는 직접 자식 블록 수입니다.'),
       row('shelfCards', String(app.els.novelList?.querySelectorAll?.('.library-shelf-card')?.length || 0), '현재 DOM에 유지 중인 서재 카드 수입니다.'),
       row('readerScrollHeight', number(app.els.reader?.scrollHeight), '리더 전체 스크롤 높이입니다.'),
@@ -166,7 +180,7 @@ export function formatDevtoolsReport(app, snapshot = {}, options = DEVTOOLS_DEFA
   }
 
   lines.push('');
-  lines.push('원본 JSON이 필요하면 복구 센터의 JSON 내보내기를 사용하세요. 이 화면은 빠른 상태 판독용으로 요약됩니다.');
+  lines.push(devtoolsText('원본 JSON이 필요하면 복구 센터의 JSON 내보내기를 사용하세요. 이 화면은 빠른 상태 판독용으로 요약됩니다.'));
   return lines.join('\n');
 }
 

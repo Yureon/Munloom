@@ -6,7 +6,7 @@ const ACTIVE_URL_SCHEME_RE = /^(?:javascript|vbscript|file|data:text\/html|data:
 const CSS_ESCAPE_RE = /\\([0-9a-fA-F]{1,6}\s?|.)/g;
 
 export const CUSTOM_CSS_SCOPE_LABELS = {
-  shared: '공유 CSS를 편집합니다. 모든 기기에 동기화됩니다.',
+  shared: '공유 CSS를 편집합니다.',
   device: '기기 CSS를 편집합니다. 이 브라우저/기기에서만 적용됩니다.',
   all: '공유 CSS와 기기 CSS를 합친 보기 전용 미리보기입니다.'
 };

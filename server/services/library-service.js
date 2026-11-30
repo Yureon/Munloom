@@ -1,9 +1,24 @@
+const { createLibraryEpisodeNameHelpers, isStandaloneBook } = require('./library-episode-names');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { loadCompressedJsonWithBackup, atomicWriteCompressedJsonAsync } = require('../repositories/compressed-json-file-store');
+const { reuseLibraryCatalog } = require('./library-catalog-reuse');
+const { sourceIdentity, statMtimeMs } = require('./metadata-source-identity');
+const { PASS:LIBRARY_INCREMENTAL_SCAN_PASS, directorySignature, buildDirectoryReuseIndex, retryFullScan } = require('./library-incremental-scan');
+const {resolveTrashRoot}=require('./library-trash-path');
 const { loadJsonWithBackup, atomicWriteJsonAsync } = require('../repositories/json-file-store');
 const { LIBRARY_TRASH_DIRNAME, LIBRARY_TRASH_MARKER, LIBRARY_TRASH_SCHEMA, LIBRARY_TRASH_PASS } = require('./library-trash-store');
+const {
+  LIBRARY_ASYNC_SIGNATURE_CHECK_PASS, LIBRARY_SIGNATURE_BACKOFF_PASS, LIBRARY_SIGNATURE_SHARD_ROTATION_PASS,
+  LIBRARY_SIGNATURE_RECENT_PRIORITY_PASS, LIBRARY_SIGNATURE_ROOT_ONCE_PER_SWEEP_PASS,
+  createLibrarySignatureCoordinator
+} = require('./library-signature-coordinator');
+const { LIBRARY_DURABLE_CATALOG_PASS, createLibraryDurableCatalogManager } = require('./library-durable-catalog-manager');
+const { createLibrarySnapshotCoordinator } = require('./library-snapshot-coordinator');
+const { createLibraryRuntimeMemoryStatus } = require('./library-runtime-memory-status');
+const { LIBRARY_BUILD_CLASSIFICATION_PASS, classifyLibraryBuildEntries:classifyLibraryBuildEntriesRaw } = require('./library-build-classifier');
+const { isIllustratedBundle, inspectImageZip, readZipIndex } = require('./illustrated-bundle-service');
+const { isImageZipPath, stripSuffix, catalogSignature, match:matchPreset, ruleRevision } = require('./illustrated-presets');
 
 const LIBRARY_CACHE_STRATEGY_PASS = 'v439-library-cache-strategy-pass';
 const LIBRARY_CATALOG_PERFORMANCE_PASS = 'v453-library-catalog-performance-pass';
@@ -11,15 +26,13 @@ const NOVELS_API_PAYLOAD_BUDGET_PASS = 'v453-novels-api-payload-budget-pass';
 const NOVELS_API_RESPONSE_CACHE_BUDGET_PASS = 'v453-novels-api-response-cache-budget-pass';
 const LIBRARY_STALE_WHILE_REVALIDATE_PASS = 'v567-library-stale-while-revalidate-pass';
 const LIBRARY_SHELF_INDEX_PASS = 'v567-library-shelf-index-pass';
-const LIBRARY_ASYNC_SIGNATURE_CHECK_PASS = 'v569-library-async-signature-check-pass';
-const LIBRARY_SIGNATURE_BACKOFF_PASS = 'v569-library-signature-backoff-pass';
 const LIBRARY_COMPLETE_SCAN_PASS = 'v573-library-complete-scan-pass';
 const LIBRARY_EPISODE_SEQUENCE_GROUPING_PASS = 'v628-library-episode-sequence-grouping-pass';
 const LIBRARY_ASYNC_BUILD_PASS = 'v591-library-async-build-pass';
 const LIBRARY_REQUEST_STABILITY_PASS = 'v646-library-request-stability-pass';
-const LIBRARY_DURABLE_CATALOG_PASS = 'v646-library-durable-catalog-pass';
+const LIBRARY_REQUEST_ABORT_PASS = 'v844-library-request-abort-pass';
+const LIBRARY_BUILD_BOUNDED_SCAN_PASS = 'v847-library-build-bounded-scan-pass';
 const LIBRARY_COLD_FAILURE_BACKOFF_PASS = 'v646-library-cold-failure-backoff-pass';
-const LIBRARY_DURABLE_CATALOG_SCHEMA = 2;
 const LIBRARY_DURABLE_MUTATION_STATE_SCHEMA = 2;
 const LIBRARY_DURABLE_MUTATION_STATE_PASS = 'v649-library-catalog-mutation-journal-pass';
 const LIBRARY_INVALIDATION_STABILITY_PASS = 'v649-library-invalidation-stability-pass';
@@ -27,16 +40,7 @@ const LIBRARY_MUTATION_PREFLIGHT_PASS = 'v649-library-mutation-preflight-pass';
 const LIBRARY_ASYNC_MUTATION_JOURNAL_PASS = 'v671-library-async-mutation-journal-pass';
 const LIBRARY_SYNC_COLD_GUARD_PASS = 'v648-library-sync-cold-guard-pass';
 const LIBRARY_INDEXED_LOOKUP_PASS = 'v707-library-indexed-lookup-pass';
-
-const EPISODE_SEQUENCE_KOREAN_NUMBERED = String.raw`(?:제\s*)?\d{1,7}\s*(?:화|회|편|장|권|부)`;
-const EPISODE_SEQUENCE_LATIN_NUMBERED = String.raw`(?:vol(?:ume)?|book|ep|episode|chapter|chap|ch)\s*[.\-_:：]?\s*[\divxlcdm]{1,12}`;
-const EPISODE_SEQUENCE_SPECIAL = String.raw`(?:prologue|epilogue|interlude|extra|side\s*story|프롤로그|에필로그|막간|외전|번외|서장|종장)(?:\s*\d{1,4})?`;
-const EPISODE_SEQUENCE_MARKER = String.raw`(?:${EPISODE_SEQUENCE_KOREAN_NUMBERED}|${EPISODE_SEQUENCE_LATIN_NUMBERED}|${EPISODE_SEQUENCE_SPECIAL})`;
-const EPISODE_SEQUENCE_PREFIXED_PATTERN = new RegExp(String.raw`^(.{1,200}?)[\s._-]+${EPISODE_SEQUENCE_MARKER}(?:\s*[-_.:：]?\s*.*)?$`, 'iu');
-const EPISODE_SEQUENCE_NUMERIC_SUFFIX_PATTERN = /^(.{2,200}?)[\s._-]+0*(\d{1,4})$/u;
-const EPISODE_SEQUENCE_RANGE_LIKE = /\d\s*[-~～–—]\s*\d/u;
-const EPISODE_VOLUME_SERIES_PATTERN = /^(.{2,200}?)(?:\s*[\[(（]\s*|\s*)0*(\d{1,4})\s*(?:권|book|vol(?:ume)?)\s*[\])）]?$/iu;
-const EPISODE_RANGE_SEGMENT_PATTERN = /^(.{2,200}?)\s+0*(\d{1,4})\s+0*(\d{1,7})\s*[-~～–—]\s*0*(\d{1,7})(?:\s*(?:화|회|편|장))?$/iu;
+const LIBRARY_MUTATION_OVERLAY_PASS = 'v802-library-mutation-overlay-pass';
 
 function normalizeShelfSearchKey(novel) {
   return [novel && novel.title, novel && novel.categoryPath, ...(Array.isArray(novel && novel.category) ? novel.category : [])]
@@ -51,6 +55,7 @@ function createLibraryService(options = {}) {
   const encodeStableId = options.encodeStableId;
   const collator = options.collator || new Intl.Collator('ko', { numeric: true, sensitivity: 'base' });
   const contentService = options.contentService || null;
+  const { isTxtDirEntry, sanitizeNodeName, normalizeTxtBaseName, isLikelyEpisodeFileName, normalizeDerivedEpisodeTitle, classifyDerivedEpisodeGroups } = createLibraryEpisodeNameHelpers({ collator });
 
   if (!LIBRARY_PATH) {
     throw new Error('libraryPath is required');
@@ -59,40 +64,31 @@ function createLibraryService(options = {}) {
     throw new Error('encodeStableId is required');
   }
 
-  function managedTrashMarkerPath() { return path.join(LIBRARY_PATH, LIBRARY_TRASH_DIRNAME, LIBRARY_TRASH_MARKER); }
-
-  function isManagedTrashRootSync() {
-    try {
-      const stat = fs.lstatSync(managedTrashMarkerPath());
-      if (!stat.isFile() || stat.isSymbolicLink()) return false;
-      const marker = JSON.parse(fs.readFileSync(managedTrashMarkerPath(), 'utf8'));
-      return Number(marker?.schemaVersion) === LIBRARY_TRASH_SCHEMA && marker?.pass === LIBRARY_TRASH_PASS && marker?.managed === true;
-    } catch { return false; }
-  }
-
+  const configuredTrashRoot=resolveTrashRoot(LIBRARY_PATH,options.libraryTrashPath);
   async function isManagedTrashRootAsync() {
-    try {
-      const stat = await fs.promises.lstat(managedTrashMarkerPath());
-      if (!stat.isFile() || stat.isSymbolicLink()) return false;
-      const marker = JSON.parse(await fs.promises.readFile(managedTrashMarkerPath(), 'utf8'));
-      return Number(marker?.schemaVersion) === LIBRARY_TRASH_SCHEMA && marker?.pass === LIBRARY_TRASH_PASS && marker?.managed === true;
-    } catch { return false; }
+    const managed=new Set();
+    for(const root of new Set([path.join(LIBRARY_PATH,LIBRARY_TRASH_DIRNAME),configuredTrashRoot])){
+      try{const stat=await fs.promises.lstat(root);if(stat.isSymbolicLink()||!stat.isDirectory())continue;
+        const markerPath=path.join(root,LIBRARY_TRASH_MARKER),markerStat=await fs.promises.lstat(markerPath);
+        if(!markerStat.isFile()||markerStat.isSymbolicLink())continue;
+        const marker=JSON.parse(await fs.promises.readFile(markerPath,'utf8'));
+        if(Number(marker?.schemaVersion)===LIBRARY_TRASH_SCHEMA&&marker?.pass===LIBRARY_TRASH_PASS&&marker?.managed===true)managed.add(path.resolve(root));
+      }catch{}
+    }
+    return managed;
   }
 
   function isVisibleLibraryDirectoryEntry(currentDir, entry, hideManagedTrash) {
     if (!entry || !entry.isDirectory || !entry.isDirectory()) return false;
-    if (hideManagedTrash && path.resolve(currentDir) === path.resolve(LIBRARY_PATH) && entry.name === LIBRARY_TRASH_DIRNAME) return false;
+    if (hideManagedTrash instanceof Set && hideManagedTrash.has(path.resolve(currentDir,entry.name))) return false;
     return true;
   }
 
-  const DIR_SCAN_CACHE = new Map();
-  const DIR_SCAN_CACHE_MAX = options.dirScanCacheMax ?? 512;
   // libraryCacheTtlMs is retained as a compatibility alias, but it now controls
   // change-check cadence rather than forcing a full catalog rebuild.
   const LIBRARY_CHANGE_CHECK_TTL = Number.isFinite(Number(options.libraryChangeCheckTtlMs ?? options.libraryCacheTtlMs))
     ? Math.max(0, Number(options.libraryChangeCheckTtlMs ?? options.libraryCacheTtlMs))
     : 30000;
-  const LIBRARY_CACHE_TTL = LIBRARY_CHANGE_CHECK_TTL; // compatibility marker; no longer forces rebuilds
   const LIBRARY_DEEP_SIGNATURE_CHECK_TTL = Number.isFinite(Number(options.libraryDeepSignatureCheckTtlMs))
     ? Math.max(0, Number(options.libraryDeepSignatureCheckTtlMs))
     : LIBRARY_CHANGE_CHECK_TTL;
@@ -102,12 +98,33 @@ function createLibraryService(options = {}) {
   const LIBRARY_SIGNATURE_CHECK_CONCURRENCY = Number.isFinite(Number(options.librarySignatureCheckConcurrency))
     ? Math.max(1, Math.min(32, Number(options.librarySignatureCheckConcurrency)))
     : 8;
+  const LIBRARY_BUILD_SCAN_CONCURRENCY = Number.isFinite(Number(options.libraryBuildScanConcurrency))
+    ? Math.max(1, Math.min(16, Math.floor(Number(options.libraryBuildScanConcurrency))))
+    : 4;
+  // Full audits detect in-place edits which do not change directory mtime.
+  // Demand-driven only; zero disables incremental reuse and automatic audits.
+  const LIBRARY_FULL_SCAN_INTERVAL_MS = Number.isFinite(Number(options.libraryFullScanIntervalMs))
+    ? Math.max(0, Math.min(7 * 86400000, Math.floor(Number(options.libraryFullScanIntervalMs))))
+    : 3600000;
+  const serviceStartedAt = Date.now();
+  const LIBRARY_SIGNATURE_CHECK_SHARD_SIZE = Number.isFinite(Number(options.librarySignatureCheckShardSize))
+    ? Math.max(8, Math.min(4096, Math.floor(Number(options.librarySignatureCheckShardSize))))
+    : 256;
+  const LIBRARY_SIGNATURE_CHECK_SHARD_MIN_INTERVAL_MS = Number.isFinite(Number(options.librarySignatureCheckShardMinIntervalMs))
+    ? Math.max(10, Math.min(10000, Math.floor(Number(options.librarySignatureCheckShardMinIntervalMs))))
+    : 100;
+  const LIBRARY_SIGNATURE_PRIORITY_MAX = Number.isFinite(Number(options.librarySignaturePriorityMax))
+    ? Math.max(1, Math.min(64, Math.floor(Number(options.librarySignaturePriorityMax))))
+    : 8;
+  const LIBRARY_SIGNATURE_PRIORITY_TTL_MS = Number.isFinite(Number(options.librarySignaturePriorityTtlMs))
+    ? Math.max(1000, Math.min(30 * 60 * 1000, Math.floor(Number(options.librarySignaturePriorityTtlMs))))
+    : 2 * 60 * 1000;
   const LIBRARY_REQUEST_COLD_WAIT_MS = Number.isFinite(Number(options.libraryRequestColdWaitMs))
     ? Math.max(500, Math.min(30000, Number(options.libraryRequestColdWaitMs)))
     : 4000;
   const LIBRARY_CATALOG_CACHE_PATH = String(options.catalogCachePath || '').trim();
   const LIBRARY_CATALOG_STATE_PATH = String(options.catalogStatePath || (LIBRARY_CATALOG_CACHE_PATH ? `${LIBRARY_CATALOG_CACHE_PATH}.state.json` : '')).trim();
-  const ALLOW_SYNCHRONOUS_COLD_BUILD = options.allowSynchronousColdBuild !== false;
+  const ALLOW_SYNCHRONOUS_COLD_BUILD = false;
   const LIBRARY_CATALOG_CACHE_COMPRESSION_LEVEL = Number.isFinite(Number(options.catalogCacheCompressionLevel))
     ? Math.max(1, Math.min(9, Number(options.catalogCacheCompressionLevel)))
     : 6;
@@ -141,6 +158,12 @@ function createLibraryService(options = {}) {
     asyncSignatureChecksCompleted: 0,
     asyncSignatureChecksFailed: 0,
     asyncSignatureChangesDetected: 0,
+    signatureShardsChecked: 0,
+    signatureSweepsCompleted: 0,
+    signatureSweepDirectoriesChecked: 0,
+    signaturePriorityTouches: 0,
+    signaturePriorityTargetsChecked: 0,
+    signatureSweepRootTargetsChecked: 0,
     asyncBuildsStarted: 0,
     asyncBuildsCompleted: 0,
     asyncBuildsFailed: 0,
@@ -148,6 +171,7 @@ function createLibraryService(options = {}) {
     synchronousColdBuilds: 0,
     requestColdWaits: 0,
     requestColdTimeouts: 0,
+    requestColdAborts: 0,
     requestColdBackoffRejects: 0,
     durableCatalogLoads: 0,
     durableCatalogLoadFailures: 0,
@@ -159,7 +183,14 @@ function createLibraryService(options = {}) {
     mutationStateWriteFailures: 0,
     invalidations: 0,
     tombstonesApplied: 0,
-    synchronousColdBuildRejects: 0
+    tombstoneMatcherBuilds: 0,
+    mutationOverlayBuilds: 0,
+    deferredMutationInvalidations: 0,
+    deferredMutationRefreshFlushes: 0,
+    synchronousColdBuildRejects: 0,
+    buildDirectoriesClassified: 0,
+    buildEntriesClassified: 0,
+    buildEpisodeSorts: 0
   };
   const novelsApiMetrics = {
     marker: LIBRARY_CATALOG_PERFORMANCE_PASS,
@@ -187,9 +218,14 @@ function createLibraryService(options = {}) {
     buildCount: 0,
     lastBuildMs: 0,
     lastBuildAt: 0,
+    buildProgress: null,
+    lastFullScanAt: 0,
+    lastFullScanAttemptAt: 0,
     directorySignatures: new Map(),
     titleData: [],
     novelById: new Map(),
+    novelByAlias: null,
+    aliasIndexBuilds: 0,
     lastDeepSignatureCheckAt: 0,
     refreshScheduled: false,
     refreshInProgress: false,
@@ -201,6 +237,20 @@ function createLibraryService(options = {}) {
     signatureCheckPromise: null,
     signatureCheckHandle: null,
     signatureGeneration: 0,
+    signatureCheckCursor: 0,
+    signaturePriorityPaths: new Map(),
+    lastSignaturePriorityTouchAt: 0,
+    lastSignaturePriorityPath: '',
+    lastSignaturePriorityTargetCount: 0,
+    signatureSweepStartedAt: 0,
+    signatureSweepIoMs: 0,
+    signatureSweepCheckedCount: 0,
+    signatureSweepShardCount: 0,
+    signatureSweepNextAt: 0,
+    lastSignatureSweepTargetCount: 0,
+    lastSignatureSweepShardCount: 0,
+    lastSignatureSweepCheckedCount: 0,
+    lastSignatureSweepDurationMs: 0,
     effectiveDeepSignatureCheckTtlMs: LIBRARY_DEEP_SIGNATURE_CHECK_TTL,
     lastSignatureCheckStartedAt: 0,
     lastSignatureCheckCompletedAt: 0,
@@ -227,13 +277,16 @@ function createLibraryService(options = {}) {
     mutationStateLoaded: false,
     mutationTombstones: [],
     mutationStateLastError: '',
-    refreshAfterBuild: false
+    refreshAfterBuild: false,
+    mutationTombstoneRevision: 0,
+    mutationMatcherKey: '',
+    mutationMatcher: null,
+    visibleDataKey: '',
+    visibleData: null,
+    visibleTitleDataKey: '',
+    visibleTitleData: null,
+    deferredMutationRefreshPending: false
   };
-  let durableCatalogPrimarySha256 = '';
-  let durableCatalogPersistTimer = null;
-  let durableCatalogPersistWriting = null;
-  let durableCatalogPersistQueued = false;
-
   function resolveCachedDirectoryPath(relativePath) {
     const root = path.resolve(LIBRARY_PATH);
     const normalized = String(relativePath == null ? '' : relativePath).replace(/\\/g, '/');
@@ -267,6 +320,105 @@ function createLibraryService(options = {}) {
       categoryPaths:normalizeMutationValues(Array.isArray(input.categoryPaths) ? input.categoryPaths : input.categoryPath, normalizeCategoryPath),
       paths:normalizeMutationValues(Array.isArray(input.paths) ? input.paths : input.path, normalizeRelativeLibraryPath)
     };
+  }
+
+  function invalidateMutationOverlayCaches() {
+    libraryCache.mutationTombstoneRevision += 1;
+    libraryCache.mutationMatcherKey = '';
+    libraryCache.mutationMatcher = null;
+    libraryCache.visibleDataKey = '';
+    libraryCache.visibleData = null;
+    libraryCache.visibleTitleDataKey = '';
+    libraryCache.visibleTitleData = null;
+  }
+
+  function mutationPrefixMatches(value, prefixes, delimiter) {
+    const normalized = String(value || '');
+    if (!normalized || !(prefixes instanceof Set) || !prefixes.size) return false;
+    if (prefixes.has(normalized)) return true;
+    let cursor = normalized.length;
+    while (cursor > 0) {
+      const next = normalized.lastIndexOf(delimiter, cursor - 1);
+      if (next < 0) break;
+      if (prefixes.has(normalized.slice(0, next))) return true;
+      cursor = next;
+    }
+    return false;
+  }
+
+  function buildMutationMatcher(catalogGeneration = 0) {
+    const generation = Math.max(0, Number(catalogGeneration) || 0);
+    const key = `${generation}:${libraryCache.mutationTombstoneRevision}`;
+    if (libraryCache.mutationMatcherKey === key && libraryCache.mutationMatcher) return libraryCache.mutationMatcher;
+    const novelIds = new Set();
+    const categoryPaths = new Set();
+    const paths = new Set();
+    for (const tombstone of libraryCache.mutationTombstones || []) {
+      if (Number(tombstone && tombstone.generation) <= generation) continue;
+      for (const value of tombstone.novelIds || []) novelIds.add(String(value || ''));
+      for (const value of tombstone.categoryPaths || []) categoryPaths.add(normalizeCategoryPath(value));
+      for (const value of tombstone.paths || []) paths.add(normalizeRelativeLibraryPath(value));
+    }
+    novelIds.delete(''); categoryPaths.delete(''); paths.delete('');
+    const matcher = { novelIds, categoryPaths, paths, empty:novelIds.size === 0 && categoryPaths.size === 0 && paths.size === 0, key };
+    libraryCache.mutationMatcherKey = key;
+    libraryCache.mutationMatcher = matcher;
+    libraryCacheMetrics.tombstoneMatcherBuilds += 1;
+    return matcher;
+  }
+
+  function novelMatchesMutationMatcher(novel, matcher) {
+    if (!novel || !matcher || matcher.empty) return false;
+    const novelId = String(novel.id || '');
+    if (novelId && matcher.novelIds.has(novelId)) return true;
+    const categoryPath = normalizeCategoryPath(novel.categoryPath || '');
+    if (mutationPrefixMatches(categoryPath, matcher.categoryPaths, ' > ')) return true;
+    // The common id/category-only tombstone needs no path normalization.
+    if (!matcher.paths.size) return false;
+    if (mutationPrefixMatches(normalizeRelativeLibraryPath(novel.singlePath), matcher.paths, '/')) return true;
+    if (mutationPrefixMatches(normalizeRelativeLibraryPath(novel.path), matcher.paths, '/')) return true;
+    if (mutationPrefixMatches(normalizeRelativeLibraryPath(novel.fileName), matcher.paths, '/')) return true;
+    // Do not allocate and normalize the entire episode list unless needed.
+    if (Array.isArray(novel.episodes)) for (const episode of novel.episodes) {
+      if (mutationPrefixMatches(normalizeRelativeLibraryPath(episode && episode.path), matcher.paths, '/')) return true;
+    }
+    return false;
+  }
+
+  function currentMutationOverlayKey() {
+    return `${Math.max(0, Number(libraryCache.catalogGeneration) || 0)}:${libraryCache.mutationTombstoneRevision}`;
+  }
+
+  function getVisibleLibraryData() {
+    if (!Array.isArray(libraryCache.data)) return libraryCache.data;
+    const matcher = buildMutationMatcher(libraryCache.catalogGeneration);
+    if (matcher.empty) return libraryCache.data;
+    const key = currentMutationOverlayKey();
+    if (libraryCache.visibleDataKey === key && Array.isArray(libraryCache.visibleData)) return libraryCache.visibleData;
+    const filtered = libraryCache.data.filter(novel => !novelMatchesMutationMatcher(novel, matcher));
+    libraryCacheMetrics.tombstonesApplied += Math.max(0, libraryCache.data.length - filtered.length);
+    libraryCacheMetrics.mutationOverlayBuilds += 1;
+    libraryCache.visibleDataKey = key;
+    libraryCache.visibleData = filtered;
+    return filtered;
+  }
+
+  function getVisibleTitleData() {
+    const source = Array.isArray(libraryCache.titleData) && libraryCache.titleData.length
+      ? libraryCache.titleData
+      : (Array.isArray(libraryCache.data) ? libraryCache.data : []);
+    const matcher = buildMutationMatcher(libraryCache.catalogGeneration);
+    if (matcher.empty) return source;
+    const key = currentMutationOverlayKey();
+    if (libraryCache.visibleTitleDataKey === key && Array.isArray(libraryCache.visibleTitleData)) return libraryCache.visibleTitleData;
+    // Preserve title order while reusing the already evaluated catalog overlay.
+    // Both views contain the same novel objects (titleData is a sorted copy).
+    const visible = getVisibleLibraryData();
+    const accepted = new Set(visible);
+    const filtered = source.filter(novel => accepted.has(novel));
+    libraryCache.visibleTitleDataKey = key;
+    libraryCache.visibleTitleData = filtered;
+    return filtered;
   }
 
   function compactMutationTombstones(items = libraryCache.mutationTombstones, committedGeneration = libraryCache.committedGeneration) {
@@ -401,7 +553,15 @@ function createLibraryService(options = {}) {
       libraryCache.mutationGeneration = nextGeneration;
       libraryCache.catalogDirty = true;
       libraryCache.mutationTombstones = payload.tombstones;
-      return { pass:LIBRARY_MUTATION_PREFLIGHT_PASS, asyncJournalPass:LIBRARY_ASYNC_MUTATION_JOURNAL_PASS, id:tombstone.id, generation:tombstone.generation, tombstone };
+      invalidateMutationOverlayCaches();
+      return {
+        pass:LIBRARY_MUTATION_PREFLIGHT_PASS,
+        asyncJournalPass:LIBRARY_ASYNC_MUTATION_JOURNAL_PASS,
+        id:tombstone.id,
+        generation:tombstone.generation,
+        tombstone,
+        deferRefresh:options.deferRefresh === true
+      };
     });
   }
 
@@ -422,19 +582,52 @@ function createLibraryService(options = {}) {
       }
       libraryCache.mutationTombstones = payload.tombstones;
       libraryCache.catalogDirty = nextDirty;
+      invalidateMutationOverlayCaches();
       return true;
     });
+  }
+
+  function buildNovelIndexes(data, { ids = true, aliases: includeAliases = true } = {}) {
+    const byId = ids ? new Map() : null;
+    const byAlias = includeAliases ? new Map() : null;
+    const ambiguousAliases = includeAliases ? new Set() : null;
+    for (const novel of Array.isArray(data) ? data : []) {
+      if (!novel || typeof novel !== 'object') continue;
+      const id = String(novel.id || '').trim();
+      if (id && byId) byId.set(id, novel);
+      if (!includeAliases) continue;
+      const aliases = new Set([
+        id,
+        ...(Array.isArray(novel.progressAliases) ? novel.progressAliases : []),
+        ...(Array.isArray(novel.episodes) ? novel.episodes.map(episode => episode && episode.id) : [])
+      ].map(value => String(value || '').trim()).filter(Boolean));
+      for (const alias of aliases) {
+        if (ambiguousAliases.has(alias)) continue;
+        const current = byAlias.get(alias);
+        if (!current || current === novel) byAlias.set(alias, novel);
+        else {
+          byAlias.delete(alias);
+          ambiguousAliases.add(alias);
+        }
+      }
+    }
+    return { byId, byAlias, ambiguousAliases };
+  }
+
+  function refreshNovelIndexes(data = libraryCache.data) {
+    // Keep canonical lookup hot; defer metadata alias lookup until requested.
+    const indexes = buildNovelIndexes(data, { aliases:false });
+    libraryCache.novelById = indexes.byId;
+    libraryCache.novelByAlias = null;
+    return indexes;
   }
 
   function applyCommittedMutationInvalidation(token) {
     libraryCacheMetrics.invalidations += 1;
     libraryCache.signatureGeneration += 1;
+    resetLibrarySignatureSweep();
     libraryCache.catalogDirty = true;
-    if (libraryCache.signatureCheckHandle) {
-      try { clearImmediate(libraryCache.signatureCheckHandle); } catch {}
-    }
-    libraryCache.signatureCheckHandle = null;
-    libraryCache.signatureCheckScheduled = false;
+    clearLibrarySignatureCheckHandle();
     libraryCache.signatureCheckInProgress = false;
     libraryCache.signatureCheckPromise = null;
     libraryCache.lastDeepSignatureCheckAt = 0;
@@ -445,18 +638,47 @@ function createLibraryService(options = {}) {
     libraryCache.lastSignatureCheckTargetCount = 0;
     libraryCache.lastSignatureChangedPath = '';
     libraryCache.lastSignatureCheckError = '';
-    DIR_SCAN_CACHE.clear();
-    if (Array.isArray(libraryCache.data)) {
-      libraryCache.data = applyMutationTombstones(libraryCache.data, libraryCache.catalogGeneration);
-      libraryCache.titleData = libraryCache.data.slice().sort((a, b) => {
-        const titleCmp = collator.compare(a.title || '', b.title || '');
-        return titleCmp || collator.compare(a.categoryPath || '', b.categoryPath || '');
-      });
-      libraryCache.novelById = new Map(libraryCache.data.map(novel => [String(novel && novel.id || ''), novel]).filter(([novelId]) => novelId));
+    invalidateMutationOverlayCaches();
+    const deferRefresh = token && token.deferRefresh === true;
+    if (!deferRefresh && Array.isArray(libraryCache.data)) {
+      const previousData = libraryCache.data;
+      const nextData = applyMutationTombstones(previousData, libraryCache.catalogGeneration);
+      // A committed deletion/move only removes catalog entries; surviving objects
+      // retain the established title ordering. Filter the already-sorted title
+      // index instead of sorting 80k works again after every non-bulk mutation.
+      if (Array.isArray(libraryCache.titleData)
+          && libraryCache.titleData.length === previousData.length) {
+        const retained = new Set(nextData);
+        libraryCache.titleData = libraryCache.titleData.filter(novel => retained.has(novel));
+      } else {
+        // Cold/legacy catalogs without a complete title index still have a safe path.
+        libraryCache.titleData = nextData.slice().sort((a, b) => {
+          const titleCmp = collator.compare(a.title || '', b.title || '');
+          return titleCmp || collator.compare(a.categoryPath || '', b.categoryPath || '');
+        });
+      }
+      libraryCache.data = nextData;
+      refreshNovelIndexes(libraryCache.data);
       libraryCache.time = Date.now();
+      invalidateMutationOverlayCaches();
     }
+    if (deferRefresh) {
+      libraryCache.deferredMutationRefreshPending = true;
+      libraryCacheMetrics.deferredMutationInvalidations += 1;
+      return;
+    }
+    libraryCache.deferredMutationRefreshPending = false;
     if (libraryCache.buildPromise || libraryCache.refreshInProgress) libraryCache.refreshAfterBuild = true;
     else scheduleLibraryRefresh(`explicit-invalidation:${token && token.tombstone && token.tombstone.reason || 'library-mutation'}`);
+  }
+
+  function flushDeferredMutationInvalidation(reason = 'bulk-library-mutation') {
+    if (!libraryCache.deferredMutationRefreshPending) return false;
+    libraryCache.deferredMutationRefreshPending = false;
+    libraryCacheMetrics.deferredMutationRefreshFlushes += 1;
+    if (libraryCache.buildPromise || libraryCache.refreshInProgress) libraryCache.refreshAfterBuild = true;
+    else scheduleLibraryRefresh(`deferred-invalidation:${String(reason || 'bulk-library-mutation').slice(0, 160)}`);
+    return true;
   }
 
   function commitLibraryMutation(token) {
@@ -490,21 +712,11 @@ function createLibraryService(options = {}) {
     });
   }
 
-  function novelMatchesMutationTombstone(novel, tombstone) {
-    if (!novel || !tombstone) return false;
-    const novelId = String(novel.id || '');
-    if ((tombstone.novelIds || []).includes(novelId)) return true;
-    const categoryPath = normalizeCategoryPath(novel.categoryPath || '');
-    if ((tombstone.categoryPaths || []).some(prefix => categoryPath === prefix || categoryPath.startsWith(`${prefix} > `))) return true;
-    const candidatePaths = [novel.singlePath, novel.path, novel.fileName, ...(Array.isArray(novel.episodes) ? novel.episodes.map(episode => episode && episode.path) : [])]
-      .map(normalizeRelativeLibraryPath).filter(Boolean);
-    return (tombstone.paths || []).some(prefix => candidatePaths.some(candidate => candidate === prefix || candidate.startsWith(`${prefix}/`)));
-  }
-
   function applyMutationTombstones(data, catalogGeneration = 0) {
-    const active = (libraryCache.mutationTombstones || []).filter(item => Number(item && item.generation) > Number(catalogGeneration || 0));
-    if (!active.length || !Array.isArray(data)) return data;
-    const filtered = data.filter(novel => !active.some(tombstone => novelMatchesMutationTombstone(novel, tombstone)));
+    if (!Array.isArray(data)) return data;
+    const matcher = buildMutationMatcher(catalogGeneration);
+    if (matcher.empty) return data;
+    const filtered = data.filter(novel => !novelMatchesMutationMatcher(novel, matcher));
     libraryCacheMetrics.tombstonesApplied += Math.max(0, data.length - filtered.length);
     return filtered;
   }
@@ -527,164 +739,92 @@ function createLibraryService(options = {}) {
       libraryCache.committedGeneration = committed;
       libraryCache.mutationTombstones = payload.tombstones;
       libraryCache.catalogDirty = libraryCache.mutationGeneration > committed;
+      invalidateMutationOverlayCaches();
       return true;
     });
   }
 
-  function restoreDurableCatalogSnapshot() {
-    if (!LIBRARY_CATALOG_CACHE_PATH) return false;
-    try {
-      const loaded = loadCompressedJsonWithBackup(LIBRARY_CATALOG_CACHE_PATH, null);
-      const payload = loaded && loaded.ok ? loaded.data : null;
-      if (!payload || ![1, LIBRARY_DURABLE_CATALOG_SCHEMA].includes(Number(payload.schemaVersion)) || payload.pass !== LIBRARY_DURABLE_CATALOG_PASS) return false;
-      if (String(payload.libraryRootHash || '') !== LIBRARY_ROOT_HASH || !Array.isArray(payload.data)) return false;
-      const signatures = new Map();
-      for (const pair of Array.isArray(payload.directorySignatures) ? payload.directorySignatures : []) {
-        if (!Array.isArray(pair) || pair.length !== 2) continue;
-        const resolved = resolveCachedDirectoryPath(pair[0]);
-        const signature = String(pair[1] || '').slice(0, 160);
-        if (resolved && signature) signatures.set(resolved, signature);
-      }
-      const payloadGeneration = Math.max(0, Number(payload.catalogGeneration) || 0);
-      libraryCache.catalogGeneration = payloadGeneration;
-      libraryCache.committedGeneration = Math.max(libraryCache.committedGeneration || 0, payloadGeneration);
-      libraryCache.catalogDirty = libraryCache.mutationGeneration > payloadGeneration;
-      const data = applyMutationTombstones(payload.data.filter(novel => novel && typeof novel === 'object' && String(novel.id || '')), payloadGeneration);
-      libraryCache.signatureGeneration += 1;
-      libraryCache.data = data;
-      libraryCache.directorySignatures = signatures;
-      libraryCache.titleData = data.slice().sort((a, b) => {
-        const titleCmp = collator.compare(a.title || '', b.title || '');
-        return titleCmp || collator.compare(a.categoryPath || '', b.categoryPath || '');
-      });
-      libraryCache.novelById = new Map(data.map(novel => [String(novel.id || ''), novel]));
-      libraryCache.signature = String(payload.signature || '');
-      if (libraryCache.signature && !libraryCache.directorySignatures.has(path.resolve(LIBRARY_PATH))) {
-        libraryCache.directorySignatures.set(path.resolve(LIBRARY_PATH), libraryCache.signature);
-      }
-      libraryCache.time = Date.now();
-      libraryCache.lastBuildAt = Math.max(0, Number(payload.writtenAt) || 0);
-      libraryCache.lastDeepSignatureCheckAt = 0;
-      libraryCache.durableCatalogLoaded = true;
-      libraryCache.durableCatalogSource = String(loaded.source || 'primary');
-      libraryCache.durableCatalogLoadedAt = Date.now();
-      libraryCache.durableCatalogWrittenAt = Math.max(0, Number(payload.writtenAt) || 0);
-      libraryCache.durableCatalogJsonBytes = Math.max(0, Number(loaded.jsonBytes) || 0);
-      libraryCache.durableCatalogCompressedBytes = Math.max(0, Number(loaded.compressedBytes) || 0);
-      durableCatalogPrimarySha256 = loaded.source === 'primary' ? String(loaded.compressedSha256 || '') : '';
-      libraryCacheMetrics.durableCatalogLoads += 1;
-      return true;
-    } catch (error) {
-      libraryCache.durableCatalogLastError = error && error.message || String(error || 'durable catalog load failed');
-      libraryCacheMetrics.durableCatalogLoadFailures += 1;
-      return false;
+  const snapshotListeners = new Set();
+  function subscribeLibrarySnapshot(listener) {
+    if (typeof listener !== 'function') throw new TypeError('library snapshot listener must be a function');
+    snapshotListeners.add(listener);
+    return () => snapshotListeners.delete(listener);
+  }
+  function notifyLibrarySnapshot(data) {
+    for (const listener of snapshotListeners) {
+      try { listener(data); } catch { /* Preparation must not invalidate a committed catalog. */ }
     }
   }
+  let snapshotCoordinator = null;
+  const signatureCoordinator = createLibrarySignatureCoordinator({
+    resourceScheduler:options.resourceScheduler,
+    libraryPath:LIBRARY_PATH,
+    libraryCache,
+    metrics:libraryCacheMetrics,
+    resolveCachedDirectoryPath,
+    scheduleLibraryRefresh:(...args) => snapshotCoordinator ? snapshotCoordinator.scheduleLibraryRefresh(...args) : false,
+    baseTtlMs:LIBRARY_DEEP_SIGNATURE_CHECK_TTL,
+    maxTtlMs:LIBRARY_DEEP_SIGNATURE_CHECK_MAX_TTL,
+    concurrency:LIBRARY_SIGNATURE_CHECK_CONCURRENCY,
+    shardSize:LIBRARY_SIGNATURE_CHECK_SHARD_SIZE,
+    shardMinIntervalMs:LIBRARY_SIGNATURE_CHECK_SHARD_MIN_INTERVAL_MS,
+    priorityMax:LIBRARY_SIGNATURE_PRIORITY_MAX,
+    priorityTtlMs:LIBRARY_SIGNATURE_PRIORITY_TTL_MS
+  });
+  const {
+    getLibraryRootSignature,
+    clearLibrarySignatureCheckHandle,
+    resetLibrarySignatureSweep,
+    touchLibrarySignaturePriority,
+    scheduleLibrarySignatureCheck
+  } = signatureCoordinator;
 
-  function buildDurableCatalogPayload() {
-    const root = path.resolve(LIBRARY_PATH);
-    const directorySignatures = [];
-    for (const [directoryPath, signature] of libraryCache.directorySignatures || []) {
-      const resolved = path.resolve(String(directoryPath || ''));
-      if (resolved !== root && !resolved.startsWith(root + path.sep)) continue;
-      const relative = resolved === root ? '' : path.relative(root, resolved).replace(/\\/g, '/');
-      directorySignatures.push([relative, String(signature || '').slice(0, 160)]);
-    }
-    return {
-      schemaVersion:LIBRARY_DURABLE_CATALOG_SCHEMA,
-      pass:LIBRARY_DURABLE_CATALOG_PASS,
-      libraryRootHash:LIBRARY_ROOT_HASH,
-      writtenAt:Date.now(),
-      catalogGeneration:Math.max(0, Number(libraryCache.catalogGeneration) || 0),
-      signature:String(libraryCache.signature || ''),
-      directorySignatures,
-      data:Array.isArray(libraryCache.data) ? libraryCache.data : []
-    };
-  }
+  const durableCatalogManager = createLibraryDurableCatalogManager({
+    libraryPath:LIBRARY_PATH,
+    cachePath:LIBRARY_CATALOG_CACHE_PATH,
+    storage:options.catalogStorage || 'json',
+    compressionLevel:LIBRARY_CATALOG_CACHE_COMPRESSION_LEVEL,
+    writeDelayMs:LIBRARY_CATALOG_CACHE_WRITE_DELAY_MS,
+    libraryRootHash:LIBRARY_ROOT_HASH,
+    fileTypeSignature:catalogSignature(),
+    catalogTrashRoot:configuredTrashRoot,
+    libraryCache,
+    metrics:libraryCacheMetrics,
+    collator,
+    resolveCachedDirectoryPath,
+    applyMutationTombstones,
+    refreshNovelIndexes,
+    markCatalogGenerationCommitted,
+    waitForMutationJournal:() => mutationJournalTail.catch(() => {})
+  });
+  const {
+    restoreDurableCatalogSnapshot,
+    persistDurableCatalogNow,
+    scheduleDurableCatalogPersist,
+    closeDurableCatalogCache
+  } = durableCatalogManager;
 
-  async function persistDurableCatalogNow() {
-    if (!LIBRARY_CATALOG_CACHE_PATH || !libraryCache.data) return false;
-    if (durableCatalogPersistTimer) {
-      clearTimeout(durableCatalogPersistTimer);
-      durableCatalogPersistTimer = null;
-    }
-    if (durableCatalogPersistWriting) {
-      durableCatalogPersistQueued = true;
-      libraryCacheMetrics.durableCatalogWriteCoalesces += 1;
-      return durableCatalogPersistWriting;
-    }
-    durableCatalogPersistQueued = false;
-    const payload = buildDurableCatalogPayload();
-    const serializedJson = Buffer.from(JSON.stringify(payload), 'utf8');
-    durableCatalogPersistWriting = atomicWriteCompressedJsonAsync(LIBRARY_CATALOG_CACHE_PATH, payload, {
-      level:LIBRARY_CATALOG_CACHE_COMPRESSION_LEVEL,
-      serializedJson,
-      trustedPrimarySha256:durableCatalogPrimarySha256
-    }).then(async result => {
-      durableCatalogPrimarySha256 = String(result && result.primarySha256 || '');
-      libraryCache.durableCatalogWrittenAt = Math.max(0, Number(payload.writtenAt) || Date.now());
-      libraryCache.durableCatalogJsonBytes = Math.max(0, Number(result && result.jsonBytes) || serializedJson.length);
-      libraryCache.durableCatalogCompressedBytes = Math.max(0, Number(result && result.compressedBytes) || 0);
-      libraryCache.durableCatalogLastError = '';
-      libraryCacheMetrics.durableCatalogWrites += 1;
-      await markCatalogGenerationCommitted(payload.catalogGeneration);
-      return true;
-    }).catch(error => {
-      libraryCache.durableCatalogLastError = error && error.message || String(error || 'durable catalog write failed');
-      libraryCacheMetrics.durableCatalogWriteFailures += 1;
-      return false;
-    }).finally(() => {
-      durableCatalogPersistWriting = null;
-      if (durableCatalogPersistQueued) scheduleDurableCatalogPersist();
-    });
-    return durableCatalogPersistWriting;
-  }
-
-  function scheduleDurableCatalogPersist() {
-    if (!LIBRARY_CATALOG_CACHE_PATH || !libraryCache.data) return false;
-    durableCatalogPersistQueued = true;
-    if (durableCatalogPersistWriting || durableCatalogPersistTimer) {
-      libraryCacheMetrics.durableCatalogWriteCoalesces += 1;
-      return true;
-    }
-    durableCatalogPersistTimer = setTimeout(() => {
-      durableCatalogPersistTimer = null;
-      void persistDurableCatalogNow();
-    }, LIBRARY_CATALOG_CACHE_WRITE_DELAY_MS);
-    durableCatalogPersistTimer.unref?.();
-    return true;
-  }
-
-  async function closeDurableCatalogCache() {
-    if (durableCatalogPersistTimer) {
-      clearTimeout(durableCatalogPersistTimer);
-      durableCatalogPersistTimer = null;
-    }
-    if (durableCatalogPersistWriting) await durableCatalogPersistWriting;
-    await mutationJournalTail.catch(() => {});
-    if (!LIBRARY_CATALOG_CACHE_PATH || !libraryCache.data) return { ok:true, skipped:true, pass:LIBRARY_DURABLE_CATALOG_PASS };
-    const needsWrite = durableCatalogPersistQueued || libraryCache.durableCatalogWrittenAt < libraryCache.lastBuildAt;
-    if (!needsWrite) return { ok:true, skipped:true, pass:LIBRARY_DURABLE_CATALOG_PASS };
-    const ok = await persistDurableCatalogNow();
-    return { ok:ok !== false, skipped:false, pass:LIBRARY_DURABLE_CATALOG_PASS };
-  }
-
-  function recordColdBuildFailure(error) {
-    if (libraryCache.data) return;
-    libraryCache.coldFailureCount = Math.min(32, Math.max(0, Number(libraryCache.coldFailureCount) || 0) + 1);
-    const exponent = Math.max(0, libraryCache.coldFailureCount - 1);
-    const delayMs = Math.min(LIBRARY_COLD_FAILURE_BACKOFF_MAX_MS, LIBRARY_COLD_FAILURE_BACKOFF_BASE_MS * (2 ** Math.min(10, exponent)));
-    libraryCache.coldFailureBackoffUntil = Date.now() + delayMs;
-    libraryCache.lastColdFailureAt = Date.now();
-    libraryCache.lastColdFailureCode = String(error && error.code || 'LIBRARY_COLD_BUILD_FAILED').slice(0, 120);
-  }
-
-  function resetColdBuildFailure() {
-    libraryCache.coldFailureCount = 0;
-    libraryCache.coldFailureBackoffUntil = 0;
-    libraryCache.lastColdFailureAt = 0;
-    libraryCache.lastColdFailureCode = '';
-  }
+  snapshotCoordinator = createLibrarySnapshotCoordinator({
+    resourceScheduler:options.resourceScheduler,
+    libraryPath:LIBRARY_PATH,
+    libraryCache,
+    metrics:libraryCacheMetrics,
+    buildLibraryDetailedAsync,
+    refreshNovelIndexes,
+    invalidateMutationOverlayCaches,
+    clearLibrarySignatureCheckHandle,
+    resetLibrarySignatureSweep,
+    getLibraryRootSignature,
+    scheduleDurableCatalogPersist,
+    onSnapshotCommitted:notifyLibrarySnapshot,
+    deepSignatureBaseTtlMs:LIBRARY_DEEP_SIGNATURE_CHECK_TTL,
+    coldFailureBackoffBaseMs:LIBRARY_COLD_FAILURE_BACKOFF_BASE_MS,
+    coldFailureBackoffMaxMs:LIBRARY_COLD_FAILURE_BACKOFF_MAX_MS
+  });
+  const {
+    refreshLibraryCacheAsync,
+    scheduleLibraryRefresh
+  } = snapshotCoordinator;
 
   function createColdBuildBackoffError(now = Date.now()) {
     const remainingMs = Math.max(0, (Number(libraryCache.coldFailureBackoffUntil) || 0) - now);
@@ -709,111 +849,30 @@ function createLibraryService(options = {}) {
     return error;
   }
 
-  function getDirScanCache(dirPath, stat) {
-    const key = String(dirPath || '');
-    if (!key) return null;
-    const hit = DIR_SCAN_CACHE.get(key);
-    if (!hit) {
-      libraryCacheMetrics.dirScanCacheMisses += 1;
-      return null;
-    }
-    if (!stat || hit.mtimeMs !== Math.floor(stat.mtimeMs || 0)) {
-      libraryCacheMetrics.dirScanCacheMisses += 1;
-      return null;
-    }
-    libraryCacheMetrics.dirScanCacheHits += 1;
-    DIR_SCAN_CACHE.delete(key);
-    DIR_SCAN_CACHE.set(key, hit);
-    return Array.isArray(hit.files) ? hit.files.slice() : null;
-  }
-
-  function setDirScanCache(dirPath, stat, files) {
-    const key = String(dirPath || '');
-    if (!key || !stat) return;
-    DIR_SCAN_CACHE.set(key, { mtimeMs: Math.floor(stat.mtimeMs || 0), files: Array.isArray(files) ? files.slice() : [] });
-    while (DIR_SCAN_CACHE.size > DIR_SCAN_CACHE_MAX) {
-      const oldestKey = DIR_SCAN_CACHE.keys().next().value;
-      if (!oldestKey) break;
-      DIR_SCAN_CACHE.delete(oldestKey);
-      libraryCacheMetrics.dirScanCacheEvictions += 1;
-    }
-  }
-
-  function getDirectorySignature(dirPath) {
-    libraryCacheMetrics.directorySignatureCalls += 1;
+  async function readDirEntriesForLibraryBuildAsync(dirPath, signatureMap, identities) {
     try {
-      const stat = fs.statSync(dirPath);
-      if (!stat || !stat.isDirectory || !stat.isDirectory()) return '0:0';
-      return `${Math.floor(stat.mtimeMs || 0)}:${stat.size || 0}`;
-    } catch (e) {
-      return '0:0';
-    }
-  }
-
-  function recordLibraryDirectorySignature(signatureMap, dirPath) {
-    if (!signatureMap || !dirPath) return;
-    signatureMap.set(path.resolve(dirPath), getDirectorySignature(dirPath));
-  }
-
-  function scanLibrary(dirPath) {
-    if (!fs.existsSync(dirPath)) return [];
-    const hideManagedTrash = isManagedTrashRootSync();
-
-    function walk(currentDir) {
-      let stat = null;
-      try {
-        stat = fs.statSync(currentDir);
-      } catch (err) {
-        return [];
+      // Root mounts may be symlinks, but child directory symlinks were never
+      // part of the library tree. Check the actual child before/after readdir.
+      const statDirectory = path.resolve(dirPath) === path.resolve(LIBRARY_PATH)
+        ? fs.promises.stat : fs.promises.lstat;
+      const before = await statDirectory(dirPath, { bigint:true });
+      if (!before.isDirectory()) throw Object.assign(new Error('library scan target is not a directory'),{code:'LIBRARY_SCAN_NOT_DIRECTORY'});
+      const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
+      const stat = await statDirectory(dirPath, { bigint:true });
+      if (directorySignature(before) !== directorySignature(stat)) {
+        const error = new Error('directory changed during enumeration');
+        error.code = 'LIBRARY_SCAN_CHANGED';
+        throw error;
       }
-
-      const cached = getDirScanCache(currentDir, stat);
-      if (cached) return cached;
-
-      let entries = [];
-      try {
-        entries = fs.readdirSync(currentDir, { withFileTypes: true });
-      } catch (err) {
-        return [];
-      }
-
-      const files = [];
-      for (const entry of entries) {
-        const fullPath = path.join(currentDir, entry.name);
-        if (entry.isDirectory()) {
-          if (hideManagedTrash && path.resolve(currentDir) === path.resolve(LIBRARY_PATH) && entry.name === LIBRARY_TRASH_DIRNAME) continue;
-          files.push(...walk(fullPath));
-        }
-        else if (entry.isFile() && entry.name.toLowerCase().endsWith('.txt')) files.push(fullPath);
-      }
-
-      setDirScanCache(currentDir, stat, files);
-      return files;
-    }
-
-    return walk(dirPath);
-  }
-
-  function readDirEntriesSafe(dirPath) {
-    try {
-      return fs.readdirSync(dirPath, { withFileTypes: true });
-    } catch (err) {
-      return [];
-    }
-  }
-
-  function readDirEntriesForLibraryBuild(dirPath, signatureMap) {
-    try {
-      const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-      const stat = fs.statSync(dirPath);
       if (!stat || !stat.isDirectory || !stat.isDirectory()) {
         const error = new Error('library scan target is not a directory');
         error.code = 'LIBRARY_SCAN_NOT_DIRECTORY';
         throw error;
       }
       if (signatureMap) {
-        signatureMap.set(path.resolve(dirPath), `${Math.floor(stat.mtimeMs || 0)}:${stat.size || 0}`);
+        signatureMap.set(path.resolve(dirPath), directorySignature(stat));
       }
+      identities?.set(path.resolve(dirPath), sourceIdentity(stat,LIBRARY_ROOT_HASH,'directory'));
       return entries;
     } catch (error) {
       const wrapped = new Error(`library scan failed (${String(error && error.code || 'UNKNOWN')})`);
@@ -825,332 +884,156 @@ function createLibraryService(options = {}) {
     }
   }
 
-  async function readDirEntriesForLibraryBuildAsync(dirPath, signatureMap) {
+  function classifyLibraryBuildEntries(entries, currentDir, hideManagedTrash) {
+    const classification = classifyLibraryBuildEntriesRaw(
+      entries, currentDir, hideManagedTrash,
+      isVisibleLibraryDirectoryEntry, isTxtDirEntry, isLikelyEpisodeFileName
+    );
+    libraryCacheMetrics.buildDirectoriesClassified += 1;
+    libraryCacheMetrics.buildEntriesClassified += classification.entryCount;
+    return classification;
+  }
+
+
+  function shouldTreatDirectoryAsEpisodeNovel(entriesOrClassification) {
+    const classification = entriesOrClassification && entriesOrClassification.pass === LIBRARY_BUILD_CLASSIFICATION_PASS
+      ? entriesOrClassification
+      : classifyLibraryBuildEntries(entriesOrClassification, '', false);
+    const episodeFiles = classification.txtEntries.filter(entry => !isStandaloneBook(entry.name));
+    if (classification.overrideMode === 'episodes') return episodeFiles.length > 0;
+    if (classification.overrideMode === 'folder') return false;
+    if (classification.dirEntries.length) return false;
+    if (episodeFiles.length < 2) return false;
+    return classification.episodeLikeCount === episodeFiles.length;
+  }
+
+  const imageZipChecks = new Map();
+  const imageZipFingerprint = stat => [stat.dev,stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs].join(':');
+  async function includeImageZip(filePath) {
+    const stat = await fs.promises.lstat(filePath);
+    if(!stat.isFile() || stat.isSymbolicLink())return false;
+    const signature = imageZipFingerprint(stat), cached = imageZipChecks.get(filePath);
+    imageZipChecks.delete(filePath);
+    if(cached?.signature===signature){imageZipChecks.set(filePath,cached);return cached.include;}
+    let include = false;
     try {
-      const [entries, stat] = await Promise.all([
-        fs.promises.readdir(dirPath, { withFileTypes: true }),
-        fs.promises.stat(dirPath)
-      ]);
-      if (!stat || !stat.isDirectory || !stat.isDirectory()) {
-        const error = new Error('library scan target is not a directory');
-        error.code = 'LIBRARY_SCAN_NOT_DIRECTORY';
-        throw error;
-      }
-      if (signatureMap) {
-        signatureMap.set(path.resolve(dirPath), `${Math.floor(stat.mtimeMs || 0)}:${stat.size || 0}`);
-      }
-      return entries;
-    } catch (error) {
-      const wrapped = new Error(`library scan failed (${String(error && error.code || 'UNKNOWN')})`);
-      wrapped.name = 'LibraryScanError';
-      wrapped.code = 'LIBRARY_SCAN_INCOMPLETE';
-      wrapped.causeCode = String(error && error.code || 'UNKNOWN');
-      wrapped.cause = error;
-      throw wrapped;
+      const preset=matchPreset(filePath);
+      const zip = preset ? await readZipIndex(filePath,{preset}) : await inspectImageZip(filePath);
+      if(imageZipFingerprint(zip.stat)!==signature)return false;
+      include = true;
+    } catch(error) {
+      if(error.code!=='ILLUSTRATED_BUNDLE_INVALID')throw error;
     }
+    imageZipChecks.set(filePath,{signature,include});
+    if(imageZipChecks.size>4096)imageZipChecks.delete(imageZipChecks.keys().next().value);
+    return include;
   }
 
-  function isTxtDirEntry(entry) {
-    return !!(entry && entry.isFile && entry.isFile() && entry.name && entry.name.toLowerCase().endsWith('.txt'));
-  }
-
-  function sanitizeNodeName(name) {
-    const s = String(name || '').trim();
-    if (!s) return '';
-    if (s.includes('/') || s.includes('\\')) return '';
-    if (s === '.' || s === '..') return '';
-    if (/[<>:"|?*\x00-\x1F]/.test(s)) return '';
-    return s;
-  }
-
-  function normalizeTxtBaseName(name) {
-    const clean = sanitizeNodeName(name);
-    if (!clean) return '';
-    return clean.replace(/\.txt$/i, '');
-  }
-
-  function getDirectoryNovelModeOverride(entries) {
-    const safeEntries = Array.isArray(entries) ? entries : [];
-    const fileNames = new Set(
-      safeEntries
-        .filter(entry => entry && entry.isFile && entry.isFile() && entry.name)
-        .map(entry => String(entry.name || '').trim().toLowerCase())
-    );
-
-    if (fileNames.has('.txt-reader-folder') || fileNames.has('.txt-reader-category')) {
-      return 'folder';
-    }
-    if (fileNames.has('.txt-reader-episodes') || fileNames.has('.txt-reader-novel')) {
-      return 'episodes';
-    }
-    return '';
-  }
-
-  function isLikelyEpisodeFileName(name) {
-    const base = normalizeTxtBaseName(name);
-    if (!base) return false;
-
-    return (
-      /^(?:\d{1,4})$/.test(base) ||
-      /^(?:\d{1,4})\s*(?:화|회|편|장|권|부)$/.test(base) ||
-      /^(?:제\s*)?\d{1,4}\s*(?:화|회|편|장|권|부)$/.test(base) ||
-      /^(?:제\s*)?\d{1,4}\s*(?:화|회|편|장|권|부)(?:\s*[-_.:：)）\]]?\s*.+)$/i.test(base) ||
-      /^(?:[[(（]?\s*(?:제\s*)?\d{1,4}\s*(?:화|회|편|장|권|부)\s*[\])）]?)(?:\s*[-_.:：]?\s*.+)?$/i.test(base) ||
-      /^(?:vol(?:ume)?|book)\s*[.:-]?\s*\d{1,4}(?:\s*[-_.:：]?\s*.+)?$/i.test(base) ||
-      /^(?:ep|episode|chapter|ch)\s*[.:-]?\s*[\divxlcdm]+(?:\s*[-_.:：]?\s*.+)?$/i.test(base) ||
-      /^(?:prologue|epilogue|interlude|extra|side\s*story|프롤로그|에필로그|막간|외전|번외|서장|종장)$/.test(base)
-    );
-  }
-
-  function cleanDerivedEpisodeTitle(value) {
-    return String(value || '').normalize('NFKC').trim().replace(/[._-]+/g, ' ').replace(/\s+/g, ' ').slice(0, 300);
-  }
-
-  function normalizeDerivedEpisodeTitle(value) {
-    return cleanDerivedEpisodeTitle(value).toLocaleLowerCase('ko-KR');
-  }
-
-  function analyzePrefixedEpisodeFileName(name) {
-    const base = normalizeTxtBaseName(name).normalize('NFKC').trim();
-    if (!base) return null;
-    const volumeSeries = base.match(EPISODE_VOLUME_SERIES_PATTERN);
-    if (volumeSeries) {
-      const title = cleanDerivedEpisodeTitle(volumeSeries[1] || '');
-      const number = Number.parseInt(volumeSeries[2] || '', 10);
-      if (title && Number.isSafeInteger(number) && number > 0) {
-        return { title, key:normalizeDerivedEpisodeTitle(title), number, kind:'volume-series' };
+  async function buildLibraryDetailedAsync(reason = 'manual-refresh') {
+    const now = Date.now();
+    const autoChange = String(reason).startsWith('async-signature-changed:');
+    const eligible = autoChange && LIBRARY_FULL_SCAN_INTERVAL_MS > 0 && !libraryCache.catalogDirty
+      && Array.isArray(libraryCache.data) && libraryCache.lastFullScanAt > 0
+      && now >= libraryCache.lastFullScanAt && now - libraryCache.lastFullScanAt < LIBRARY_FULL_SCAN_INTERVAL_MS;
+    const reuseTree = eligible ? buildDirectoryReuseIndex(LIBRARY_PATH, libraryCache.directorySignatures, libraryCache.data) : null;
+    if (reuseTree) {
+      try { return await scanLibraryDetailedAsync(reuseTree); }
+      catch (error) {
+        if (error?.code !== 'LIBRARY_INCREMENTAL_RETRY_FULL') throw error;
       }
     }
-    const rangeSegment = base.match(EPISODE_RANGE_SEGMENT_PATTERN);
-    if (rangeSegment) {
-      const title = cleanDerivedEpisodeTitle(rangeSegment[1] || '');
-      const part = Number.parseInt(rangeSegment[2] || '', 10);
-      const start = Number.parseInt(rangeSegment[3] || '', 10);
-      const end = Number.parseInt(rangeSegment[4] || '', 10);
-      if (title && Number.isSafeInteger(part) && Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start) {
-        return { title, key:normalizeDerivedEpisodeTitle(title), number:part, start, end, kind:'range-segment' };
-      }
-    }
-    const match = base.match(EPISODE_SEQUENCE_PREFIXED_PATTERN);
-    if (!match) return null;
-    const title = cleanDerivedEpisodeTitle(match[1] || '');
-    return title ? { title, key:normalizeDerivedEpisodeTitle(title), kind:'filename-prefix' } : null;
+    libraryCache.lastFullScanAttemptAt = Date.now();
+    return scanLibraryDetailedAsync(null);
   }
 
-  function analyzeNumericSuffixEpisodeFileName(name) {
-    const base = normalizeTxtBaseName(name).normalize('NFKC').trim();
-    if (!base || EPISODE_SEQUENCE_RANGE_LIKE.test(base) || new RegExp(EPISODE_SEQUENCE_MARKER, 'iu').test(base)) return null;
-    const match = base.match(EPISODE_SEQUENCE_NUMERIC_SUFFIX_PATTERN);
-    if (!match) return null;
-    const title = cleanDerivedEpisodeTitle(match[1] || '');
-    const number = Number.parseInt(match[2] || '', 10);
-    if (!title || /\d$/u.test(title) || !Number.isSafeInteger(number) || number < 0 || number > 9999) return null;
-    return { title, key:normalizeDerivedEpisodeTitle(title), number, kind:'numeric-suffix' };
-  }
-
-  function qualifiesNumericSuffixSequence(numbers, rowCount) {
-    if (rowCount < 3 || rowCount > 500 || numbers.length !== rowCount) return false;
-    const ordered = numbers.slice().sort((a, b) => a - b);
-    const first = ordered[0];
-    const last = ordered[ordered.length - 1];
-    if (first !== 0 && first !== 1) return false;
-    const span = last - first + 1;
-    return span > 0 && ordered.length / span >= 0.8;
-  }
-
-  function classifyDerivedEpisodeGroups(entries) {
-    const txtEntries = (Array.isArray(entries) ? entries : []).filter(isTxtDirEntry);
-    const prefixGroups = new Map();
-    const numericGroups = new Map();
-    for (const entry of txtEntries) {
-      const prefix = analyzePrefixedEpisodeFileName(entry.name);
-      if (prefix) {
-        const group = prefixGroups.get(prefix.key) || { title:prefix.title, kind:prefix.kind, entries:[] };
-        group.entries.push(entry);
-        prefixGroups.set(prefix.key, group);
-        continue;
-      }
-      const numeric = analyzeNumericSuffixEpisodeFileName(entry.name);
-      if (numeric) {
-        const group = numericGroups.get(numeric.key) || { title:numeric.title, kind:numeric.kind, entries:[], numbers:[] };
-        group.entries.push(entry);
-        group.numbers.push(numeric.number);
-        numericGroups.set(numeric.key, group);
-      }
-    }
-    const accepted = [];
-    for (const group of prefixGroups.values()) if (group.entries.length >= 2) accepted.push(group);
-    for (const group of numericGroups.values()) {
-      const unique = [...new Set(group.numbers)];
-      if (qualifiesNumericSuffixSequence(unique, group.entries.length)) accepted.push(group);
-    }
-    const claimed = new Set();
-    const groups = [];
-    for (const group of accepted.sort((a, b) => collator.compare(a.title, b.title))) {
-      const available = group.entries.filter(entry => !claimed.has(entry.name));
-      if (available.length < (group.kind === 'numeric-suffix' ? 3 : 2)) continue;
-      available.forEach(entry => claimed.add(entry.name));
-      groups.push({ ...group, entries:available });
-    }
-    return { groups, claimed };
-  }
-
-  function shouldTreatDirectoryAsEpisodeNovel(entries) {
-    const safeEntries = Array.isArray(entries) ? entries : [];
-    const overrideMode = getDirectoryNovelModeOverride(safeEntries);
-    if (overrideMode === 'episodes') return true;
-    if (overrideMode === 'folder') return false;
-    const dirEntries = safeEntries.filter(entry => entry && entry.isDirectory && entry.isDirectory());
-    if (dirEntries.length) return false;
-
-    const txtEntries = safeEntries.filter(isTxtDirEntry);
-    if (txtEntries.length < 2) return false;
-
-    const episodeLikeCount = txtEntries.reduce((count, entry) => {
-      return count + (isLikelyEpisodeFileName(entry.name) ? 1 : 0);
-    }, 0);
-
-    return episodeLikeCount === txtEntries.length;
-  }
-
-  function buildLibraryDetailed() {
+  async function scanLibraryDetailedAsync(reuseTree) {
+    const progress = libraryCache.buildProgress = { phase:'scanning', mode:reuseTree?'incremental':'full', startedAt:Date.now(), directories:0, files:0, reused:0, directoriesChecked:0, directoriesReused:0, novelsReusedWithoutStat:0 };
     const novelMap = new Map();
     const buildDirectorySignatures = new Map();
-    const hideManagedTrash = isManagedTrashRootSync();
-
-    function upsertSingleFileNovel(filePath, categoryParts) {
-      const rel = path.relative(LIBRARY_PATH, filePath);
-      const novelKey = rel;
-
-      if (!novelMap.has(novelKey)) {
-        novelMap.set(novelKey, {
-          id: encodeStableId(novelKey),
-          title: path.basename(rel, '.txt'),
-          category: categoryParts.slice(),
-          categoryPath: categoryParts.join(' > '),
-          episodes: [],
-          isMultiFile: false,
-          singlePath: rel,
-        });
-      }
-    }
-
-    function upsertEpisodeNovel(dirPath, entries, categoryParts) {
-      const novelTitle = path.basename(dirPath);
-      const novelKey = categoryParts.length ? (categoryParts.join('/') + '/' + novelTitle) : novelTitle;
-
-      if (!novelMap.has(novelKey)) {
-        novelMap.set(novelKey, {
-          id: encodeStableId(novelKey),
-          title: novelTitle,
-          category: categoryParts.slice(),
-          categoryPath: categoryParts.join(' > '),
-          episodes: [],
-          isMultiFile: true,
-          singlePath: null,
-        });
-      }
-
-      const novel = novelMap.get(novelKey);
-      const txtEntries = entries.filter(isTxtDirEntry).sort((a, b) =>
-        collator.compare(a.name, b.name)
-      );
-
-      txtEntries.forEach((entry) => {
-        const absPath = path.join(dirPath, entry.name);
-        const episodePath = path.relative(LIBRARY_PATH, absPath);
-        novel.episodes.push({
-          id: encodeStableId(episodePath),
-          title: path.basename(entry.name, '.txt'),
-          path: episodePath,
-        });
-      });
-    }
-
-    function upsertDerivedEpisodeNovel(dirPath, group, categoryParts) {
-      const relDir = path.relative(LIBRARY_PATH, dirPath).replace(/\\/g, '/');
-      const sourceKey = `derived-episode:${group.kind}:${relDir}:${normalizeDerivedEpisodeTitle(group.title)}`;
-      const novel = {
-        id: encodeStableId(sourceKey),
-        title: group.title,
-        category: categoryParts.slice(),
-        categoryPath: categoryParts.join(' > '),
-        episodes: [],
-        isMultiFile: true,
-        isVirtualEpisodeGroup: true,
-        episodeGroupingKind: group.kind,
-        episodeGroupingPass: LIBRARY_EPISODE_SEQUENCE_GROUPING_PASS,
-        singlePath: null,
-      };
-      group.entries.slice().sort((a, b) => collator.compare(a.name, b.name)).forEach(entry => {
-        const episodePath = path.relative(LIBRARY_PATH, path.join(dirPath, entry.name));
-        novel.episodes.push({
-          id: encodeStableId(episodePath),
-          title: path.basename(entry.name, '.txt'),
-          path: episodePath,
-        });
-      });
-      novelMap.set(sourceKey, novel);
-    }
-
-    function walkCategoryDir(currentDir, categoryParts, preloadedEntries) {
-      const entries = Array.isArray(preloadedEntries) ? preloadedEntries : readDirEntriesForLibraryBuild(currentDir, buildDirectorySignatures);
-      if (!entries.length) return;
-
-      const txtEntries = entries.filter(isTxtDirEntry).sort((a, b) =>
-        collator.compare(a.name, b.name)
-      );
-      const dirEntries = entries
-        .filter(entry => isVisibleLibraryDirectoryEntry(currentDir, entry, hideManagedTrash))
-        .sort((a, b) => collator.compare(a.name, b.name));
-
-      const derivedGroups = classifyDerivedEpisodeGroups(txtEntries);
-      derivedGroups.groups.forEach(group => upsertDerivedEpisodeNovel(currentDir, group, categoryParts));
-      txtEntries.forEach((entry) => {
-        if (!derivedGroups.claimed.has(entry.name)) upsertSingleFileNovel(path.join(currentDir, entry.name), categoryParts);
-      });
-
-      dirEntries.forEach((entry) => {
-        const childDir = path.join(currentDir, entry.name);
-        const childEntries = readDirEntriesForLibraryBuild(childDir, buildDirectorySignatures);
-        if (!childEntries.length) return;
-
-        if (shouldTreatDirectoryAsEpisodeNovel(childEntries)) {
-          upsertEpisodeNovel(childDir, childEntries, categoryParts);
-          return;
-        }
-
-        walkCategoryDir(childDir, categoryParts.concat(entry.name), childEntries);
-      });
-    }
-
-    walkCategoryDir(LIBRARY_PATH, []);
-
-    for (const novel of novelMap.values()) {
-      novel.episodes.sort((a, b) =>
-        collator.compare(a.title, b.title)
-      );
-      novel.shelfSearchKey = normalizeShelfSearchKey(novel);
-    }
-
-    const library = Array.from(novelMap.values()).sort((a, b) => {
-      const catCmp = collator.compare(a.categoryPath, b.categoryPath);
-      if (catCmp !== 0) return catCmp;
-      return collator.compare(a.title, b.title);
-    });
-
-    const titleData = library.slice().sort((a, b) => {
-      const titleCmp = collator.compare(a.title, b.title);
-      if (titleCmp !== 0) return titleCmp;
-      return collator.compare(a.categoryPath, b.categoryPath);
-    });
-    return { data: library, directorySignatures: buildDirectorySignatures, titleData };
-  }
-
-  async function buildLibraryDetailedAsync() {
-    const novelMap = new Map();
-    const buildDirectorySignatures = new Map();
+    const buildSourceIdentities = new Map();
+    const reusedNovels = [];
     const hideManagedTrash = await isManagedTrashRootAsync();
+    const forceRead = new Set();
+    if (reuseTree) {
+      // Managed trash visibility can change through a marker inside a hidden
+      // directory without touching its parent's mtime. Re-enumerate that parent.
+      for (const candidate of new Set([path.join(LIBRARY_PATH,LIBRARY_TRASH_DIRNAME),configuredTrashRoot])) {
+        const absolute = path.resolve(candidate), parent = path.dirname(absolute);
+        if (!reuseTree.has(parent)) continue;
+        if (hideManagedTrash.has(absolute)) {
+          if (reuseTree.has(absolute)) forceRead.add(parent);
+        } else if (!reuseTree.has(absolute)) {
+          try { if ((await fs.promises.lstat(absolute)).isDirectory()) forceRead.add(parent); }
+          catch (error) { if (error?.code !== 'ENOENT') throw error; }
+        }
+      }
+    }
+    let activeBuildScans = 0;
+    const buildScanWaiters = [];
+    async function withBuildScanSlot(task) {
+      // Transfer the slot directly to the next waiter. Decrementing before
+      // waking a waiter briefly exposes an unreserved slot to new arrivals,
+      // which can exceed the configured SMB I/O limit under contention.
+      if (activeBuildScans >= LIBRARY_BUILD_SCAN_CONCURRENCY) {
+        await new Promise(resolve => buildScanWaiters.push(resolve));
+      } else activeBuildScans += 1;
+      try { return await task(); }
+      finally {
+        const next = buildScanWaiters.shift();
+        if (next) next();
+        else activeBuildScans = Math.max(0, activeBuildScans - 1);
+      }
+    }
+    async function visitBuildChildren(entries, visit) {
+      // The I/O semaphore limits reads, but Promise.all over thousands of
+      // sibling directories still allocates one waiting task per directory.
+      const workerCount=Math.min(entries.length, Math.max(1, LIBRARY_BUILD_SCAN_CONCURRENCY * 4));
+      let cursor=0;
+      // Wait for sibling tasks to drain before any incremental-to-full retry.
+      let failed = false, failure;
+      await Promise.all(Array.from({length:workerCount},async () => {
+        while(!failed && cursor<entries.length) {
+          try { await visit(entries[cursor++]); }
+          catch (error) { if (!failed) { failed = true; failure = error; } }
+        }
+      }));
+      if (failed) throw failure;
+    }
+    function readBuildDirEntries(dirPath) {
+      return withBuildScanSlot(async () => {
+        const entries = await readDirEntriesForLibraryBuildAsync(dirPath, buildDirectorySignatures, buildSourceIdentities);
+        progress.directories += 1;
+        const needsProbe=name=>isImageZipPath(name)||!!ruleRevision(matchPreset(name));
+        if(!entries.some(entry=>entry.isFile()&&needsProbe(entry.name)))return entries;
+        const supported = [];
+        for(const entry of entries) {
+          if(!entry.isFile() || !needsProbe(entry.name) || await includeImageZip(path.join(dirPath,entry.name)))supported.push(entry);
+        }
+        return supported;
+      });
+    }
+
+    async function reuseDirectory(dirPath, categoryParts) {
+      const absolute = path.resolve(dirPath), old = reuseTree?.get(absolute);
+      if (!old || forceRead.has(absolute)) return false;
+      let stat;
+      try {
+        stat = await withBuildScanSlot(() => absolute === path.resolve(LIBRARY_PATH)
+          ? fs.promises.stat(absolute,{bigint:true}) : fs.promises.lstat(absolute,{bigint:true}));
+      } catch (error) {
+        if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') throw retryFullScan('cached directory disappeared');
+        throw error;
+      }
+      progress.directoriesChecked += 1;
+      if (!stat.isDirectory()) throw retryFullScan('cached directory changed type');
+      if (directorySignature(stat) !== old.signature) return false;
+      buildDirectorySignatures.set(absolute,old.signature);
+      progress.directoriesReused += 1;
+      progress.novelsReusedWithoutStat += old.novels.length;
+      for (const novel of old.novels) reusedNovels.push(novel);
+      await visitBuildChildren(old.children, child => walkBuildChild(child,categoryParts.concat(path.basename(child)),categoryParts));
+      return true;
+    }
 
     function upsertSingleFileNovel(filePath, categoryParts) {
       const rel = path.relative(LIBRARY_PATH, filePath);
@@ -1158,7 +1041,7 @@ function createLibraryService(options = {}) {
       if (!novelMap.has(novelKey)) {
         novelMap.set(novelKey, {
           id: encodeStableId(novelKey),
-          title: path.basename(rel, '.txt'),
+          title: isIllustratedBundle(rel) ? stripSuffix(path.basename(rel)) : path.basename(rel, isStandaloneBook(rel) ? path.extname(rel) : '.txt'),
           category: categoryParts.slice(),
           categoryPath: categoryParts.join(' > '),
           episodes: [],
@@ -1168,13 +1051,14 @@ function createLibraryService(options = {}) {
       }
     }
 
-    function upsertEpisodeNovel(dirPath, entries, categoryParts) {
+    function upsertEpisodeNovel(dirPath, txtEntries, categoryParts) {
       const novelTitle = path.basename(dirPath);
       const novelKey = categoryParts.length ? (categoryParts.join('/') + '/' + novelTitle) : novelTitle;
       if (!novelMap.has(novelKey)) {
         novelMap.set(novelKey, {
           id: encodeStableId(novelKey),
           title: novelTitle,
+          sourceIdentity:buildSourceIdentities.get(path.resolve(dirPath)) || '',
           category: categoryParts.slice(),
           categoryPath: categoryParts.join(' > '),
           episodes: [],
@@ -1183,8 +1067,7 @@ function createLibraryService(options = {}) {
         });
       }
       const novel = novelMap.get(novelKey);
-      const txtEntries = entries.filter(isTxtDirEntry).sort((a, b) => collator.compare(a.name, b.name));
-      txtEntries.forEach((entry) => {
+      (Array.isArray(txtEntries) ? txtEntries : []).forEach((entry) => {
         const absPath = path.join(dirPath, entry.name);
         const episodePath = path.relative(LIBRARY_PATH, absPath);
         novel.episodes.push({
@@ -1208,9 +1091,10 @@ function createLibraryService(options = {}) {
         isVirtualEpisodeGroup: true,
         episodeGroupingKind: group.kind,
         episodeGroupingPass: LIBRARY_EPISODE_SEQUENCE_GROUPING_PASS,
+        sourceIdentity:buildSourceIdentities.get(path.resolve(dirPath)) ? crypto.createHash('sha256').update(`${buildSourceIdentities.get(path.resolve(dirPath))}:${group.kind}:${normalizeDerivedEpisodeTitle(group.title)}`).digest('hex') : '',
         singlePath: null,
       };
-      group.entries.slice().sort((a, b) => collator.compare(a.name, b.name)).forEach(entry => {
+      group.entries.forEach(entry => {
         const episodePath = path.relative(LIBRARY_PATH, path.join(dirPath, entry.name));
         novel.episodes.push({
           id: encodeStableId(episodePath),
@@ -1221,16 +1105,28 @@ function createLibraryService(options = {}) {
       novelMap.set(sourceKey, novel);
     }
 
-    async function walkCategoryDir(currentDir, categoryParts, preloadedEntries) {
+    async function walkBuildChild(childDir, childParts, parentParts) {
+      if (await reuseDirectory(childDir,childParts)) return;
+      const childEntries = await readBuildDirEntries(childDir);
+      if (!childEntries.length) return;
+      const childClassification = classifyLibraryBuildEntries(childEntries, childDir, hideManagedTrash);
+      if (shouldTreatDirectoryAsEpisodeNovel(childClassification)) {
+        upsertEpisodeNovel(childDir, childClassification.txtEntries.filter(file => !isStandaloneBook(file.name)), parentParts);
+        childClassification.txtEntries.filter(file => isStandaloneBook(file.name)).forEach(file => upsertSingleFileNovel(path.join(childDir, file.name), childParts));
+        return;
+      }
+      await walkCategoryDir(childDir, childParts, childEntries, childClassification);
+    }
+
+    async function walkCategoryDir(currentDir, categoryParts, preloadedEntries, preclassifiedEntries) {
       const entries = Array.isArray(preloadedEntries)
         ? preloadedEntries
-        : await readDirEntriesForLibraryBuildAsync(currentDir, buildDirectorySignatures);
+        : await readBuildDirEntries(currentDir);
       if (!entries.length) return;
-
-      const txtEntries = entries.filter(isTxtDirEntry).sort((a, b) => collator.compare(a.name, b.name));
-      const dirEntries = entries
-        .filter(entry => isVisibleLibraryDirectoryEntry(currentDir, entry, hideManagedTrash))
-        .sort((a, b) => collator.compare(a.name, b.name));
+      const classification = preclassifiedEntries && preclassifiedEntries.pass === LIBRARY_BUILD_CLASSIFICATION_PASS
+        ? preclassifiedEntries
+        : classifyLibraryBuildEntries(entries, currentDir, hideManagedTrash);
+      const { txtEntries, dirEntries } = classification;
 
       const derivedGroups = classifyDerivedEpisodeGroups(txtEntries);
       derivedGroups.groups.forEach(group => upsertDerivedEpisodeNovel(currentDir, group, categoryParts));
@@ -1238,290 +1134,74 @@ function createLibraryService(options = {}) {
         if (!derivedGroups.claimed.has(entry.name)) upsertSingleFileNovel(path.join(currentDir, entry.name), categoryParts);
       });
 
-      for (const entry of dirEntries) {
-        const childDir = path.join(currentDir, entry.name);
-        const childEntries = await readDirEntriesForLibraryBuildAsync(childDir, buildDirectorySignatures);
-        if (!childEntries.length) continue;
-        if (shouldTreatDirectoryAsEpisodeNovel(childEntries)) {
-          upsertEpisodeNovel(childDir, childEntries, categoryParts);
-          continue;
-        }
-        await walkCategoryDir(childDir, categoryParts.concat(entry.name), childEntries);
-      }
+      await visitBuildChildren(dirEntries, entry => walkBuildChild(path.join(currentDir,entry.name),categoryParts.concat(entry.name),categoryParts));
     }
 
-    await walkCategoryDir(LIBRARY_PATH, []);
+    if (!await reuseDirectory(LIBRARY_PATH,[])) await walkCategoryDir(LIBRARY_PATH, []);
+
+    // Capture filesystem timestamps once per catalog generation. Directory groups
+    // use their newest episode; reading history never affects this value.
+    const datedNovels = Array.from(novelMap.values());
+    progress.phase = 'dates';
+    for (let start = 0; start < datedNovels.length; start += 128) {
+      await Promise.all(datedNovels.slice(start, start + 128).map(async novel => {
+        let latest = 0;
+        async function inspectFile(relative) {
+          if (!relative) return;
+          try {
+            const stat = await withBuildScanSlot(() => fs.promises.stat(path.join(LIBRARY_PATH, relative), { bigint:true }));
+            if (stat.isFile()) latest = Math.max(latest, statMtimeMs(stat));
+            if (!novel.isMultiFile) {
+              novel.sourceIdentity = sourceIdentity(stat,LIBRARY_ROOT_HASH);
+              if (stat.isFile()) novel.sourceSizeBytes = Number(stat.size);
+            }
+          } catch (error) { if (error?.code !== 'ENOENT') throw error; }
+          progress.files += 1;
+        }
+        // Stream episode paths instead of allocating a temporary array for a
+        // single work containing thousands of chapters.
+        if (novel.isMultiFile) {
+          for (const episode of novel.episodes || []) await inspectFile(episode?.path);
+        } else await inspectFile(novel.singlePath);
+        novel.modifiedAt = Math.floor(latest);
+      }));
+    }
 
     for (const novel of novelMap.values()) {
-      novel.episodes.sort((a, b) => collator.compare(a.title, b.title));
+      if (novel.episodes.length > 1) {
+        novel.episodes.sort((a, b) => collator.compare(a.title, b.title));
+        libraryCacheMetrics.buildEpisodeSorts += 1;
+      }
       novel.shelfSearchKey = normalizeShelfSearchKey(novel);
     }
 
-    const library = Array.from(novelMap.values()).sort((a, b) => {
+    progress.phase = 'sorting';
+    const scanned = Array.from(novelMap.values()).concat(reusedNovels);
+    if (reuseTree && new Set(scanned.map(novel=>novel.id)).size !== scanned.length) throw retryFullScan('duplicate reused novel identity');
+    // Preserve the previous ordering for collator-equivalent titles/categories
+    // regardless of which branch was reused or which I/O task finished first.
+    let oldOrder;
+    scanned.sort((a, b) => {
       const catCmp = collator.compare(a.categoryPath, b.categoryPath);
       if (catCmp !== 0) return catCmp;
-      return collator.compare(a.title, b.title);
+      const titleCmp = collator.compare(a.title, b.title);
+      if (titleCmp !== 0) return titleCmp;
+      oldOrder ||= new Map((libraryCache.data || []).map((novel,index)=>[novel.id,index]));
+      const oldA = oldOrder.get(a.id) ?? Infinity, oldB = oldOrder.get(b.id) ?? Infinity;
+      if (oldA !== oldB) return oldA < oldB ? -1 : 1;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     });
-    const titleData = library.slice().sort((a, b) => {
+    const reuse = reuseLibraryCatalog(libraryCache.data, scanned);
+    const library = reuse.data;
+    progress.reused = reuse.reused;
+    const titleData = reuse.unchanged ? libraryCache.titleData : library.slice().sort((a, b) => {
       const titleCmp = collator.compare(a.title, b.title);
       if (titleCmp !== 0) return titleCmp;
       return collator.compare(a.categoryPath, b.categoryPath);
     });
-    return { data: library, directorySignatures: buildDirectorySignatures, titleData };
+    return { data: library, directorySignatures: buildDirectorySignatures, titleData, catalogUnchanged:reuse.unchanged, fullScan:!reuseTree };
   }
 
-  function buildLibrary() {
-    return buildLibraryDetailed().data;
-  }
-
-  function getLibraryRootSignature() {
-    libraryCacheMetrics.rootSignatureCalls += 1;
-    try {
-      const st = fs.statSync(LIBRARY_PATH);
-      return `${Math.floor(st.mtimeMs || 0)}:${st.size || 0}`;
-    } catch (e) {
-      return '0:0';
-    }
-  }
-
-
-  async function getDirectorySignatureAsync(dirPath) {
-    try {
-      const stat = await fs.promises.stat(dirPath);
-      if (!stat || !stat.isDirectory || !stat.isDirectory()) return '0:0';
-      return `${Math.floor(stat.mtimeMs || 0)}:${stat.size || 0}`;
-    } catch (error) {
-      if (error && error.code === 'ENOENT') return '0:0';
-      throw error;
-    }
-  }
-
-  async function inspectLibrarySignaturesAsync(expectedGeneration = libraryCache.signatureGeneration) {
-    const startedAt = Date.now();
-    const entries = Array.from(libraryCache.directorySignatures?.entries?.() || []);
-    const rootPath = path.resolve(LIBRARY_PATH);
-    if (!entries.some(([dirPath]) => path.resolve(dirPath) === rootPath)) {
-      entries.unshift([rootPath, libraryCache.signature || '0:0']);
-    }
-    libraryCache.lastSignatureCheckStartedAt = startedAt;
-    libraryCache.lastSignatureCheckTargetCount = entries.length;
-    libraryCacheMetrics.deepSignatureChecks += 1;
-    let nextIndex = 0;
-    let changedPath = '';
-    const workers = Array.from({ length: Math.min(LIBRARY_SIGNATURE_CHECK_CONCURRENCY, Math.max(1, entries.length)) }, async () => {
-      while (!changedPath) {
-        const index = nextIndex++;
-        if (index >= entries.length) return;
-        const [dirPath, expected] = entries[index];
-        const actual = await getDirectorySignatureAsync(dirPath);
-        libraryCacheMetrics.directorySignatureCalls += 1;
-        if (actual !== expected) {
-          changedPath = dirPath;
-          return;
-        }
-      }
-    });
-    await Promise.all(workers);
-    const completedAt = Date.now();
-    const durationMs = Math.max(0, completedAt - startedAt);
-    if (expectedGeneration !== libraryCache.signatureGeneration || !libraryCache.data) {
-      return { changed:false, stale:true, durationMs, targetCount:entries.length };
-    }
-    libraryCache.lastDeepSignatureCheckAt = completedAt;
-    libraryCache.lastSignatureCheckCompletedAt = completedAt;
-    libraryCache.lastSignatureCheckDurationMs = durationMs;
-    libraryCache.lastSignatureChangedPath = changedPath;
-    libraryCache.lastSignatureCheckError = '';
-
-    if (changedPath) {
-      libraryCache.effectiveDeepSignatureCheckTtlMs = LIBRARY_DEEP_SIGNATURE_CHECK_TTL;
-      libraryCacheMetrics.asyncSignatureChangesDetected += 1;
-    } else {
-      const slowCheckBackoff = Math.ceil(durationMs * 6);
-      libraryCache.effectiveDeepSignatureCheckTtlMs = Math.min(
-        LIBRARY_DEEP_SIGNATURE_CHECK_MAX_TTL,
-        Math.max(LIBRARY_DEEP_SIGNATURE_CHECK_TTL, slowCheckBackoff)
-      );
-    }
-    return { changed: !!changedPath, changedPath, durationMs, targetCount: entries.length };
-  }
-
-  function scheduleLibrarySignatureCheck(reason = 'signature-check-due') {
-    if (!libraryCache.data || libraryCache.signatureCheckScheduled || libraryCache.signatureCheckInProgress) return false;
-    libraryCache.signatureCheckScheduled = true;
-    libraryCacheMetrics.asyncSignatureChecksScheduled += 1;
-    const expectedGeneration = libraryCache.signatureGeneration;
-    const handle = setImmediate(() => {
-      libraryCache.signatureCheckHandle = null;
-      libraryCache.signatureCheckScheduled = false;
-      if (!libraryCache.data || expectedGeneration !== libraryCache.signatureGeneration) return;
-      libraryCache.signatureCheckInProgress = true;
-      const promise = inspectLibrarySignaturesAsync(expectedGeneration)
-        .then(result => {
-          libraryCacheMetrics.asyncSignatureChecksCompleted += 1;
-          if (!result.stale && result.changed) scheduleLibraryRefresh(`async-signature-changed:${result.changedPath || reason}`);
-          return result;
-        })
-        .catch(error => {
-          libraryCacheMetrics.asyncSignatureChecksFailed += 1;
-          libraryCache.lastSignatureCheckError = error && error.message || String(error || 'signature check failed');
-          return { changed:false, error:libraryCache.lastSignatureCheckError };
-        })
-        .finally(() => {
-          libraryCache.signatureCheckInProgress = false;
-          if (libraryCache.signatureCheckPromise === promise) libraryCache.signatureCheckPromise = null;
-        });
-      libraryCache.signatureCheckPromise = promise;
-    });
-    libraryCache.signatureCheckHandle = handle;
-    if (handle && typeof handle.unref === 'function') handle.unref();
-    return true;
-  }
-
-  function commitLibrarySnapshot(data, signature, startedAt, now = Date.now(), snapshotMeta = {}) {
-    if (libraryCache.signatureCheckHandle) {
-      try { clearImmediate(libraryCache.signatureCheckHandle); } catch {}
-    }
-    libraryCache.signatureCheckHandle = null;
-    libraryCache.signatureCheckScheduled = false;
-    libraryCache.signatureGeneration += 1;
-    libraryCache.catalogGeneration = Math.max(0, Number(libraryCache.mutationGeneration) || 0);
-    libraryCache.data = data;
-    libraryCache.directorySignatures = snapshotMeta.directorySignatures instanceof Map
-      ? snapshotMeta.directorySignatures
-      : libraryCache.directorySignatures;
-    libraryCache.titleData = Array.isArray(snapshotMeta.titleData)
-      ? snapshotMeta.titleData
-      : libraryCache.titleData;
-    libraryCache.novelById = new Map((Array.isArray(data) ? data : []).map(novel => [String(novel?.id || ''), novel]).filter(([id]) => id));
-    libraryCache.lastDeepSignatureCheckAt = now;
-    libraryCache.time = now;
-    libraryCache.signature = String(signature || getLibraryRootSignature());
-    libraryCache.buildCount += 1;
-    libraryCache.lastBuildMs = Math.max(0, Date.now() - startedAt);
-    libraryCache.lastBuildAt = now;
-    libraryCache.lastRefreshError = '';
-    libraryCache.effectiveDeepSignatureCheckTtlMs = LIBRARY_DEEP_SIGNATURE_CHECK_TTL;
-    libraryCache.lastSignatureChangedPath = '';
-    resetColdBuildFailure();
-    scheduleDurableCatalogPersist();
-    return data;
-  }
-
-  function buildAndCommitLibrarySnapshot() {
-    const startedAt = Date.now();
-    const rootStat = fs.statSync(LIBRARY_PATH);
-    if (!rootStat.isDirectory()) throw new Error('library root is not a directory');
-    const signature = `${Math.floor(rootStat.mtimeMs || 0)}:${rootStat.size || 0}`;
-    const snapshot = buildLibraryDetailed();
-    // Re-check access so a transient SMB disconnect cannot commit a partial/empty snapshot.
-    const afterStat = fs.statSync(LIBRARY_PATH);
-    if (!afterStat.isDirectory()) throw new Error('library root became unavailable');
-    const afterSignature = `${Math.floor(afterStat.mtimeMs || 0)}:${afterStat.size || 0}`;
-    if (afterSignature !== signature) {
-      const error = new Error('library root changed during scan');
-      error.code = 'LIBRARY_SCAN_CHANGED';
-      throw error;
-    }
-    return commitLibrarySnapshot(snapshot.data, afterSignature, startedAt, Date.now(), snapshot);
-  }
-
-  async function buildAndCommitLibrarySnapshotAsync(expectedGeneration = libraryCache.signatureGeneration) {
-    const startedAt = Date.now();
-    const rootStat = await fs.promises.stat(LIBRARY_PATH);
-    if (!rootStat.isDirectory()) throw new Error('library root is not a directory');
-    const signature = `${Math.floor(rootStat.mtimeMs || 0)}:${rootStat.size || 0}`;
-    const snapshot = await buildLibraryDetailedAsync();
-    const afterStat = await fs.promises.stat(LIBRARY_PATH);
-    if (!afterStat.isDirectory()) throw new Error('library root became unavailable');
-    const afterSignature = `${Math.floor(afterStat.mtimeMs || 0)}:${afterStat.size || 0}`;
-    if (afterSignature !== signature) {
-      const error = new Error('library root changed during scan');
-      error.code = 'LIBRARY_SCAN_CHANGED';
-      throw error;
-    }
-    if (expectedGeneration !== libraryCache.signatureGeneration) {
-      const error = new Error('library scan invalidated before commit');
-      error.code = 'LIBRARY_SCAN_STALE';
-      throw error;
-    }
-    return commitLibrarySnapshot(snapshot.data, afterSignature, startedAt, Date.now(), snapshot);
-  }
-
-  async function refreshLibraryCacheAsync(reason = 'manual-refresh') {
-    if (libraryCache.buildPromise) {
-      libraryCacheMetrics.asyncBuildInflightJoins += 1;
-      return libraryCache.buildPromise;
-    }
-    if (libraryCache.refreshHandle) {
-      try { clearImmediate(libraryCache.refreshHandle); } catch {}
-    }
-    libraryCache.refreshHandle = null;
-    libraryCache.refreshScheduled = false;
-    libraryCache.refreshInProgress = true;
-    libraryCache.lastRefreshReason = String(reason || 'manual-refresh');
-    libraryCacheMetrics.asyncBuildsStarted += 1;
-    const expectedGeneration = libraryCache.signatureGeneration;
-    const task = buildAndCommitLibrarySnapshotAsync(expectedGeneration)
-      .then(data => {
-        libraryCacheMetrics.asyncBuildsCompleted += 1;
-        libraryCacheMetrics.backgroundRefreshCompleted += 1;
-        return data;
-      })
-      .catch(error => {
-        libraryCache.lastRefreshError = error && error.message || String(error || 'library refresh failed');
-        libraryCacheMetrics.asyncBuildsFailed += 1;
-        libraryCacheMetrics.backgroundRefreshFailed += 1;
-        recordColdBuildFailure(error);
-        throw error;
-      })
-      .finally(() => {
-        libraryCache.refreshInProgress = false;
-        if (libraryCache.buildPromise === task) libraryCache.buildPromise = null;
-        if (libraryCache.refreshAfterBuild) {
-          libraryCache.refreshAfterBuild = false;
-          scheduleLibraryRefresh('post-invalidation-refresh');
-        }
-      });
-    libraryCache.buildPromise = task;
-    return task;
-  }
-
-  function refreshLibraryCacheNow(reason = 'manual-refresh') {
-    if (libraryCache.refreshHandle) {
-      try { clearImmediate(libraryCache.refreshHandle); } catch {}
-    }
-    libraryCache.refreshHandle = null;
-    libraryCache.refreshScheduled = false;
-    if (libraryCache.refreshInProgress) return libraryCache.data;
-    libraryCache.refreshInProgress = true;
-    libraryCache.lastRefreshReason = String(reason || 'manual-refresh');
-    try {
-      const data = buildAndCommitLibrarySnapshot();
-      libraryCacheMetrics.backgroundRefreshCompleted += 1;
-      return data;
-    } catch (error) {
-      libraryCache.lastRefreshError = error && error.message || String(error || 'library refresh failed');
-      libraryCacheMetrics.backgroundRefreshFailed += 1;
-      throw error;
-    } finally {
-      libraryCache.refreshInProgress = false;
-    }
-  }
-
-  function scheduleLibraryRefresh(reason = 'filesystem-change') {
-    if (libraryCache.refreshScheduled || libraryCache.refreshInProgress) return false;
-    libraryCache.refreshScheduled = true;
-    libraryCache.lastRefreshReason = String(reason || 'filesystem-change');
-    libraryCacheMetrics.backgroundRefreshScheduled += 1;
-    libraryCache.refreshHandle = setImmediate(() => {
-      libraryCache.refreshHandle = null;
-      libraryCache.refreshScheduled = false;
-      void refreshLibraryCacheAsync(reason).catch(() => {});
-    });
-    if (libraryCache.refreshHandle && typeof libraryCache.refreshHandle.unref === 'function') libraryCache.refreshHandle.unref();
-    return true;
-  }
 
   async function getLibraryCachedAsync() {
     if (!libraryCache.data) {
@@ -1552,23 +1232,23 @@ function createLibraryService(options = {}) {
     const now = Date.now();
     if (!libraryCache.data) {
       libraryCacheMetrics.libraryCacheMisses += 1;
-      if (!ALLOW_SYNCHRONOUS_COLD_BUILD) {
-        libraryCacheMetrics.synchronousColdBuildRejects += 1;
-        scheduleLibraryRefresh('sync-cold-guard');
-        const error = new Error('synchronous cold library build is disabled');
-        error.code = 'LIBRARY_SYNC_COLD_BUILD_DISABLED';
-        error.status = 503;
-        error.retryAfterSeconds = Math.max(1, Math.ceil(LIBRARY_REQUEST_COLD_WAIT_MS / 1000));
-        error.pass = LIBRARY_SYNC_COLD_GUARD_PASS;
-        throw error;
-      }
-      libraryCacheMetrics.synchronousColdBuilds += 1;
-      return buildAndCommitLibrarySnapshot();
+      libraryCacheMetrics.synchronousColdBuildRejects += 1;
+      scheduleLibraryRefresh('sync-cold-guard');
+      const error = new Error('synchronous cold library build is disabled');
+      error.code = 'LIBRARY_SYNC_COLD_BUILD_DISABLED';
+      error.status = 503;
+      error.retryAfterSeconds = Math.max(1, Math.ceil(LIBRARY_REQUEST_COLD_WAIT_MS / 1000));
+      error.pass = LIBRARY_SYNC_COLD_GUARD_PASS;
+      throw error;
     }
 
     const effectiveTtl = Math.max(0, Number(libraryCache.effectiveDeepSignatureCheckTtlMs) || LIBRARY_DEEP_SIGNATURE_CHECK_TTL);
     const signatureCheckDue = effectiveTtl === 0 || now - (libraryCache.lastDeepSignatureCheckAt || 0) >= effectiveTtl;
-    if (signatureCheckDue) scheduleLibrarySignatureCheck('request-cache-hit');
+    const auditDue = LIBRARY_FULL_SCAN_INTERVAL_MS > 0
+      && now - (libraryCache.lastFullScanAt || serviceStartedAt) >= LIBRARY_FULL_SCAN_INTERVAL_MS
+      && now - libraryCache.lastFullScanAttemptAt >= Math.min(30000, LIBRARY_FULL_SCAN_INTERVAL_MS);
+    if (auditDue && !libraryCache.signatureCheckInProgress && !libraryCache.signatureCheckScheduled) scheduleLibraryRefresh('full-scan-audit');
+    else if (signatureCheckDue) scheduleLibrarySignatureCheck('request-cache-hit');
 
     // Signature I/O never runs on the request path. The last known-good
     // snapshot remains available while the bounded asynchronous check and any
@@ -1578,12 +1258,27 @@ function createLibraryService(options = {}) {
     if (libraryCache.signatureCheckScheduled || libraryCache.signatureCheckInProgress || libraryCache.refreshScheduled || libraryCache.refreshInProgress) {
       libraryCacheMetrics.staleSnapshotServes += 1;
     }
-    return libraryCache.data;
+    return getVisibleLibraryData();
   }
 
 
 
+  function createLibraryRequestAbortError() {
+    const error = new Error('library request was cancelled');
+    error.name = 'AbortError';
+    error.code = 'ABORT_ERR';
+    error.status = 499;
+    error.pass = LIBRARY_REQUEST_ABORT_PASS;
+    return error;
+  }
+
+  function assertLibraryRequestNotAborted(signal) {
+    if (signal && signal.aborted) throw createLibraryRequestAbortError();
+  }
+
   async function getLibraryCachedForRequestAsync(options = {}) {
+    const signal = options && options.signal || null;
+    assertLibraryRequestNotAborted(signal);
     if (libraryCache.data) return getLibraryCached();
     const now = Date.now();
     if (!libraryCache.buildPromise && now < Math.max(0, Number(libraryCache.coldFailureBackoffUntil) || 0)) {
@@ -1596,8 +1291,9 @@ function createLibraryService(options = {}) {
       : LIBRARY_REQUEST_COLD_WAIT_MS;
     const build = refreshLibraryCacheAsync('request-cold-build');
     let timer = null;
+    let abortListener = null;
     try {
-      return await Promise.race([
+      const waiters = [
         build,
         new Promise((_, reject) => {
           timer = setTimeout(() => {
@@ -1611,14 +1307,28 @@ function createLibraryService(options = {}) {
           }, waitMs);
           timer.unref?.();
         })
-      ]);
+      ];
+      if (signal) {
+        waiters.push(new Promise((_, reject) => {
+          abortListener = () => {
+            libraryCacheMetrics.requestColdAborts += 1;
+            reject(createLibraryRequestAbortError());
+          };
+          signal.addEventListener('abort', abortListener, { once:true });
+        }));
+      }
+      const library = await Promise.race(waiters);
+      assertLibraryRequestNotAborted(signal);
+      return library;
     } catch (error) {
+      if (error && (error.name === 'AbortError' || error.code === 'ABORT_ERR')) throw error;
       if (!libraryCache.data && error && !['LIBRARY_COLD_BUILD_PENDING','LIBRARY_COLD_BUILD_BACKOFF','LIBRARY_COLD_BUILD_FAILED'].includes(error.code)) {
         throw createColdBuildFailedError(error);
       }
       throw error;
     } finally {
       if (timer) clearTimeout(timer);
+      if (signal && abortListener) signal.removeEventListener('abort', abortListener);
     }
   }
 
@@ -1627,22 +1337,48 @@ function createLibraryService(options = {}) {
     if (!id) return null;
     const library = Array.isArray(libraryInput) ? libraryInput : libraryCache.data;
     if (library === libraryCache.data && libraryCache.novelById instanceof Map) {
-      return libraryCache.novelById.get(id) || null;
+      const novel = libraryCache.novelById.get(id) || null;
+      if (!novel) return null;
+      return novelMatchesMutationMatcher(novel, buildMutationMatcher(libraryCache.catalogGeneration)) ? null : novel;
     }
     return (Array.isArray(library) ? library : []).find(novel => novel && String(novel.id || '') === id) || null;
   }
 
-  async function getNovelByIdCachedAsync(novelId) {
+  async function getNovelByIdCachedAsync(novelId, options = {}) {
     const id = String(novelId || '').trim();
     if (!id) return null;
-    if (!libraryCache.data) await getLibraryCachedForRequestAsync();
+    if (!libraryCache.data) await getLibraryCachedForRequestAsync(options);
+    else assertLibraryRequestNotAborted(options && options.signal);
     return getNovelByIdCached(id, libraryCache.data);
   }
 
+  function getNovelByAliasCached(alias, libraryInput = null) {
+    const key = String(alias || '').trim();
+    if (!key) return null;
+    const library = Array.isArray(libraryInput) ? libraryInput : libraryCache.data;
+    if (library === libraryCache.data && Array.isArray(library)) {
+      if (!libraryCache.novelByAlias) {
+        libraryCache.novelByAlias = buildNovelIndexes(library, { ids:false }).byAlias;
+        libraryCache.aliasIndexBuilds += 1;
+      }
+      const novel = libraryCache.novelByAlias.get(key) || null;
+      if (!novel) return null;
+      return novelMatchesMutationMatcher(novel, buildMutationMatcher(libraryCache.catalogGeneration)) ? null : novel;
+    }
+    const indexes = buildNovelIndexes(library, { ids:false });
+    return indexes.byAlias.get(key) || null;
+  }
+
+  async function getNovelByAliasCachedAsync(alias, options = {}) {
+    const key = String(alias || '').trim();
+    if (!key) return null;
+    if (!libraryCache.data) await getLibraryCachedForRequestAsync(options);
+    else assertLibraryRequestNotAborted(options && options.signal);
+    return getNovelByAliasCached(key, libraryCache.data);
+  }
+
   function getShelfTitleCatalog() {
-    return Array.isArray(libraryCache.titleData) && libraryCache.titleData.length
-      ? libraryCache.titleData
-      : (Array.isArray(libraryCache.data) ? libraryCache.data : []);
+    return getVisibleTitleData();
   }
 
 
@@ -1670,11 +1406,13 @@ function createLibraryService(options = {}) {
 
   function setLibraryMetaHeaders(res) {
     try {
-      res.setHeader('X-Library-Signature', String(libraryCache.signature || ''));
+      // Response caches must change after nested edits and immediate mutation overlays.
+      res.setHeader('X-Library-Signature', `${libraryCache.signature || ''}:${libraryCache.catalogSnapshotId || ''}:${libraryCache.mutationTombstoneRevision || 0}`);
       res.setHeader('X-Library-Build-Count', String(libraryCache.buildCount || 0));
       res.setHeader('X-Library-Build-Ms', String(libraryCache.lastBuildMs || 0));
       res.setHeader('X-Library-Build-At', String(libraryCache.lastBuildAt || 0));
       res.setHeader('X-Library-Refresh-Pending', libraryCache.refreshScheduled || libraryCache.refreshInProgress ? '1' : '0');
+      res.setHeader('X-Library-Activity', getLibraryActivityStatus().phase);
     } catch (e) {}
   }
 
@@ -1890,6 +1628,12 @@ function createLibraryService(options = {}) {
     clearAllFileCache();
   }
 
+  function getLibraryActivityStatus() {
+    const phase = libraryCache.refreshScheduled || libraryCache.refreshInProgress || libraryCache.buildPromise
+      ? 'scanning' : libraryCache.signatureCheckScheduled || libraryCache.signatureCheckInProgress ? 'checking' : 'idle';
+    return { pending:phase !== 'idle', phase, usingCachedCatalog:Array.isArray(libraryCache.data) };
+  }
+
   function getCacheStatus() {
     return {
       marker: LIBRARY_CACHE_STRATEGY_PASS,
@@ -1898,6 +1642,8 @@ function createLibraryService(options = {}) {
         buildCount: libraryCache.buildCount || 0,
         lastBuildMs: libraryCache.lastBuildMs || 0,
         lastBuildAt: libraryCache.lastBuildAt || 0,
+        lastCatalogChangeAt:libraryCache.lastCatalogChangeAt || 0,
+        buildProgress:libraryCache.buildProgress ? { ...libraryCache.buildProgress } : null,
         signature: libraryCache.signature || '',
         directorySignatureCount: libraryCache.directorySignatures ? libraryCache.directorySignatures.size : 0,
         lastDeepSignatureCheckAt: libraryCache.lastDeepSignatureCheckAt || 0,
@@ -1905,15 +1651,32 @@ function createLibraryService(options = {}) {
         effectiveDeepSignatureCheckTtlMs: libraryCache.effectiveDeepSignatureCheckTtlMs || LIBRARY_DEEP_SIGNATURE_CHECK_TTL,
         deepSignatureCheckMaxTtlMs: LIBRARY_DEEP_SIGNATURE_CHECK_MAX_TTL,
         signatureCheckConcurrency: LIBRARY_SIGNATURE_CHECK_CONCURRENCY,
+        buildScanConcurrency: LIBRARY_BUILD_SCAN_CONCURRENCY,
+        incrementalScanPass: LIBRARY_INCREMENTAL_SCAN_PASS,
+        fullScanIntervalMs: LIBRARY_FULL_SCAN_INTERVAL_MS,
+        lastFullScanAt: libraryCache.lastFullScanAt,
+        buildBoundedScanPass: LIBRARY_BUILD_BOUNDED_SCAN_PASS,
+        buildClassificationPass: LIBRARY_BUILD_CLASSIFICATION_PASS,
+        signatureCheckShardSize: LIBRARY_SIGNATURE_CHECK_SHARD_SIZE,
+        signatureCheckShardMinIntervalMs: LIBRARY_SIGNATURE_CHECK_SHARD_MIN_INTERVAL_MS,
+        signaturePriorityMax: LIBRARY_SIGNATURE_PRIORITY_MAX,
+        signaturePriorityTtlMs: LIBRARY_SIGNATURE_PRIORITY_TTL_MS,
+        signatureRecentPriorityPass: LIBRARY_SIGNATURE_RECENT_PRIORITY_PASS,
+        signatureRootOncePerSweepPass: LIBRARY_SIGNATURE_ROOT_ONCE_PER_SWEEP_PASS,
+        signatureShardRotationPass: LIBRARY_SIGNATURE_SHARD_ROTATION_PASS,
         asyncSignatureCheckPass: LIBRARY_ASYNC_SIGNATURE_CHECK_PASS,
         signatureBackoffPass: LIBRARY_SIGNATURE_BACKOFF_PASS,
         completeScanPass: LIBRARY_COMPLETE_SCAN_PASS,
         asyncBuildPass: LIBRARY_ASYNC_BUILD_PASS,
         requestStabilityPass: LIBRARY_REQUEST_STABILITY_PASS,
+        requestAbortPass: LIBRARY_REQUEST_ABORT_PASS,
         durableCatalogPass: LIBRARY_DURABLE_CATALOG_PASS,
         coldFailureBackoffPass: LIBRARY_COLD_FAILURE_BACKOFF_PASS,
         requestColdWaitMs: LIBRARY_REQUEST_COLD_WAIT_MS,
         catalogCachePath:LIBRARY_CATALOG_CACHE_PATH ? path.basename(LIBRARY_CATALOG_CACHE_PATH) : '',
+        catalogStorage:options.catalogStorage || 'json',
+        catalogSqlitePath:options.catalogStorage === 'sqlite' && LIBRARY_CATALOG_CACHE_PATH ? path.basename(LIBRARY_CATALOG_CACHE_PATH)+'.sqlite' : '',
+        durableCatalogSqliteLastWrite:libraryCache.durableCatalogSqliteLastWrite || null,
         catalogCacheCompressionLevel:LIBRARY_CATALOG_CACHE_COMPRESSION_LEVEL,
         catalogCacheWriteDelayMs:LIBRARY_CATALOG_CACHE_WRITE_DELAY_MS,
         durableCatalogLoaded:!!libraryCache.durableCatalogLoaded,
@@ -1927,6 +1690,7 @@ function createLibraryService(options = {}) {
         coldFailureBackoffUntil:libraryCache.coldFailureBackoffUntil,
         lastColdFailureAt:libraryCache.lastColdFailureAt,
         lastColdFailureCode:libraryCache.lastColdFailureCode,
+        catalogSnapshotId:String(libraryCache.catalogSnapshotId || ''),
         catalogGeneration:libraryCache.catalogGeneration,
         mutationGeneration:libraryCache.mutationGeneration,
         committedGeneration:libraryCache.committedGeneration,
@@ -1942,24 +1706,44 @@ function createLibraryService(options = {}) {
         lastSignatureCheckCompletedAt: libraryCache.lastSignatureCheckCompletedAt || 0,
         lastSignatureCheckDurationMs: libraryCache.lastSignatureCheckDurationMs || 0,
         lastSignatureCheckTargetCount: libraryCache.lastSignatureCheckTargetCount || 0,
+        signatureCheckCursor: libraryCache.signatureCheckCursor || 0,
+        signaturePriorityCount: libraryCache.signaturePriorityPaths ? libraryCache.signaturePriorityPaths.size : 0,
+        lastSignaturePriorityTouchAt: libraryCache.lastSignaturePriorityTouchAt || 0,
+        lastSignaturePriorityPath: libraryCache.lastSignaturePriorityPath || '',
+        lastSignaturePriorityTargetCount: libraryCache.lastSignaturePriorityTargetCount || 0,
+        signatureSweepStartedAt: libraryCache.signatureSweepStartedAt || 0,
+        signatureSweepNextAt: libraryCache.signatureSweepNextAt || 0,
+        signatureSweepCheckedCount: libraryCache.signatureSweepCheckedCount || 0,
+        signatureSweepShardCount: libraryCache.signatureSweepShardCount || 0,
+        lastSignatureSweepTargetCount: libraryCache.lastSignatureSweepTargetCount || 0,
+        lastSignatureSweepCheckedCount: libraryCache.lastSignatureSweepCheckedCount || 0,
+        lastSignatureSweepShardCount: libraryCache.lastSignatureSweepShardCount || 0,
+        lastSignatureSweepDurationMs: libraryCache.lastSignatureSweepDurationMs || 0,
         lastSignatureChangedPath: libraryCache.lastSignatureChangedPath || '',
         lastSignatureCheckError: libraryCache.lastSignatureCheckError || '',
         changeCheckTtlMs: LIBRARY_CHANGE_CHECK_TTL,
         staleWhileRevalidatePass: LIBRARY_STALE_WHILE_REVALIDATE_PASS,
         shelfIndexPass: LIBRARY_SHELF_INDEX_PASS,
         indexedLookupPass: LIBRARY_INDEXED_LOOKUP_PASS,
+        mutationOverlayPass: LIBRARY_MUTATION_OVERLAY_PASS,
+        deferredMutationRefreshPending: !!libraryCache.deferredMutationRefreshPending,
         titleIndexCount: Array.isArray(libraryCache.titleData) ? libraryCache.titleData.length : 0,
+        aliasIndexCount: libraryCache.novelByAlias instanceof Map ? libraryCache.novelByAlias.size : 0,
+        aliasIndexDeferred: libraryCache.novelByAlias === null,
+        aliasIndexBuilds: libraryCache.aliasIndexBuilds,
         refreshScheduled: !!libraryCache.refreshScheduled,
         refreshInProgress: !!libraryCache.refreshInProgress,
         asyncBuildInProgress: !!libraryCache.buildPromise,
         lastRefreshReason: libraryCache.lastRefreshReason || '',
         lastRefreshError: libraryCache.lastRefreshError || ''
       },
-      dirScanCacheEntries: DIR_SCAN_CACHE.size || 0,
+      dirScanCacheEntries: 0,
       metrics: Object.assign({}, libraryCacheMetrics),
       novelsApi: Object.assign({}, novelsApiMetrics)
     };
   }
+
+  const getRuntimeMemoryStatus = createLibraryRuntimeMemoryStatus({ libraryCache });
 
   loadCatalogMutationState();
   const durableCatalogRestored = restoreDurableCatalogSnapshot();
@@ -1967,26 +1751,28 @@ function createLibraryService(options = {}) {
   if (durableCatalogRestored && libraryCache.catalogDirty) scheduleLibraryRefresh('durable-catalog-dirty');
 
   return {
-    scanLibrary,
-    readDirEntriesSafe,
-    buildLibrary,
     getLibraryCached,
     getLibraryCachedAsync,
     getLibraryCachedForRequestAsync,
-    flushDurableCatalogCache:persistDurableCatalogNow,
+    flushDurableCatalogCache:() => durableCatalogManager.flushDurableCatalogCache(),
     closeDurableCatalogCache,
     warmLibraryCache: getLibraryCachedAsync,
+    getLibraryActivityStatus,
+    subscribeLibrarySnapshot,
     getShelfTitleCatalog,
     getNovelByIdCached,
     getNovelByIdCachedAsync,
+    getNovelByAliasCached,
+    getNovelByAliasCachedAsync,
     scheduleLibraryRefresh,
     scheduleLibrarySignatureCheck,
-    refreshLibraryCacheNow,
+    touchLibrarySignaturePriority,
     refreshLibraryCacheAsync,
     invalidateLibraryCache,
     beginLibraryMutation,
     commitLibraryMutation,
     abortLibraryMutation,
+    flushDeferredMutationInvalidation,
     setLibraryMetaHeaders,
     sanitizeNodeName,
     normalizeTxtBaseName,
@@ -2005,8 +1791,9 @@ function createLibraryService(options = {}) {
     getEpisodeStorageInfo,
     clearNovelCachesByInfo,
     getCacheStatus,
+    getRuntimeMemoryStatus,
     recordNovelsApiPayloadMetrics
   };
 }
 
-module.exports = { LIBRARY_ASYNC_MUTATION_JOURNAL_PASS, createLibraryService, LIBRARY_CACHE_STRATEGY_PASS, LIBRARY_EPISODE_SEQUENCE_GROUPING_PASS, LIBRARY_CATALOG_PERFORMANCE_PASS, NOVELS_API_PAYLOAD_BUDGET_PASS, NOVELS_API_RESPONSE_CACHE_BUDGET_PASS, LIBRARY_STALE_WHILE_REVALIDATE_PASS, LIBRARY_SHELF_INDEX_PASS, LIBRARY_ASYNC_SIGNATURE_CHECK_PASS, LIBRARY_SIGNATURE_BACKOFF_PASS, LIBRARY_COMPLETE_SCAN_PASS, LIBRARY_ASYNC_BUILD_PASS, LIBRARY_REQUEST_STABILITY_PASS, LIBRARY_DURABLE_CATALOG_PASS, LIBRARY_COLD_FAILURE_BACKOFF_PASS };
+module.exports = { LIBRARY_BUILD_BOUNDED_SCAN_PASS, LIBRARY_BUILD_CLASSIFICATION_PASS, LIBRARY_REQUEST_ABORT_PASS, LIBRARY_SIGNATURE_ROOT_ONCE_PER_SWEEP_PASS, LIBRARY_SIGNATURE_RECENT_PRIORITY_PASS, LIBRARY_SIGNATURE_SHARD_ROTATION_PASS, LIBRARY_ASYNC_MUTATION_JOURNAL_PASS, LIBRARY_MUTATION_OVERLAY_PASS, createLibraryService, LIBRARY_CACHE_STRATEGY_PASS, LIBRARY_EPISODE_SEQUENCE_GROUPING_PASS, LIBRARY_CATALOG_PERFORMANCE_PASS, NOVELS_API_PAYLOAD_BUDGET_PASS, NOVELS_API_RESPONSE_CACHE_BUDGET_PASS, LIBRARY_STALE_WHILE_REVALIDATE_PASS, LIBRARY_SHELF_INDEX_PASS, LIBRARY_ASYNC_SIGNATURE_CHECK_PASS, LIBRARY_SIGNATURE_BACKOFF_PASS, LIBRARY_COMPLETE_SCAN_PASS, LIBRARY_ASYNC_BUILD_PASS, LIBRARY_REQUEST_STABILITY_PASS, LIBRARY_DURABLE_CATALOG_PASS, LIBRARY_COLD_FAILURE_BACKOFF_PASS };

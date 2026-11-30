@@ -1,4 +1,5 @@
-import { loadLocal, removeLocal, saveLocal } from '../../core/storage.mjs';
+import { readPendingRecord, writePendingRecord } from '../../core/pending-storage.mjs';
+import { isPreferenceTracked, isRetiredPreference, filterSharedViewerPrefs } from './settings-sync-toggle.mjs';
 
 export const PREFERENCE_SYNC_PENDING_PASS = 'v753-preference-sync-pending-pass';
 export const PREFERENCE_SYNC_PENDING_STATUS_PASS = 'v767-preference-sync-pending-status-pass';
@@ -14,7 +15,7 @@ function cleanViewerPrefs(value = {}) {
   const out = {};
   let count = 0;
   for (const [key, item] of Object.entries(value)) {
-    if (!key || key === '__proto__' || key === 'prototype' || key === 'constructor') continue;
+    if (!key || isRetiredPreference(key) || key === '__proto__' || key === 'prototype' || key === 'constructor') continue;
     out[key] = item;
     count += 1;
     if (count >= 128) break;
@@ -23,78 +24,71 @@ function cleanViewerPrefs(value = {}) {
 }
 
 
-function pendingState(viewerPrefs = {}, updatedAt = 0) {
-  const clean = cleanViewerPrefs(viewerPrefs);
-  return {
-    viewerPrefs:clean,
-    count:Object.keys(clean).length,
-    updatedAt:Math.max(0, Number(updatedAt) || 0),
-    pass:PREFERENCE_SYNC_PENDING_STATUS_PASS
-  };
+function pendingState(current = {}) {
+  const viewerPrefs=cleanViewerPrefs(current.viewerPrefs);
+  const eligible=filterSharedViewerPrefs(viewerPrefs);
+  return { ...current,viewerPrefs,count:Object.keys(viewerPrefs).length,
+    pausedCount:Object.keys(viewerPrefs).length-Object.keys(eligible).length,
+    conflictCount:(current.conflicts||[]).length,
+    volatile:current.storage==='memory',updatedAt:Number(current.updatedAt)||0,pass:PREFERENCE_SYNC_PENDING_STATUS_PASS };
 }
-
-function emitPendingPreferenceSync(state) {
-  const detail = pendingState(state?.viewerPrefs, state?.updatedAt);
-  try {
-    if (typeof globalThis?.dispatchEvent === 'function' && typeof globalThis?.CustomEvent === 'function') {
-      globalThis.dispatchEvent(new globalThis.CustomEvent(PREFERENCE_SYNC_PENDING_EVENT, { detail }));
-    }
-  } catch {}
+function emitPendingPreferenceSync(current) {
+  const detail=pendingState(current);
+  try { globalThis.dispatchEvent?.(new CustomEvent(PREFERENCE_SYNC_PENDING_EVENT,{detail})); } catch {}
   return detail;
 }
-
-export function getPendingPreferenceSyncStatus() {
-  const current = readPendingPreferenceSync();
-  return pendingState(current.viewerPrefs, current.updatedAt);
-}
-
+export function getPendingPreferenceSyncStatus() { return pendingState(readPendingPreferenceSync()); }
 export function readPendingPreferenceSync() {
-  const raw = loadLocal(PREFERENCE_SYNC_PENDING_STORAGE_KEY, {});
-  const viewerPrefs = cleanViewerPrefs(raw?.viewerPrefs);
-  return {
-    viewerPrefs,
-    updatedAt:Math.max(0, Number(raw?.updatedAt) || 0),
-    pass:PREFERENCE_SYNC_PENDING_PASS
-  };
+  const raw=readPendingRecord(PREFERENCE_SYNC_PENDING_STORAGE_KEY);
+  // Reading a paused scope must never rewrite or delete its unsent changes.
+  return {...raw,viewerPrefs:cleanViewerPrefs(raw.viewerPrefs),bases:Object.fromEntries(Object.entries(raw.bases||{}).filter(([key])=>!isRetiredPreference(key))),conflicts:Array.isArray(raw.conflicts)?raw.conflicts.filter(key=>!isRetiredPreference(key)):[],pass:PREFERENCE_SYNC_PENDING_PASS};
+}
+function save(current) {
+  const next=writePendingRecord(PREFERENCE_SYNC_PENDING_STORAGE_KEY,current);
+  emitPendingPreferenceSync(next);return next;
+}
+export function reconcilePendingPreferenceConflicts(serverPrefs={},version=0) {
+  const current=readPendingPreferenceSync(),conflicts=[];
+  for(const [key,value] of Object.entries(current.viewerPrefs)) {
+    const base=current.bases[key];
+    if(JSON.stringify(serverPrefs[key])===JSON.stringify(value))continue;
+    if(base && JSON.stringify(base.value)===JSON.stringify(serverPrefs[key]) && base.exists===Object.hasOwn(serverPrefs,key))continue;
+    // Legacy entries without a baseline are held if a newer remote value exists.
+    if(base || Object.hasOwn(serverPrefs,key))conflicts.push(key);
+  }
+  if(JSON.stringify(conflicts)!==JSON.stringify(current.conflicts))return save({...current,conflicts,remoteVersion:version});
+  return current;
+}
+export function resolvePendingPreferenceConflicts(useLocal,serverPrefs={}) {
+  const current=readPendingPreferenceSync(),viewerPrefs={...current.viewerPrefs},bases={...current.bases};
+  for(const key of current.conflicts) {
+    if(useLocal)bases[key]={exists:Object.hasOwn(serverPrefs,key),value:serverPrefs[key]};
+    else {delete viewerPrefs[key];delete bases[key];}
+  }
+  return save({...current,viewerPrefs,bases,conflicts:[]});
 }
 
-export function recordPendingViewerPrefs(patch = {}) {
-  const delta = cleanViewerPrefs(patch);
-  if (!Object.keys(delta).length) return readPendingPreferenceSync();
-  const current = readPendingPreferenceSync();
-  const next = {
-    viewerPrefs:{ ...current.viewerPrefs, ...delta },
-    updatedAt:Date.now(),
-    pass:PREFERENCE_SYNC_PENDING_PASS
-  };
-  saveLocal(PREFERENCE_SYNC_PENDING_STORAGE_KEY, next);
-  emitPendingPreferenceSync(next);
-  return next;
+export function recordPendingViewerPrefs(patch = {}, options={}) {
+  const current=readPendingPreferenceSync();
+  const delta=Object.fromEntries(Object.entries(cleanViewerPrefs(patch)).filter(([key])=>isPreferenceTracked(key)||Object.hasOwn(current.viewerPrefs,key)));
+  if(!Object.keys(delta).length)return current;
+  const bases={...current.bases};
+  for(const key of Object.keys(delta))if(!Object.hasOwn(bases,key)&&options.basePrefs)bases[key]={exists:Object.hasOwn(options.basePrefs,key),value:options.basePrefs[key]};
+  return save({...current,viewerPrefs:{...current.viewerPrefs,...delta},bases});
 }
-
-export function clearPendingViewerPrefsIfMatched(sentPatch = {}) {
-  const sent = cleanViewerPrefs(sentPatch);
-  const current = readPendingPreferenceSync();
-  if (!Object.keys(sent).length || !Object.keys(current.viewerPrefs).length) return current;
-  const nextPrefs = { ...current.viewerPrefs };
-  for (const [key, value] of Object.entries(sent)) {
-    if (!Object.prototype.hasOwnProperty.call(nextPrefs, key)) continue;
-    try {
-      if (JSON.stringify(nextPrefs[key]) === JSON.stringify(value)) delete nextPrefs[key];
-    } catch {
-      if (Object.is(nextPrefs[key], value)) delete nextPrefs[key];
+export function clearPendingViewerPrefsIfMatched(sentPatch = {}, { confirmedPrefs } = {}) {
+  const current=readPendingPreferenceSync(),viewerPrefs={...current.viewerPrefs},bases={...current.bases};
+  const rebased = new Set();
+  for(const [key,value] of Object.entries(cleanViewerPrefs(sentPatch))) {
+    if(Object.hasOwn(viewerPrefs,key)&&JSON.stringify(viewerPrefs[key])===JSON.stringify(value)){delete viewerPrefs[key];delete bases[key];}
+    else if (Object.hasOwn(viewerPrefs,key) && plainObject(confirmedPrefs) && Object.hasOwn(confirmedPrefs,key) && JSON.stringify(confirmedPrefs[key])===JSON.stringify(value)) {
+      // The user edited this key again while our own write was in flight. Its
+      // accepted value is a new baseline, not a conflicting edit from a device.
+      bases[key] = { exists:true, value:confirmedPrefs[key] };
+      rebased.add(key);
     }
   }
-  if (!Object.keys(nextPrefs).length) {
-    removeLocal(PREFERENCE_SYNC_PENDING_STORAGE_KEY);
-    const empty = { viewerPrefs:{}, updatedAt:0, pass:PREFERENCE_SYNC_PENDING_PASS };
-    emitPendingPreferenceSync(empty);
-    return empty;
-  }
-  const next = { viewerPrefs:nextPrefs, updatedAt:current.updatedAt || Date.now(), pass:PREFERENCE_SYNC_PENDING_PASS };
-  saveLocal(PREFERENCE_SYNC_PENDING_STORAGE_KEY, next);
-  emitPendingPreferenceSync(next);
-  return next;
+  return save({...current,viewerPrefs,bases,conflicts:current.conflicts.filter(key=>Object.hasOwn(viewerPrefs,key)&&!rebased.has(key))});
 }
 
 export function overlayPendingViewerPrefs(prefs = {}, pending = readPendingPreferenceSync()) {

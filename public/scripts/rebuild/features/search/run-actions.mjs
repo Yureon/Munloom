@@ -25,7 +25,9 @@ export function beginSearchRun(app, request = {}, deps = {}) {
   search.abortController = request.controller;
   search.runId = request.runId;
   search.query = request.query;
-    search.results = [];
+  search.results = [];
+  search.resultCount = 0;
+  search.lastResultEventAt = 0;
   search.activeIndex = -1;
   search.resultWindowStart = 0;
   resetSearchPerformanceCaches(app);

@@ -292,6 +292,29 @@ function isLikelyUtf16WithoutBom(buffer) {
   return '';
 }
 
+// TIS-620 bytes can also form legal GB18030 pairs. Script density and a
+// detector confidence alone cannot distinguish them. Only override the Chinese
+// family on strong, independent Thai lexical evidence and an exact round trip.
+// Deliberately conservative: ambiguous short strings keep the existing choice.
+const THAI_WORD_EVIDENCE = /ข้อความ|หนังสือ|สวัสดี|สำหรับ|กำลัง|วันนี้|เพราะ|ภาษา|อย่าง|ความ|อ่าน|เมื่อ|แล้ว|ครับ|ไทย|และ|เป็น|ของ|คือ|ไม่|อยู่|หรือ|จาก|นั้น|ฉัน|เธอ|นี่|ที่|ได้|เขา|ค่ะ|แต่/g;
+function preferThaiOverChinese(sample, encoding, options) {
+  if (!['gb18030', 'gbk', 'gb2312', 'big5'].includes(normalizeEncodingName(encoding))) return null;
+  const candidates = getCandidateEncodings(options);
+  if (!candidates.includes('tis-620') || sample.length < 12) return null;
+  const thai = tryDecode(sample, 'tis-620');
+  if (thai.error || thai.score.replacements || thai.score.controls || thai.score.nulls) return null;
+  const text = thai.text;
+  const thaiCount = thai.score.breakdown.thai;
+  if (thaiCount < 12 || thaiCount / Math.max(1, text.length) < 0.60) return null;
+  // A vowel/tone combining mark cannot begin a Thai run. A leading vowel
+  // must have a following consonant (allow an incomplete mark at sample end).
+  if (/(?:^|[^\u0E01-\u0E3A\u0E40-\u0E4E])[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/u.test(text) || /[\u0E40-\u0E44](?![\u0E01-\u0E2E]|$)/u.test(text)) return null;
+  const words = text.match(THAI_WORD_EVIDENCE) || [];
+  if (new Set(words).size < 2 || words.reduce((n, word) => n + word.length, 0) < Math.max(6, thaiCount * 0.20)) return null;
+  try { if (!iconv.encode(text, 'tis-620').equals(sample)) return null; } catch (_) { return null; }
+  return thai;
+}
+
 function decodeTextBuffer(buffer, options = {}) {
   const raw = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || '');
   const forced = getForcedEncoding(options);
@@ -350,17 +373,20 @@ function decodeTextBuffer(buffer, options = {}) {
 
   const chardet = detectEncodingWithJschardet(sample, options);
   if (chardet) {
-    const decoded = tryDecode(raw, chardet.encoding);
+    const thai = preferThaiOverChinese(sample, chardet.encoding, options);
+    const thaiFull = thai && tryDecode(raw, 'tis-620');
+    const corrected = thaiFull && !thaiFull.error && !thaiFull.score.replacements && !thaiFull.score.controls && !thaiFull.score.nulls;
+    const decoded = corrected ? thaiFull : tryDecode(raw, chardet.encoding);
     if (!decoded.error) {
       return {
         pass: TEXT_DECODER_EXPANDED_ENCODING_PASS,
-        encoding: chardet.encoding,
+        encoding: corrected ? 'tis-620' : chardet.encoding,
         detectedEncoding: chardet.rawEncoding,
         confidence: chardet.confidence,
-        heuristic: 'jschardet',
+        heuristic: corrected ? 'thai-lexical-correction' : 'jschardet',
         text: decoded.text,
         score: decoded.score.score,
-        candidatesChecked: 1
+        candidatesChecked: thai ? 2 : 1
       };
     }
   }
@@ -375,12 +401,16 @@ function decodeTextBuffer(buffer, options = {}) {
     if (!best || decoded.score.score > best.score.score + 8) best = decoded;
   }
 
+  const thai = preferThaiOverChinese(sample, best.encoding, options);
+  const thaiFull = thai && tryDecode(raw, 'tis-620');
+  const corrected = thaiFull && !thaiFull.error && !thaiFull.score.replacements && !thaiFull.score.controls && !thaiFull.score.nulls;
+  if (corrected) best = thai;
   const bestEncoding = best && best.encoding ? best.encoding : 'utf8';
-  const finalDecode = bestEncoding === 'utf8' ? fullUtf8 : tryDecode(raw, bestEncoding);
+  const finalDecode = corrected ? thaiFull : bestEncoding === 'utf8' ? fullUtf8 : tryDecode(raw, bestEncoding);
   return {
     pass: TEXT_DECODER_EXPANDED_ENCODING_PASS,
     encoding: bestEncoding,
-    heuristic: 'scored-candidates',
+    heuristic: corrected ? 'thai-lexical-correction' : 'scored-candidates',
     text: finalDecode.text,
     score: best && best.score ? best.score.score : undefined,
     candidatesChecked: checked

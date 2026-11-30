@@ -11,9 +11,13 @@
   var CF_VISITOR_DIAGNOSTICS_PASS = 'v526-admin-cloudflare-visitor-diagnostics-pass';
   var CF_TUNNEL_EXPOSURE_PASS = 'v528-cloudflare-tunnel-exposure-diagnostics-pass';
   var RAW_DIAGNOSTICS_MASK_PASS = 'v531-owner-raw-diagnostics-mask-pass';
+  var RUNTIME_HEALTH_UI_PASS = 'v858-admin-runtime-memory-attribution-ui-pass';
   var STORAGE_KEY = 'admin_diagnostics_history_v2';
   var lastDiagnostics = null;
   var lastExtra = null;
+  var previousSnapshot = null;
+  var currentSnapshot = null;
+  var OWNER_DIAGNOSTICS_OVERVIEW_PASS = 'v1028-owner-diagnostics-overview-pass';
   function esc(v){ return global.AdminUsersCore && global.AdminUsersCore.esc ? global.AdminUsersCore.esc(v) : String(v == null ? '' : v); }
   function $(id){ return document.getElementById(id); }
   function gradeLabel(g){ return g === 'error' ? '오류' : g === 'warn' ? '경고' : '정상'; }
@@ -152,17 +156,70 @@
     var rows = warningRows + criteriaRows || '<tr class="grade-ok"><th>summary</th><td><code>cacheThresholds</code></td><td>ok</td><td>-</td><td>운영 경고 기준을 초과한 cache metric이 없습니다.</td><td>추가 조치 없음</td></tr>';
     return '<section class="diagnostics-card diagnostics-cache-thresholds" data-cache-metrics-threshold-pass="' + CACHE_METRICS_THRESHOLD_PASS + '" data-cache-threshold-layout-pass="v495-cache-threshold-card-layout-pass"><h3>Cache metric thresholds</h3>' + summary + '<div class="diagnostics-table-wrap"><table><thead><tr><th>scope</th><th>metric</th><th>값</th><th>기준</th><th>판단</th><th>조치</th></tr></thead><tbody>' + rows + '</tbody></table></div></section>';
   }
+  function formatBytes(value){
+    var bytes = Number(value) || 0;
+    var sign = bytes < 0 ? '-' : '';
+    var abs = Math.abs(bytes);
+    if (abs < 1024) return sign + String(Math.round(abs)) + ' B';
+    if (abs < 1024 * 1024) return sign + String(Math.round(abs / 102.4) / 10) + ' KiB';
+    if (abs < 1024 * 1024 * 1024) return sign + String(Math.round(abs / (1024 * 102.4)) / 10) + ' MiB';
+    return sign + String(Math.round(abs / (1024 * 1024 * 102.4)) / 10) + ' GiB';
+  }
+  function formatPercent(value){ return String(Math.round((Number(value) || 0) * 1000) / 10) + '%'; }
+  function formatAttributionValue(value, unit){
+    return unit === 'bytes' ? formatBytes(value) : String(Math.round(Number(value) || 0));
+  }
+  function renderRuntimeHealth(ioDiagnostics){
+    var health = ioDiagnostics && ioDiagnostics.runtimeHealth;
+    if (!isPlainObject(health) || health.available === false) return '';
+    var latest = health.latest || {};
+    var memory = latest.memory || {};
+    var loop = latest.eventLoop || {};
+    var trend = health.trend || {};
+    var lowWater = health.lowWater || {};
+    var attribution = health.attribution || {};
+    var warnings = Array.isArray(health.warnings) ? health.warnings : [];
+    var rows = [
+      ['RSS', formatBytes(memory.rss), '현재 프로세스 resident set size'],
+      ['Heap used / allocated', formatBytes(memory.heapUsed) + ' / ' + formatBytes(memory.heapTotal) + ' (' + formatPercent(memory.heapAllocatedOccupancyRatio != null ? memory.heapAllocatedOccupancyRatio : memory.heapUsedRatio) + ')', '현재 확보된 V8 heap 내부 점유율 · heap pressure 경고 기준 아님'],
+      ['Heap used / limit', formatBytes(memory.heapUsed) + ' / ' + formatBytes(memory.heapSizeLimit) + ' (' + formatPercent(memory.heapLimitUsedRatio) + ')', 'V8 heap 최대 한도 대비 사용률 · runtime_heap_pressure 기준'],
+      ['Heap headroom / available', formatBytes(memory.heapLimitHeadroomBytes) + ' / ' + formatBytes(memory.totalAvailableSize), 'heap limit 단순 여유량 / V8 total_available_size 참고값'],
+      ['External / ArrayBuffer', formatBytes(memory.external) + ' / ' + formatBytes(memory.arrayBuffers), 'V8 외부 메모리와 ArrayBuffer'],
+      ['RSS - Heap total', formatBytes(memory.rssMinusHeapTotal), 'V8 heap 확보량을 제외한 RSS 참고값'],
+      ['Low-water RSS', formatBytes(lowWater.rss) + ' · recent20 ' + formatBytes(lowWater.recent20Rss), '전체 보존 구간 / 최근 20표본의 RSS 최저점'],
+      ['Event loop p95 / max', String(Math.round((Number(loop.p95Ms) || 0) * 10) / 10) + ' / ' + String(Math.round((Number(loop.maxMs) || 0) * 10) / 10) + ' ms', '최근 표본 구간의 event-loop 지연'],
+      ['Event loop utilization', formatPercent(loop.utilization), '최근 표본 구간의 event-loop active 비율'],
+      ['Samples / span', String(health.sampleCount || 0) + ' / ' + String(Math.round((Number(health.retainedSpanMs) || 0) / 60000)) + ' min', '장시간 추세에 보존된 표본 수와 범위'],
+      ['RSS trend', (Number(trend.rssDeltaBytes) > 0 ? '+' : '') + formatBytes(trend.rssDeltaBytes) + ' · ' + (Number(trend.rssGrowthPerHourBytes) > 0 ? '+' : '') + formatBytes(trend.rssGrowthPerHourBytes) + '/h', '보존 구간 시작점 대비 변화량과 시간당 환산값'],
+      ['Heap / non-heap trend', (Number(trend.heapUsedDeltaBytes) > 0 ? '+' : '') + formatBytes(trend.heapUsedDeltaBytes) + ' / ' + (Number(trend.rssMinusHeapTotalDeltaBytes) > 0 ? '+' : '') + formatBytes(trend.rssMinusHeapTotalDeltaBytes), 'heapUsed / (RSS - heapTotal) 변화량']
+    ];
+    var warningHtml = warnings.length ? '<div class="diagnostics-runtime-warnings">' + warnings.map(function(item){ return '<p class="grade-' + esc(item.grade || 'warn') + '"><strong>' + esc(item.message || item.code || 'runtime warning') + '</strong> ' + esc(item.action || '') + '</p>'; }).join('') + '</div>' : '<p class="muted small">현재 장시간 런타임 경고 기준을 초과한 항목이 없습니다.</p>';
+    var indicators = Array.isArray(attribution.suspects) ? attribution.suspects.slice() : [];
+    var attributionRows = indicators.map(function(item){
+      var corr = Number(item.rssCorrelation) || 0;
+      return '<tr><th>' + esc(item.scope || '') + '</th><td><code>' + esc(item.label || item.key || '') + '</code></td><td>' + esc(formatAttributionValue(item.latest, item.unit)) + '</td><td>' + esc((Number(item.delta) > 0 ? '+' : '') + formatAttributionValue(item.delta, item.unit)) + '</td><td>' + esc(String(Math.round(corr * 1000) / 1000)) + '</td><td>' + esc(String(item.samples || 0)) + '</td></tr>';
+    }).join('');
+    var attributionHtml = '<div class="diagnostics-runtime-attribution"><h4>RSS 양의 동반 증가 지표</h4><p class="muted small">resident gauge가 증가했고 RSS와 양의 상관관계가 충분한 항목만 표시합니다(최소 8표본, corr. ≥ 0.65). 원인 판정이 아니라 점검 범위를 좁히는 보조 지표입니다.</p><div class="diagnostics-table-wrap"><table><thead><tr><th>scope</th><th>지표</th><th>현재</th><th>변화</th><th>RSS corr.</th><th>표본</th></tr></thead><tbody>' + (attributionRows || '<tr><td colspan="6">현재 기준을 만족하는 RSS 양의 동반 증가 resident 지표가 없습니다.</td></tr>') + '</tbody></table></div></div>';
+    return '<section class="diagnostics-card diagnostics-runtime-health" data-runtime-health-ui-pass="' + RUNTIME_HEALTH_UI_PASS + '" data-runtime-health-layout-pass="v857-admin-runtime-health-layout-pass" data-runtime-memory-attribution-pass="v858-admin-runtime-memory-attribution-ui-pass" data-runtime-heap-pressure-pass="v859-admin-runtime-heap-pressure-ui-pass"><h3>Runtime health</h3><p class="muted small">프로세스 메모리·event-loop와 주요 resident cache/queue/browser 수명을 bounded sample로 함께 추적합니다. 진단 조회 자체는 라이브러리 전체 스캔을 유발하지 않습니다.</p><div class="diagnostics-table-wrap"><table><thead><tr><th>항목</th><th>값</th><th>설명</th></tr></thead><tbody>' + rows.map(function(row){ return '<tr><th>' + esc(row[0]) + '</th><td>' + esc(row[1]) + '</td><td>' + esc(row[2]) + '</td></tr>'; }).join('') + '</tbody></table></div>' + warningHtml + attributionHtml + '</section>';
+  }
   function renderIoDiagnosticsTable(ioDiagnostics){
     if (!isPlainObject(ioDiagnostics)) return '';
     var rows = [];
     if (ioDiagnostics.marker) rows.push(['summary', 'marker', ioDiagnostics.marker, 'diagnostics marker']);
+    var runtime = ioDiagnostics.runtimeHealth || {};
+    pushIoDiagnosticRows(rows, 'runtimeHealth', { pass:runtime.pass, running:runtime.running, sampleCount:runtime.sampleCount, warningCount:runtime.warningCount, rssGrowthPerHourBytes:runtime.trend && runtime.trend.rssGrowthPerHourBytes, attributionSuspectCount:runtime.attribution && runtime.attribution.suspectCount }, '');
     pushIoDiagnosticRows(rows, 'library', ioDiagnostics.library, '');
     pushIoDiagnosticRows(rows, 'content', ioDiagnostics.content, '');
+    pushIoDiagnosticRows(rows, 'contentWarmup', ioDiagnostics.contentWarmup, '');
+    pushIoDiagnosticRows(rows, 'resourceScheduler', ioDiagnostics.resourceScheduler, '');
     pushIoDiagnosticRows(rows, 'blockManifest', ioDiagnostics.blockManifest, '');
+    pushIoDiagnosticRows(rows, 'libraryTasks', ioDiagnostics.libraryTasks, '');
+    pushIoDiagnosticRows(rows, 'runtimeDataMaintenance', ioDiagnostics.runtimeDataMaintenance, '');
+    pushIoDiagnosticRows(rows, 'fingerprint', ioDiagnostics.libraryContentFingerprint, '');
     var body = rows.map(function(row){
       return '<tr><th>' + esc(row[0]) + '</th><td><code>' + esc(row[1]) + '</code></td><td>' + esc(row[2]) + '</td><td>' + esc(row[3]) + '</td></tr>';
     }).join('');
-    return '<section class="diagnostics-card diagnostics-io-table" data-admin-io-diagnostics-table-pass="' + IO_DIAGNOSTICS_TABLE_PASS + '"><h3>I/O cache diagnostics</h3><p class="muted small">library/content/block-manifest cache 상태와 counter를 원본 JSON에서 분리해 표시합니다.</p><div class="diagnostics-table-wrap"><table><thead><tr><th>scope</th><th>항목</th><th>값</th><th>설명</th></tr></thead><tbody>' + body + '</tbody></table></div></section>';
+    return '<section class="diagnostics-card diagnostics-io-table" data-admin-io-diagnostics-table-pass="' + IO_DIAGNOSTICS_TABLE_PASS + '"><h3>I/O cache diagnostics</h3><p class="muted small">library/content/block-manifest/fingerprint 상태와 counter를 원본 JSON에서 분리해 표시합니다.</p><div class="diagnostics-table-wrap"><table><thead><tr><th>scope</th><th>항목</th><th>값</th><th>설명</th></tr></thead><tbody>' + body + '</tbody></table></div></section>';
   }
 
   function renderTunnelExposureDiagnostics(d){
@@ -223,9 +280,84 @@
     var masked = maskDiagnosticPayload(payload || {}, '', 0);
     return '<details class="diagnostics-detail diagnostics-detail-masked" data-admin-raw-diagnostics-mask-pass="' + RAW_DIAGNOSTICS_MASK_PASS + '"><summary>' + esc(label) + ' · 민감값 마스킹</summary><p class="muted small">토큰, 쿠키, CSRF, 비밀번호, IP, 경로, origin/host 일부는 화면 공유 안전성을 위해 마스킹됩니다.</p><pre>' + esc(JSON.stringify(masked || {}, null, 2)) + '</pre></details>';
   }
+  function numeric(value){ return Math.max(0, Number(value) || 0); }
+  function diagnosticSnapshot(d){
+    var io = d && d.ioDiagnostics || {};
+    var runtime = io.runtimeHealth || {};
+    var memory = runtime.latest && runtime.latest.memory || {};
+    var loop = runtime.latest && runtime.latest.eventLoop || {};
+    var fp = io.libraryContentFingerprint || {};
+    var metrics = fp.metrics || {};
+    var library = io.library && io.library.libraryCache || {};
+    var attribution = runtime.latest && runtime.latest.attribution || {};
+    return {
+      at:Date.now(),
+      rss:numeric(memory.rss), heap:numeric(memory.heapUsed), heapLimit:numeric(memory.heapSizeLimit),
+      rssTrend:Number(runtime.trend && runtime.trend.rssDeltaBytes) || 0,
+      recentLow:numeric(runtime.lowWater && runtime.lowWater.recent20Rss),
+      sampleCount:numeric(runtime.sampleCount), duration:numeric(runtime.retainedSpanMs),
+      loopP95:numeric(loop.p95Ms), loopMax:numeric(loop.maxMs),
+      fpQueue:numeric(fp.queueLength), fpActive:numeric(fp.active), fpConcurrency:numeric(fp.concurrency),
+      fpQueued:numeric(metrics.queued), fpCompleted:numeric(metrics.completed), fpFailed:numeric(metrics.failed),
+      fpDropped:numeric(metrics.queueDrops), fpPressure:numeric(metrics.queuePressureSkips),
+      fpDeduped:numeric(metrics.duplicateRequestsSuppressed), fpPreempted:numeric(metrics.priorityPreemptions),
+      fpShardWrites:numeric(metrics.shardWrites), fpWalkerQueued:numeric(metrics.backgroundWalkerQueued),
+      libraryCount:numeric(library.count), signatureMs:numeric(library.lastSignatureCheckDurationMs),
+      playwrightPages:numeric(attribution.playwrightPages), playwrightContexts:numeric(attribution.playwrightContexts),
+      warnings:Array.isArray(runtime.warnings) ? runtime.warnings.map(function(x){ return String(x.code || x.message || 'warning'); }).slice(0, 10) : []
+    };
+  }
+  function numberFormat(n){ return Math.round(Number(n) || 0).toLocaleString('ko-KR'); }
+  function changeLabel(key){
+    if (!previousSnapshot || !currentSnapshot) return '첫 조회';
+    var delta = Number(currentSnapshot[key]) - Number(previousSnapshot[key]);
+    return '직전 조회 대비 ' + (delta > 0 ? '+' : '') + (key === 'rss' || key === 'heap' ? formatBytes(delta) : numberFormat(delta));
+  }
+  function metricCard(label,value,description,level){
+    return '<article class="owner-health-metric' + (level ? ' is-' + esc(level) : '') + '"><span>' + esc(label) + '</span><strong>' + esc(value) + '</strong><small>' + esc(description) + '</small></article>';
+  }
+  function renderOwnerOverview(d){
+    var x = currentSnapshot || diagnosticSnapshot(d);
+    var io = d && d.ioDiagnostics || {};
+    var runtime = io.runtimeHealth || {};
+    var healthWarn = Array.isArray(runtime.warnings) ? runtime.warnings : [];
+    var pressure = x.fpDropped > 0 || x.fpPressure > 0;
+    var warnings = healthWarn.map(function(w){ return '<li><strong>' + esc(w.code || '점검') + '</strong> · ' + esc(w.message || '') + '</li>'; }).join('');
+    var cards = [
+      metricCard('프로세스 RSS',formatBytes(x.rss),changeLabel('rss') + ' · 최근 최저 ' + formatBytes(x.recentLow),healthWarn.length ? 'warn' : ''),
+      metricCard('Heap Used',formatBytes(x.heap),'V8 최대 ' + formatBytes(x.heapLimit) + ' · ' + (x.heapLimit ? formatPercent(x.heap / x.heapLimit) : '-')),
+      metricCard('이벤트 루프 p95 / 최대',x.loopP95.toFixed(1) + ' / ' + x.loopMax.toFixed(0) + 'ms','최근 측정 구간 기준'),
+      metricCard('파일 지문 대기열',numberFormat(x.fpQueue) + '개','활성 ' + numberFormat(x.fpActive) + ' · 동시 처리 ' + numberFormat(x.fpConcurrency),x.fpQueue >= 480 ? 'warn' : ''),
+      metricCard('큐 포화 / 보류',numberFormat(x.fpDropped) + ' / ' + numberFormat(x.fpPressure),'누적 · 보류 ' + changeLabel('fpPressure'),pressure ? 'note' : ''),
+      metricCard('중복 요청 억제',numberFormat(x.fpDeduped),'누적 · ' + changeLabel('fpDeduped')),
+      metricCard('지문 처리 완료 / 실패',numberFormat(x.fpCompleted) + ' / ' + numberFormat(x.fpFailed),'누적 · 완료 ' + changeLabel('fpCompleted')),
+      metricCard('지문 캐시 샤드 쓰기',numberFormat(x.fpShardWrites),'누적 · ' + changeLabel('fpShardWrites')),
+      metricCard('라이브러리',numberFormat(x.libraryCount) + '작품','디렉터리 서명 검사 ' + numberFormat(x.signatureMs) + 'ms'),
+      metricCard('메타데이터 브라우저',numberFormat(x.playwrightContexts) + ' contexts','페이지 ' + numberFormat(x.playwrightPages) + '개')
+    ];
+    var warningBlock = warnings ? '<ul class="owner-health-alerts">' + warnings + '</ul>' : '<p class="muted small">현재 진단의 런타임 경고는 없습니다. 정상 판정이 메모리 누수 부재를 보증하지는 않습니다.</p>';
+    return '<section class="owner-health-dashboard" data-owner-health-dashboard="' + OWNER_DIAGNOSTICS_OVERVIEW_PASS + '"><div class="owner-health-head"><div><h3>서버 상태 한눈에 보기</h3><p class="muted small">RSS는 Docker 전체 메모리가 아닌 Node.js 프로세스 메모리입니다. 지문 카운터는 서버 시작 이후 누적값입니다.</p></div><button type="button" id="owner-health-copy" class="owner-health-copy">요약 복사</button></div><div class="owner-health-grid">' + cards.join('') + '</div><p class="muted small">표본 ' + numberFormat(x.sampleCount) + '개 / ' + Math.round(x.duration / 60000) + '분 · 직전 조회 비교는 이 브라우저에서 진단을 다시 실행해야 표시됩니다. 한 번의 측정으로 누수를 단정하지 않습니다.</p>' + warningBlock + '</section>';
+  }
+  function safeOverviewReport(){
+    var s=currentSnapshot || {};
+    var lines=['TXT Reader Owner 진단 요약 (민감 정보 제외)', '조회시각: ' + new Date(s.at || Date.now()).toISOString()];
+    [['RSS',formatBytes(s.rss)],['Heap Used',formatBytes(s.heap)],['V8 Heap limit',formatBytes(s.heapLimit)],['최근20 RSS 최저',formatBytes(s.recentLow)],['Event loop p95 / max',s.loopP95 + ' / ' + s.loopMax + ' ms'],['지문 대기 / 활성',s.fpQueue + ' / ' + s.fpActive],['지문 누적 queued / completed / failed',s.fpQueued + ' / ' + s.fpCompleted + ' / ' + s.fpFailed],['지문 누적 drops / pressure skips / duplicates / preemptions',s.fpDropped + ' / ' + s.fpPressure + ' / ' + s.fpDeduped + ' / ' + s.fpPreempted],['지문 샤드 쓰기',s.fpShardWrites],['라이브러리 작품',s.libraryCount],['Playwright contexts / pages',s.playwrightContexts + ' / ' + s.playwrightPages]].forEach(function(pair){ lines.push(pair[0] + ': ' + pair[1]); });
+    lines.push('런타임 경고 코드: ' + (s.warnings || []).join(', '));
+    return lines.join('\n');
+  }
+  function bindOverviewCopy(out){
+    out.onclick = function(event){
+      var button=event.target && event.target.closest && event.target.closest('#owner-health-copy');
+      if (!button || !out.contains(button)) return;
+      var clipboard=global.navigator && global.navigator.clipboard;
+      if (!clipboard || typeof clipboard.writeText !== 'function') { button.textContent='클립보드 사용 불가';return; }
+      clipboard.writeText(safeOverviewReport()).then(function(){ button.textContent='복사 완료'; },function(){ button.textContent='복사 실패'; });
+    };
+  }
   function renderAdminDiagnostics(d, extra, options){
     options = options || {};
     d = d || {};
+    if (!options.skipHistory) { previousSnapshot = currentSnapshot; currentSnapshot = diagnosticSnapshot(d); }
     lastDiagnostics = d;
     lastExtra = extra || null;
     var summary = d.summary || {};
@@ -240,7 +372,8 @@
     var out = $('admin-diagnostics-output');
     if (out) {
       out.dataset.adminDiagnosticsFilterPass = FILTER_PASS;
-      out.innerHTML = '<div class="diagnostics-grade grade-' + esc(grade) + '">' + esc(gradeLabel(grade)) + '</div><div class="ops-mini-grid" data-admin-ops-card-pass="' + CARD_PASS + '">' + renderMiniCards(d, extra) + '</div>' + renderSummaryTable(d, extra) + renderChecklistTable(checklist) + renderTunnelExposureDiagnostics(d) + renderFindings(findings) + renderCacheMetricWarnings(d.ioDiagnostics) + renderIoDiagnosticsTable(d.ioDiagnostics) + renderDetailBlock('진단 원본 JSON', d) + (extra ? renderDetailBlock('배포 전 점검 원본 JSON', extra) : '');
+      out.innerHTML = renderOwnerOverview(d) + '<details class="owner-health-details"><summary>서버 환경 · 상세 진단 보기</summary><div class="diagnostics-grade grade-' + esc(grade) + '">' + esc(gradeLabel(grade)) + '</div><div class="ops-mini-grid" data-admin-ops-card-pass="' + CARD_PASS + '">' + renderMiniCards(d, extra) + '</div>' + renderSummaryTable(d, extra) + renderChecklistTable(checklist) + renderTunnelExposureDiagnostics(d) + renderFindings(findings) + renderRuntimeHealth(d.ioDiagnostics) + renderCacheMetricWarnings(d.ioDiagnostics) + renderIoDiagnosticsTable(d.ioDiagnostics) + renderDetailBlock('진단 원본 JSON', d) + (extra ? renderDetailBlock('배포 전 점검 원본 JSON', extra) : '') + '</details>';
+      bindOverviewCopy(out);
     }
     if (!options.skipHistory) saveHistory({ ts:new Date().toISOString(), grade:grade, mode:extra ? 'preflight' : 'diagnostics', message:summary.message || '' });
     renderHistory();
@@ -266,5 +399,5 @@
       return { diagnostics:diag, preflight:extra };
     });
   }
-  global.AdminUsersOps = { PASS:PASS, PREFLIGHT_PASS:PREFLIGHT_PASS, HISTORY_PASS:HISTORY_PASS, CARD_PASS:CARD_PASS, DETAIL_TABLE_PASS:DETAIL_TABLE_PASS, FILTER_PASS:FILTER_PASS, IO_DIAGNOSTICS_TABLE_PASS:IO_DIAGNOSTICS_TABLE_PASS, CF_VISITOR_DIAGNOSTICS_PASS:CF_VISITOR_DIAGNOSTICS_PASS, CF_TUNNEL_EXPOSURE_PASS:CF_TUNNEL_EXPOSURE_PASS, RAW_DIAGNOSTICS_MASK_PASS:RAW_DIAGNOSTICS_MASK_PASS, gradeLabel:gradeLabel, renderAdminDiagnostics:renderAdminDiagnostics, runDeploymentPreflight:runDeploymentPreflight, renderHistory:renderHistory, bindDiagnosticsFilter:bindDiagnosticsFilter };
+  global.AdminUsersOps = { PASS:PASS, PREFLIGHT_PASS:PREFLIGHT_PASS, HISTORY_PASS:HISTORY_PASS, CARD_PASS:CARD_PASS, DETAIL_TABLE_PASS:DETAIL_TABLE_PASS, FILTER_PASS:FILTER_PASS, IO_DIAGNOSTICS_TABLE_PASS:IO_DIAGNOSTICS_TABLE_PASS, RUNTIME_HEALTH_UI_PASS:RUNTIME_HEALTH_UI_PASS, CF_VISITOR_DIAGNOSTICS_PASS:CF_VISITOR_DIAGNOSTICS_PASS, CF_TUNNEL_EXPOSURE_PASS:CF_TUNNEL_EXPOSURE_PASS, RAW_DIAGNOSTICS_MASK_PASS:RAW_DIAGNOSTICS_MASK_PASS, OWNER_DIAGNOSTICS_OVERVIEW_PASS:OWNER_DIAGNOSTICS_OVERVIEW_PASS, gradeLabel:gradeLabel, renderAdminDiagnostics:renderAdminDiagnostics, runDeploymentPreflight:runDeploymentPreflight, renderHistory:renderHistory, bindDiagnosticsFilter:bindDiagnosticsFilter };
 })(window);

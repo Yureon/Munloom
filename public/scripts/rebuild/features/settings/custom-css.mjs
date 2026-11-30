@@ -5,6 +5,7 @@ import { CUSTOM_CSS_SCOPE_LABELS, buildCustomCssEditorState, normalizeCustomCss,
 
 import { putSharedPatch } from '../sync/shared-state-write.mjs';
 import { requireSuccessfulSync } from '../sync/sync-result.mjs';
+import { refreshSettingSharingStatus } from './sharing-status.mjs';
 const CUSTOM_CSS_QUALITY_PASS = 'v594-constructable-user-css-pass';
 export const CUSTOM_CSS_DIRTY_GUARD_PASS = 'v737-custom-css-dirty-guard-pass';
 
@@ -189,6 +190,7 @@ function renderEditor(app) {
 
 
 function syncCustomCssScopeUi(app, scope) {
+  refreshSettingSharingStatus(app);
   if (app.els.customCssPanel) app.els.customCssPanel.dataset.customCssScope = scope;
   const activeScopeButton = { shared:app.els.cssThemeSharedTab, device:app.els.cssThemeDeviceTab, all:app.els.cssThemeAllTab }[scope];
   if (app.els.cssBody && activeScopeButton?.id) app.els.cssBody.setAttribute('aria-labelledby', activeScopeButton.id);

@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const { loadJsonWithBackup, atomicWriteJsonSync } = require('../repositories/json-file-store');
-const { normalizeLibraryAccess, normalizeFolderMutationAccess, normalizeUsername, normalizeAppPermissions, assertFolderMutationAccessInsideLibraryAccess } = require('./account-service');
+const { normalizeLibraryAccess, normalizeFolderMutationAccess, normalizeUsername, normalizeAppPermissions, normalizeStoredAppPermissions, assertFolderMutationAccessInsideLibraryAccess } = require('./account-service');
 
 const TXT_READER_MULTI_SIGNUP_CODE_PASS = 'v397-signup-code-service-pass';
 const TXT_READER_MULTI_REGISTER_PASS = 'v397-signup-code-register-pass';
@@ -57,6 +57,7 @@ function normalizeCodeRecord(record = {}) {
   if (!/^[a-f0-9]{64}$/.test(codeHash)) return null;
   const maxUses = Math.max(1, Number(record.maxUses || 1));
   const usedCount = Math.max(0, Number(record.usedCount || 0));
+  const libraryAccess = normalizeLibraryAccess(record.libraryAccess || { mode: 'none', folders: [] });
   return {
     id,
     codeHash,
@@ -68,9 +69,9 @@ function normalizeCodeRecord(record = {}) {
     createdAt: isoOrNull(record.createdAt) || new Date(0).toISOString(),
     updatedAt: isoOrNull(record.updatedAt) || isoOrNull(record.createdAt) || new Date(0).toISOString(),
     createdBy: String(record.createdBy || '__owner__'),
-    libraryAccess: normalizeLibraryAccess(record.libraryAccess || { mode: 'none', folders: [] }),
+    libraryAccess,
     folderMutationAccess: normalizeFolderMutationAccess(record.folderMutationAccess || {}),
-    appPermissions: normalizeAppPermissions(record.appPermissions || {}),
+    appPermissions: { ...normalizeStoredAppPermissions(record.appPermissions || {}, libraryAccess),subAdmin:false },
     defaultEnabled: record.defaultEnabled !== false,
     lastUsedAt: isoOrNull(record.lastUsedAt),
     lastUsedBy: normalizeUsername(record.lastUsedBy || '') || ''
@@ -100,6 +101,7 @@ function isExhausted(record) {
 
 function publicCode(record) {
   if (!record) return null;
+  const libraryAccess = normalizeLibraryAccess(record.libraryAccess || { mode:'none', folders:[] });
   return {
     id: record.id,
     label: record.label,
@@ -110,9 +112,9 @@ function publicCode(record) {
     expiresAt: record.expiresAt,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
-    libraryAccess: normalizeLibraryAccess(record.libraryAccess || { mode: 'none', folders: [] }),
+    libraryAccess,
     folderMutationAccess: normalizeFolderMutationAccess(record.folderMutationAccess || {}),
-    appPermissions: normalizeAppPermissions(record.appPermissions || {}),
+    appPermissions: { ...normalizeStoredAppPermissions(record.appPermissions || {}, libraryAccess),subAdmin:false },
     defaultEnabled: record.defaultEnabled !== false,
     lastUsedAt: record.lastUsedAt || null,
     lastUsedBy: record.lastUsedBy || '',
@@ -237,7 +239,11 @@ function createSignupCodeService(options = {}) {
       const hasAppPermissions = Object.prototype.hasOwnProperty.call(patch, 'appPermissions');
       const nextLibraryAccess = hasLibraryAccess ? normalizeLibraryAccess(patch.libraryAccess || { mode: 'none', folders: [] }) : normalizeLibraryAccess(record.libraryAccess || { mode: 'none', folders: [] });
       const nextFolderMutationAccess = hasFolderMutationAccess ? normalizeFolderMutationAccess(patch.folderMutationAccess || {}) : normalizeFolderMutationAccess(record.folderMutationAccess || {});
-      const nextAppPermissions = hasAppPermissions ? normalizeAppPermissions(patch.appPermissions || {}) : normalizeAppPermissions(record.appPermissions || {});
+      const currentAppPermissions = normalizeAppPermissions(record.appPermissions || {});
+      const patchAppPermissions = patch.appPermissions || {};
+      let nextAppPermissions = hasAppPermissions
+        ? normalizeAppPermissions({ ...currentAppPermissions,...patchAppPermissions,subAdmin:false })
+        : currentAppPermissions;
       assertFolderMutationAccessInsideLibraryAccess(nextLibraryAccess, nextFolderMutationAccess);
       if (Object.prototype.hasOwnProperty.call(patch, 'label')) record.label = String(patch.label || '').trim().slice(0, 120);
       if (Object.prototype.hasOwnProperty.call(patch, 'enabled')) record.enabled = patch.enabled !== false;
@@ -245,7 +251,7 @@ function createSignupCodeService(options = {}) {
       if (Object.prototype.hasOwnProperty.call(patch, 'expiresAt')) record.expiresAt = isoOrNull(patch.expiresAt) || record.expiresAt;
       if (hasLibraryAccess) record.libraryAccess = nextLibraryAccess;
       if (hasFolderMutationAccess) record.folderMutationAccess = nextFolderMutationAccess;
-      if (hasAppPermissions) record.appPermissions = nextAppPermissions;
+      if (hasAppPermissions) record.appPermissions = { ...nextAppPermissions,subAdmin:false };
       if (Object.prototype.hasOwnProperty.call(patch, 'defaultEnabled')) record.defaultEnabled = patch.defaultEnabled !== false;
       record.usedCount = Math.min(Math.max(0, Number(record.usedCount || 0)), Math.max(1, Number(record.maxUses || 1)));
       record.updatedAt = new Date().toISOString();

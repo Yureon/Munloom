@@ -1,5 +1,6 @@
 import { setButtonBusy } from '../../core/utils.mjs';
 import { normalizeRetryChunks, updateSearchRetryBar } from './status-panel.mjs';
+import { searchChunkKey } from './matcher.mjs';
 import { syncSearchNavigationButtons } from './navigation-ui.mjs';
 import { hasFullSearchPermission } from './filter-controls.mjs';
 
@@ -10,7 +11,10 @@ export function buildSearchRetryRequest(app, kind = 'failed', overrideChunks = n
   const stats = app?.state?.search?.stats || {};
   if (!hasFullSearchPermission(app)) return { pass: SEARCH_RETRY_ACTIONS_PASS, fullSearchPermissionPass: SEARCH_FULL_SEARCH_PERMISSION_RETRY_PASS, ok:false, reason:'full-search-permission-denied', message:'전체검색 권한이 없어 서버 재검색을 실행할 수 없습니다.', kind, chunks:[], query:'' };
   const list = kind === 'failed' ? stats.failedChunkList : stats.skippedOfflineChunkList;
-  const chunks = normalizeRetryChunks(Array.isArray(overrideChunks) ? overrideChunks : list);
+  const targets = kind === 'failed' ? stats.failedTargets : stats.offlineTargets;
+  const chunks = targets?.length
+    ? targets.filter(target => !Array.isArray(overrideChunks) || overrideChunks.some(value => typeof value === 'object' ? searchChunkKey(value) === searchChunkKey(target) : Number(value) === target.chunk))
+    : normalizeRetryChunks(Array.isArray(overrideChunks) ? overrideChunks.filter(value => typeof value !== 'object') : list);
   const query = String(app?.state?.search?.query || app?.els?.nsearchInput?.value || '').trim();
   const singleOverride = Array.isArray(overrideChunks) && overrideChunks.length === 1;
   const busyButton = singleOverride ? null : (kind === 'failed' ? app?.els?.nsearchRetryFailed : app?.els?.nsearchRetryMissing);
@@ -52,5 +56,6 @@ export function finishSearchRetry(app, request = {}, deps = {}) {
   setButtonBusy(app.els?.nsearchRetryMissing, false);
   deps.renderResults?.(app);
   syncSearchNavigationButtons(app);
+  updateSearchRetryBar(app);
   return true;
 }

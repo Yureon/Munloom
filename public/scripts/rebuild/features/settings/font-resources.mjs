@@ -69,6 +69,16 @@ export function resolveActiveFontFamily(prefs = {}) {
   return resolveDeviceFontFamily(prefs) || resolveSharedFontFamily(prefs);
 }
 
+export function normalizeUiFontFamily(value) {
+  const font = normalizeFontFamilyValue(value, 'var(--font-ui)');
+  return BUILTIN_FONT_CHOICES.some(([,v]) => v === font) || /^['"]/.test(font) ? font : 'var(--font-ui)';
+}
+
+// The existing Pretendard reader choice must stay independent of the UI variable.
+export function fontCssFamily(value) {
+  return value === 'var(--font-ui)' ? '"Pretendard",sans-serif' : value;
+}
+
 export function isDeviceFontOverrideActive(prefs = {}) {
   return !!resolveDeviceFontFamily(prefs);
 }
@@ -96,5 +106,5 @@ export function displayFontName(value) {
   return String(normalized)
     .replace(/^var\(--font-/, '')
     .replace(/\)$/, '')
-    .replace(/^['"]|['"]$/g, '') || '기본 글꼴';
+    .replace(/^['"]|['"]$/g, '').replace(/ \[local:[a-f0-9]{8}\]$/, '') || '기본 글꼴';
 }

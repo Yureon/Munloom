@@ -1,5 +1,8 @@
 const path = require('path');
 const crypto = require('crypto');
+const { readLibraryForRequest } = require('./library-request-access');
+const { documentSourceExtension } = require('../../public/scripts/rebuild/shared/document-source-types.mjs');
+const { isImageZipPath, match:matchPreset, stripSuffix, matchedSuffix } = require('./illustrated-presets');
 
 const LIBRARY_ORGANIZATION_PLAN_PASS = 'v643-library-organization-plan-pass';
 const LIBRARY_ORGANIZATION_SCRIPT_PASS = 'v643-library-organization-script-pass';
@@ -34,8 +37,9 @@ function categorySegments(novel) {
 }
 
 function extnameTxt(sourcePath) {
+  if (matchPreset(sourcePath)) return '.zip';
   const ext = path.extname(sourcePath);
-  return /^\.txt$/iu.test(ext) ? ext : '.txt';
+  return /^\.(?:txt|epub|cbz)$/iu.test(ext) || isImageZipPath(sourcePath) || documentSourceExtension(sourcePath) ? ext : '.txt';
 }
 
 function basenamePortable(sourcePath) {
@@ -44,6 +48,8 @@ function basenamePortable(sourcePath) {
 }
 
 function appendCollisionSuffix(targetPath, seed) {
+  const preset=matchPreset(targetPath);
+  if(preset)return stripSuffix(targetPath)+`__${crypto.createHash('sha256').update(String(seed || targetPath)).digest('hex').slice(0, 8)}`+matchedSuffix(preset,targetPath);
   const ext = path.posix.extname(targetPath);
   const base = ext ? targetPath.slice(0, -ext.length) : targetPath;
   return `${base}__${crypto.createHash('sha256').update(String(seed || targetPath)).digest('hex').slice(0, 8)}${ext || '.txt'}`;
@@ -65,11 +71,7 @@ function createLibraryOrganizationService(options = {}) {
   if (!libraryService) throw new Error('createLibraryOrganizationService requires libraryService');
 
   async function getLibrary() {
-    return typeof libraryService.getLibraryCachedForRequestAsync === 'function'
-      ? libraryService.getLibraryCachedForRequestAsync()
-      : typeof libraryService.getLibraryCachedAsync === 'function'
-        ? libraryService.getLibraryCachedAsync()
-        : libraryService.getLibraryCached();
+    return readLibraryForRequest(libraryService);
   }
 
   function enrich(novel) {
@@ -117,14 +119,17 @@ function createLibraryOrganizationService(options = {}) {
           skipped.push({ novelId:String(rawNovel?.id || ''), sourcePath, reason:'unsafe-source-path' });
           continue;
         }
-        const sourceKey = sourcePath.toLocaleLowerCase('en-US');
+        const sourceKey = sourcePath;
         if (seenSources.has(sourceKey)) {
           skipped.push({ novelId:String(rawNovel?.id || ''), sourcePath, reason:'duplicate-source-path' });
           continue;
         }
         seenSources.add(sourceKey);
         scannedFileCount += 1;
-        const originalName = safeSegment(path.posix.basename(source.fileName, path.posix.extname(source.fileName)), 'novel') + extnameTxt(source.fileName);
+        const illustrated = matchPreset(source.fileName);
+        const originalName = illustrated
+          ? safeSegment(stripSuffix(source.fileName), 'novel') + illustrated.suffix
+          : safeSegment(path.posix.basename(source.fileName, path.posix.extname(source.fileName)), 'novel') + extnameTxt(source.fileName);
         const originalTargetPath = portablePath(path.posix.join(...directory, originalName));
         let targetPath = originalTargetPath;
         let collisionSerial = 0;
@@ -141,7 +146,7 @@ function createLibraryOrganizationService(options = {}) {
         if (collisionSerial > 0) collisionResolvedCount += 1;
         const unchanged = sourcePath.toLocaleLowerCase('en-US') === targetPath.toLocaleLowerCase('en-US');
         if (unchanged) unchangedCount += 1;
-        if (!unchanged || config.includeUnchanged) {
+        { // Destination is a different root: even identical relative paths must be copied/moved.
           entries.push({
             novelId:String(rawNovel?.id || ''),
             sourceId:String(source.id || ''),
@@ -156,7 +161,7 @@ function createLibraryOrganizationService(options = {}) {
     }
 
     entries.sort((a, b) => a.targetPath.localeCompare(b.targetPath, 'ko', { numeric:true, sensitivity:'base' }) || a.sourcePath.localeCompare(b.sourcePath, 'ko', { numeric:true, sensitivity:'base' }));
-    const actionable = entries.filter(entry => !entry.unchanged);
+    const actionable = entries;
     const core = {
       pass:LIBRARY_ORGANIZATION_PLAN_PASS,
       config,
@@ -273,6 +278,7 @@ foreach ($item in $Plan) {
 if ($Apply) {
   New-Item -ItemType Directory -Force -Path $destinationRoot | Out-Null
   $manifest = Join-Path $destinationRoot 'txt-reader-library-organization-result.json'
+  if (Test-Path -LiteralPath $manifest) { $manifest = Join-Path $destinationRoot ('txt-reader-library-organization-result-' + [Guid]::NewGuid().ToString('N') + '.json') }
   $results | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifest -Encoding UTF8
   Write-Host ("Completed. Manifest: {0}" -f $manifest)
 } else {
@@ -283,6 +289,7 @@ if ($Apply) {
 
   async function generateScript(input = {}) {
     const plan = await buildPlan(input);
+    if (input.planHash && input.planHash !== plan.planHash) throw Object.assign(new Error('변환 계획이 변경되었습니다. 미리보기를 다시 실행하세요.'), {code:'LIBRARY_ORGANIZATION_PLAN_STALE',statusCode:409});
     return {
       pass:LIBRARY_ORGANIZATION_SCRIPT_PASS,
       planHash:plan.planHash,

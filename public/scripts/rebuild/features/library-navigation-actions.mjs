@@ -1,3 +1,6 @@
+import { persistLibraryUi } from '../state/app-state.mjs';
+import {stageReaderOpenIntent} from './reader-route-intent.mjs';
+
 export const LIBRARY_NAVIGATION_ACTIONS_PASS = 'v296-library-navigation-actions-pass';
 export const LIBRARY_READER_PAGE_NAVIGATION_PASS = 'v574-library-reader-page-navigation-pass';
 export const LIBRARY_READER_SEPARATE_PAGE_PASS = 'v574-library-reader-separate-page-pass';
@@ -16,13 +19,15 @@ function snapshotTimestamp(snap) {
 function findSnapshotForNovel(app, novel) {
   const byNovel = app?.state?.progress?.byNovel || {};
   const representativeId = String(novel?.id || '');
-  return getProgressAliases(novel)
+  const file=getProgressAliases(novel)
     .map(id => ({ id, snap:byNovel[id] }))
     .filter(item => item.snap)
     .sort((left, right) =>
       snapshotTimestamp(right.snap) - snapshotTimestamp(left.snap)
         || Number(right.id === representativeId) - Number(left.id === representativeId)
     )[0]?.snap || null;
+  const work=novel?.workKey ? app?.state?.progress?.workAnchors?.[novel.workKey] : null;
+  return work && (!file || Number(work.ts || 0)>Number(file.ts || 0)) ? work : file;
 }
 
 function preferredReaderProfile(win = globalThis.window) {
@@ -38,18 +43,22 @@ function preferredReaderProfile(win = globalThis.window) {
 export function buildReaderPageUrl(novelId, episodeId = '', options = {}) {
   const win = options.windowObject || globalThis.window;
   const profile = options.profile || preferredReaderProfile(win);
-  const base = profile === 'mobile' ? '/mobile.html' : '/site.html';
+  const base = options.local===true ? '/local-reader.html' : profile === 'mobile' ? '/mobile.html' : '/site.html';
   const url = new URL(base, win?.location?.origin || 'http://local.invalid');
   url.searchParams.set('novelId', String(novelId || ''));
   url.searchParams.set('from', 'library');
+  if(options.local===true&&new URL(win?.location?.href||'http://local.invalid').searchParams.get('from')==='server-library'){url.searchParams.set('from','server-library');url.searchParams.set('returnView','shelf');}
   if (episodeId) url.searchParams.set('episodeId', String(episodeId));
+  const token=options.openOptions ? stageReaderOpenIntent(String(novelId || ''),options.openOptions,win?.sessionStorage) : '';
+  if(token)url.searchParams.set('openIntent',token);
   return `${url.pathname}${url.search}`;
 }
 
-function navigateLibrarySelectionToReader(app, novel, episodeId = '', options = {}) {
+export function navigateLibrarySelectionToReader(app, novel, episodeId = '', options = {}) {
   if (app?.profile !== 'library' || !novel?.id) return false;
   const win = options.windowObject || globalThis.window;
-  const href = buildReaderPageUrl(novel.id, episodeId, { windowObject:win });
+  const href = buildReaderPageUrl(novel.id, episodeId, { windowObject:win,local:app.isLocalLibrary,openOptions:options.openOptions });
+  if (app.state?.libraryUiStateHydrated) persistLibraryUi(app.state);
   win?.location?.assign?.(href);
   return { opened:true, navigated:true, type:episodeId ? 'episode-page' : 'novel-page', novelId:novel.id, episodeId:episodeId || null, href, pass:LIBRARY_READER_SEPARATE_PAGE_PASS };
 }

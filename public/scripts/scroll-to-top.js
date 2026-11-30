@@ -9,6 +9,7 @@
   var frame = 0;
   var observer = null;
   var lastScrolledRoot = null;
+  var pagePaused = false;
 
   function documentRoot() {
     return document.scrollingElement || document.documentElement || document.body;
@@ -170,12 +171,18 @@
   }
 
   function scheduleUpdate(root) {
+    if (pagePaused || document.hidden) return;
     if (root && isScrollable(root)) { activeRoot = root; if (scrollTopOf(root) > 0) lastScrolledRoot = root; }
     if (frame) return;
     frame = window.requestAnimationFrame(function () {
       frame = 0;
       updateButton(activeRoot || null);
     });
+  }
+
+  function pauseUpdates() {
+    if (frame) window.cancelAnimationFrame(frame);
+    frame = 0;
   }
 
   function scrollActiveRootToTop() {
@@ -212,11 +219,23 @@
     if (document.querySelector('.nav-bar')) document.body.classList.add('scroll-top-reader-nav');
 
     document.addEventListener('scroll', function (event) {
+      // The control is suppressed for reader content. An overlay opening or
+      // closing still schedules its own update through the mutation observer.
+      if (button.hidden && isReaderScrollRoot(event.target)) return;
       scheduleUpdate(resolveScrollRoot(event.target));
     }, { capture:true, passive:true });
     window.addEventListener('scroll', function () { scheduleUpdate(documentRoot()); }, { passive:true });
     window.addEventListener('resize', function () { scheduleUpdate(null); }, { passive:true });
     document.addEventListener('fullscreenchange', function () { scheduleUpdate(null); });
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) pauseUpdates();
+      else if (!pagePaused) scheduleUpdate(null);
+    });
+    window.addEventListener('pagehide', function () { pagePaused = true; pauseUpdates(); });
+    window.addEventListener('pageshow', function () {
+      if (!pagePaused) return;
+      pagePaused = false; scheduleUpdate(null);
+    });
     if (typeof MutationObserver === 'function') {
       observer = new MutationObserver(function (records) {
         if (!mutationRecordsMayAffectRoots(records || [])) return;

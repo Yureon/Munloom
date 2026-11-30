@@ -32,11 +32,10 @@ export function buildSearchResultsStatusText({ running = false, query = '', stat
   const total = Math.max(0, Number(totalResults) || 0);
   const visible = Math.max(0, Number(visibleResults) || 0);
   const active = Math.max(1, Number(activeLabel) || 1);
-  const filterText = filter === 'all' ? '' : ` · 필터 ${getSearchFilterLabel(filter)} ${visible}개`;
-  const windowText = windowed ? ' · 결과 목록 windowing 적용' : '';
-  if (running) return statsText || '검색 중…';
-  if (total) return `현재 ${active}/${Math.max(1, visible)}${filterText}${windowText} · ${statsText || '결과를 누르면 검색창을 닫고 본문으로 이동합니다.'}`;
-  return query ? `${statsText ? `${statsText} · ` : ''}일치하는 결과가 없습니다.` : '검색어를 입력하세요.';
+  const filterText = filter === 'all' ? '' : ` · ${getSearchFilterLabel(filter)}`;
+  if (running) return total ? `검색 중 · ${total}개 발견` : '검색 중…';
+  if (total) return `현재 ${active}/${Math.max(1, visible)}${filterText} · 결과를 누르면 본문으로 이동`;
+  return query ? '일치하는 결과가 없습니다.' : '검색어를 입력하세요.';
 }
 
 export function buildSearchRemoteCountLabel(activeLabel, visibleResults, filter) {

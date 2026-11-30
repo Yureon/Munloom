@@ -48,6 +48,8 @@ export function openOptionsFromSnapshot(base, snap) {
     documentRatio: snap?.documentRatio,
     globalBlockIndex: snap?.globalBlockIndex,
     blockIndex: snap?.blockIndex,
-    charIndex: snap?.charIndex
+    charIndex: snap?.charIndex,
+    progressBaseVersion:snap?.progressBaseVersion,serverProgressVersion:snap?.serverProgressVersion,progressMutationId:snap?.progressMutationId,
+    chapterAnchor:snap?.chapterAnchor,workKey:snap?.workKey,ts:snap?.ts,comicHalfCursor:snap?.comicHalfCursor
   };
 }

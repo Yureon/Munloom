@@ -126,6 +126,15 @@ export async function applyRecoveryPayload(app, payload, scopes = null) {
   const serverPayload = {};
   if (selected.sharedState && shared) serverPayload.shared = shared;
   if (selected.deviceState && device) serverPayload.device = { ...device, deviceId:app.state.deviceId, deviceName:app.state.deviceName };
+  // The common local shelf reads these fields from IndexedDB. Saving only
+  // localStorage would make an apparently successful restore disappear on reload.
+  if(app.isLocalLibrary){
+    const patch={};
+    for(const key of ['bookmarks','recents','favorites'])if(Object.hasOwn(plan,key))patch[key]=key==='favorites'?[...plan[key]]:plan[key];
+    if(plan.prefs)patch.viewerPrefs=plan.prefs;
+    if(Object.keys(patch).length)serverPayload.shared={...serverPayload.shared,...patch};
+    if(plan.prefs||plan.collapsedFolders)serverPayload.device={...serverPayload.device,...(plan.prefs?{prefs:plan.prefs}:{}),...(plan.collapsedFolders?{collapsedFolders:[...plan.collapsedFolders]}:{})};
+  }
 
   if (serverPayload.shared || serverPayload.device) {
     if (!app.api?.putRecoveryImportState) throw new Error('원자적 서버 복구 API를 사용할 수 없습니다.');
@@ -145,5 +154,6 @@ export async function applyRecoveryPayload(app, payload, scopes = null) {
   }
 
   commitLocalRecoveryPlan(app, plan);
+  if(app.isLocalLibrary)app.state.localBookDataBaseline=(await import('../../local/book-data.mjs')).localBookSnapshot(app.state);
   return { applied, pass:RECOVERY_TRANSACTION_PASS };
 }

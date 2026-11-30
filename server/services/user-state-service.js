@@ -94,9 +94,15 @@ function createUserStateServiceManager(options = {}) {
   function isBundleEvictable(bundle) {
     if (!bundle || !bundle.syncStateService || typeof bundle.syncStateService.getPersistenceStatus !== 'function') return false;
     const status = bundle.syncStateService.getPersistenceStatus();
+    const mutationStatus = bundle.stateWriteService && typeof bundle.stateWriteService.getMutationStatus === 'function'
+      ? bundle.stateWriteService.getMutationStatus()
+      : null;
     return !status.dirty && !status.writing && !status.stopped
       && !status.timers?.save && !status.timers?.retry && !status.timers?.snapshot
-      && Math.max(0, Number(status.pendingFlushWaiters) || 0) === 0;
+      && Math.max(0, Number(status.pendingFlushWaiters) || 0) === 0
+      && Math.max(0, Number(mutationStatus?.pendingProgressRequests) || 0) === 0
+      && Math.max(0, Number(mutationStatus?.durableMutationPending) || 0) === 0
+      && !mutationStatus?.progressBatchScheduled;
   }
 
   function trimBundleCache(protectedId = '') {
@@ -155,22 +161,29 @@ function createUserStateServiceManager(options = {}) {
     const revision = `${sharedVersion}:${sharedUpdatedAt}`;
     if (bundle.shelfStateCache && bundle.shelfStateCache.revision === revision) return bundle.shelfStateCache.value;
 
-    const state = stateNormalizer.normalizeUserState(rawState);
-    const shared = state.shared || {};
-    const novelUserTags = {};
-    for (const [novelId, tags] of Object.entries(shared.novelUserTags && typeof shared.novelUserTags === 'object' && !Array.isArray(shared.novelUserTags) ? shared.novelUserTags : {})) {
-      novelUserTags[novelId] = Object.freeze(Array.isArray(tags) ? tags.slice() : []);
-    }
+    // Shelf pages need these four buckets only. Progress can contain 80,000
+    // positions and must not be normalized just because its sync version changed.
+    const source = rawState.shared || {};
+    const shared = stateNormalizer.normalizeUserState({ shared:{
+      favorites:source.favorites, recents:source.recents,
+      userTags:source.userTags, novelUserTags:source.novelUserTags
+    } }).shared;
+    const signatures = {};
+    const previous = bundle.shelfStateCache;
+    const retain = (key, value, freeze) => {
+      signatures[key] = crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+      return previous?.signatures?.[key] === signatures[key]
+        ? previous.value[key]
+        : freeze(value);
+    };
     const value = Object.freeze({
-      id,
-      sharedVersion,
-      sharedUpdatedAt,
-      favorites:Object.freeze(Array.isArray(shared.favorites) ? shared.favorites.slice() : []),
-      recents:Object.freeze(Array.isArray(shared.recents) ? shared.recents.map(item => Object.freeze({ ...(item || {}) })) : []),
-      userTags:Object.freeze(Array.isArray(shared.userTags) ? shared.userTags.slice() : []),
-      novelUserTags:Object.freeze(novelUserTags)
+      id, sharedVersion, sharedUpdatedAt,
+      favorites:retain('favorites', shared.favorites, values => Object.freeze(values)),
+      recents:retain('recents', shared.recents, values => Object.freeze(values.map(item => Object.freeze(item)))),
+      userTags:retain('userTags', shared.userTags, values => Object.freeze(values)),
+      novelUserTags:retain('novelUserTags', shared.novelUserTags, values => Object.freeze(Object.fromEntries(Object.entries(values).map(([novelId, tags]) => [novelId, Object.freeze(tags)]))))
     });
-    bundle.shelfStateCache = { revision, value };
+    bundle.shelfStateCache = { revision, value, signatures };
     return value;
   }
 
@@ -443,6 +456,9 @@ function createUserStateServiceManager(options = {}) {
     const bundles = Array.from(cache.values());
     const results = await Promise.all(bundles.map(async (bundle) => {
       try {
+        if (bundle.stateWriteService && typeof bundle.stateWriteService.flushPendingJournalBatches === 'function') {
+          await bundle.stateWriteService.flushPendingJournalBatches();
+        }
         const success = await bundle.syncStateService.close();
         return { owner: bundle.owner, success: !!success };
       } catch (error) {

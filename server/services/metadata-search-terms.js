@@ -53,7 +53,7 @@ function normalizeRaw(value) {
     return compactWhitespace(value.replace(/ⓒ/gu, '©').normalize('NFKC').replace(/\++/gu, ' '));
 }
 function stripExtension(value) {
-    return value.replace(/(?:\.(?:txt|text))+$/iu, '');
+    return value.replace(/(?:[_\s]*TXT(?:\s*\+\s*|\s+)일러스트(?:\.zip)?|(?:\.(?:txt|text))+)$/iu, '');
 }
 function stripCopySuffix(value) {
     let output = value;
@@ -289,7 +289,7 @@ function stripScopeSuffix(value, folders) {
 }
 function cleanMetadataSearchTitle(value, folders = []) {
     const explicit = extractExplicitAuthor(value);
-    let output = stripScopeSuffix(explicit.title, folders);
+    let output = stripExtension(stripScopeSuffix(explicit.title, folders));
     output = stripTrailingReleaseNoise(output).value;
     output = stripEdgeNoiseTags(output);
     output = output.replace(/[_＿]+/gu, ' ');

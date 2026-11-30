@@ -1,0 +1,17 @@
+{
+  "status": "REAL_BASELINE_TO_CANDIDATE_PASS",
+  "candidate": {
+    "baseline_lock_sha256": "58bd7ee8f382d53bd41efd800d919db5e2307cc98c11f89a576004563a8e15da",
+    "candidate_deploy_sha256": "83b36341641a8ac1b173849b0541a95df9513f1ab312ee17ad45c90d006a9818",
+    "candidate_lock_sha256": "f20fe3576ee762d53b4fd8f8e313b5ef5bf5334f34f5558cb831a35c7e97ca16",
+    "candidate_native_lock_sha256": "857038d4e10747a7d61ed67c5da59c261cd4ed99ff7ffc66a2287bf57e837ec7",
+    "edition": {
+      "browserExtension": false,
+      "builtinMetadataPresets": false,
+      "customMetadataProviders": true,
+      "edition": "public"
+    },
+    "regression_passed": 191
+  },
+  "image_id": "sha256:a92d509d1200e58aa440933edda06a3961deaecd3a2bdd8c1be7ac32bf4f268a"
+}

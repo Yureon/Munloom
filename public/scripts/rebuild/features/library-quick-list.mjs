@@ -1,13 +1,95 @@
+import {getUiLocale} from '../core/ui-locale.mjs';
 import { createEl } from '../core/utils.mjs';
 import { persistBookData } from '../state/app-state.mjs';
 import { toast } from './ui.mjs';
+import {syncRecentEdit} from './library-recent-sync.mjs';
 import { findLibraryNovelByIdentity, getLibraryCanonicalNovelId, getLibraryIdentityIdsForNovel, getProgressRatioForState } from './library-model.mjs';
+import { captureSyncContext } from './sync/sync-context.mjs';
+import { libraryAccessSignature } from './library-return-state.mjs';
 
 const LIBRARY_QUICK_UI_STORAGE_KEY = 'libraryQuickUiV2';
 const LIBRARY_QUICK_UI_VERSION = 2;
 const LIBRARY_QUICK_COLLAPSED_LIMIT = 5;
 const LIBRARY_QUICK_EXPANDED_LIMIT = 12;
 const sortedRecentOrderCache = new WeakMap();
+const quickLists = new WeakMap();
+
+function quickListKey(state) {
+  return JSON.stringify([state.userId, libraryAccessSignature(state), state.libraryShowAdultWorks, state.libraryAdultPolicyRevision]);
+}
+
+export function findLibraryQuickNovel(app, id) {
+  if (!app) return;
+  const quick = quickLists.get(app);
+  return quick?.context.isCurrent() && quick.key === quickListKey(app.state)
+    ? quick.novels.get(id) : undefined;
+}
+
+export function cancelLibraryQuickListRequest(app) {
+  const quick = quickLists.get(app);
+  quick?.controller?.abort();
+  if (quick) quick.controller = null;
+}
+
+export function refreshLibraryQuickList(app, { replace = false } = {}) {
+  if (!app.els?.libraryQuickList || app.state.libraryViewMode === 'shelf' || !app.api?.novelShelfSelection
+    || String(app.state.libraryFilter || '').trim()) return;
+  const key = quickListKey(app.state);
+  let quick = quickLists.get(app);
+  if (!quick || !quick.context.isCurrent() || quick.key !== key) {
+    cancelLibraryQuickListRequest(app);
+    quick = { key, context:captureSyncContext(app), lists:null, novels:new Map() };
+    quickLists.set(app, quick);
+  }
+  if (quick.controller && !replace) return quick.request;
+  cancelLibraryQuickListRequest(app);
+  const controller = quick.controller = new AbortController();
+  const requests = [
+    app.api.novelShelfSelection({ scope:'recent', sort:'recent', limit:LIBRARY_QUICK_EXPANDED_LIMIT }, { signal:controller.signal }),
+    app.api.novelShelfSelection({ scope:'favorites', sort:'title', limit:LIBRARY_QUICK_EXPANDED_LIMIT }, { signal:controller.signal })
+  ];
+  quick.generation = app.state.libraryFullCatalogGeneration;
+  quick.request = Promise.all(requests).then(([recents, favorites]) => {
+    if (controller.signal.aborted || !quick.context.isCurrent() || quick.key !== quickListKey(app.state)
+      || app.state.libraryViewMode === 'shelf') return;
+    const novels = new Map([...recents.items, ...favorites.items].map(novel => [novel.id, novel]));
+    quick.lists = { recents, favorites };
+    quick.novels = novels;
+    renderLibraryQuickList(app);
+  }).catch(error => {
+    if ([401, 403].includes(error?.status) && !controller.signal.aborted && quick.context.isCurrent()) {
+      quick.lists = null;
+      quick.novels.clear();
+      renderLibraryQuickList(app);
+    }
+  }).finally(() => {
+    if (quick.controller === controller) quick.controller = null;
+  });
+  return quick.request;
+}
+
+function getQueriedQuickSummaries(app, lists) {
+  const recent = getSortedRecentOrder(app.state.recents);
+  return Object.fromEntries(Object.entries(lists).map(([sectionId, list]) => {
+    const favorite = sectionId === 'favorites';
+    return [sectionId, {
+      total:list.total,
+      stale:0,
+      items:list.items.map(novel => {
+        const trackedNovel = app.state.novelById?.get(novel.id) || novel;
+        const progress = getLibraryQuickProgress(app, trackedNovel);
+        const ids = favorite ? null : new Set(getLibraryIdentityIdsForNovel(novel));
+        const when = ids && formatLibraryQuickTime(recent.find(item => ids.has(item?.novelId || item?.id))?.ts);
+        return {
+          sectionId, novelId:novel.id, title:novel.title || novel.fileName,
+          icon:favorite ? '★' : '↺',
+          progressRatio:progress.ratio,
+          meta:[favorite ? (novel.categoryPath || '루트') : when ? `최근 ${when}` : '최근 열람', progress.label].join(' · ')
+        };
+      })
+    }];
+  }));
+}
 
 export const LIBRARY_QUICK_RECENT_ORDER_CACHE_PASS = 'v704-library-quick-recent-order-cache-pass';
 export const LIBRARY_QUICK_MORE_UX_PASS = 'v734-library-quick-more-ux-pass';
@@ -42,7 +124,10 @@ export function installLibraryQuickListDelegation(app, on, handlers = {}) {
     if (action === 'favorite-toggle') return handlers.favoriteToggle?.(actionEl);
     if (action === 'remove-recent') return handlers.removeRecent?.(actionEl);
     if (action === 'cleanup-stale') return cleanupLibraryQuickStaleItems(app, actionEl.dataset.libraryQuickSection || '');
-    if (action === 'section-select') return selectLibraryQuickSection(app, actionEl.dataset.libraryQuickSection || '');
+    if (action === 'section-select') {
+      selectLibraryQuickSection(app, actionEl.dataset.libraryQuickSection || '');
+      return refreshLibraryQuickList(app);
+    }
     if (action === 'section-toggle') return toggleLibraryQuickSection(app, actionEl.dataset.libraryQuickSection || '');
     if (action === 'section-more') return toggleLibraryQuickSectionExpanded(app, actionEl.dataset.libraryQuickSection || '');
     if (action === 'section-scope') return handlers.showScope?.(actionEl.dataset.libraryQuickSection || '');
@@ -56,6 +141,7 @@ export function installLibraryQuickListDelegation(app, on, handlers = {}) {
     const nextIndex = ev.key === 'Home' ? 0 : ev.key === 'End' ? tabs.length - 1 : (current + (ev.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
     const next = tabs[nextIndex];
     selectLibraryQuickSection(app, next?.dataset?.libraryQuickSection || '');
+    refreshLibraryQuickList(app);
     queueMicrotask(() => box.querySelector(`.library-quick-switcher-tab[data-library-quick-section="${next?.dataset?.libraryQuickSection || ''}"]`)?.focus?.());
   });
 }
@@ -64,11 +150,15 @@ export function renderLibraryQuickList(app) {
   const box = app?.els?.libraryQuickList;
   if (!box) return;
   const filterActive = !!String(app.state.libraryFilter || '').trim();
-  const summaries = {
-    recents: filterActive ? emptyLibraryQuickSummary() : getLibraryQuickRecentItems(app, LIBRARY_QUICK_EXPANDED_LIMIT),
-    favorites: filterActive ? emptyLibraryQuickSummary() : getLibraryQuickFavoriteItems(app, LIBRARY_QUICK_EXPANDED_LIMIT)
+  const quick = quickLists.get(app);
+  const current = quick?.context.isCurrent() && quick.key === quickListKey(app.state);
+  if (!filterActive && (!current || quick.generation !== app.state.libraryFullCatalogGeneration)) refreshLibraryQuickList(app, { replace:true });
+  const lists = current ? quick.lists : null;
+  const summaries = app.api?.novelShelfSelection ? (lists && getQueriedQuickSummaries(app, lists)) : {
+    recents:getLibraryQuickRecentItems(app),
+    favorites:getLibraryQuickFavoriteItems(app)
   };
-  if (filterActive || (!summaries.recents.total && !summaries.favorites.total && !summaries.recents.stale && !summaries.favorites.stale)) {
+  if (filterActive || !summaries || (!summaries.recents.total && !summaries.favorites.total && !summaries.recents.stale && !summaries.favorites.stale)) {
     box.replaceChildren();
     box.hidden = true;
     return;
@@ -79,31 +169,53 @@ export function renderLibraryQuickList(app) {
   const other = active === 'recents' ? 'favorites' : 'recents';
   if (!activeSummary.total && !activeSummary.stale && (summaries[other].total || summaries[other].stale)) active = other;
   ui.active = active;
+  const focused = box.contains(document.activeElement) ? document.activeElement.dataset : null;
   box.replaceChildren(createLibraryQuickSwitcher(active, summaries, ui));
   box.hidden = false;
+  if (focused?.libraryQuickAction) {
+    const nextFocus = [...box.querySelectorAll('[data-library-quick-action]')].find(node =>
+      node.dataset.libraryQuickAction === focused.libraryQuickAction &&
+      node.dataset.libraryQuickSection === focused.libraryQuickSection &&
+      node.dataset.novelId === focused.novelId);
+    (nextFocus || box.querySelector('[aria-selected="true"]'))?.focus({preventScroll:true});
+  }
 }
 
 export function removeLibraryQuickRecentItem(app, item) {
   const novelId = String(item?.dataset?.novelId || '');
   const episodeId = String(item?.dataset?.episodeId || '');
   if (!novelId || !Array.isArray(app?.state?.recents)) return;
+  const quickNovel = findLibraryQuickNovel(app, novelId);
+  if (quickNovel) {
+    const beforeRecents = app.state.recents;
+    const ids = new Set(getLibraryIdentityIdsForNovel(quickNovel));
+    app.state.recents = beforeRecents.filter(row => !ids.has(String(row?.novelId || row?.id || '')));
+    const syncPromise = syncRecentEdit(app, { removeNovelIds:[...ids] }, {beforeRecents})
+      .finally(() => refreshLibraryQuickList(app, { replace:true }));
+    return {changed:true,syncPromise};
+  }
   const novel = findLibraryNovelByIdentity(app.state, novelId);
   const identityIds = new Set(novel ? getLibraryIdentityIdsForNovel(novel) : [novelId]);
   identityIds.add(novelId);
   const removeWholeNovel = !!novel?.isMultiFile && !episodeId;
-  const before = app.state.recents.length;
+  const beforeRecents = app.state.recents;
+  const before = beforeRecents.length;
   app.state.recents = app.state.recents.filter(x => {
     if (!identityIds.has(String(x?.novelId || x?.id || ''))) return true;
     if (removeWholeNovel) return false;
     return String(x?.episodeId || '') !== episodeId;
   });
   if (app.state.recents.length === before) return;
-  persistBookData(app.state);
   renderLibraryQuickList(app);
-  toast(app, 'info', '최근 항목', '목록에서 제거했습니다.');
+  const recentChanges=removeWholeNovel
+    ? {removeNovelIds:[...identityIds]}
+    : {removeItems:[...identityIds].map(novelId=>({novelId,episodeId}))};
+  const syncPromise=syncRecentEdit(app,recentChanges,{beforeRecents});
+  return {changed:true,syncPromise};
 }
 
 export function cleanupLibraryQuickStaleItems(app, sectionId = '') {
+  if (app.api?.novelShelfSelection) return { removed:0 };
   const key = normalizeLibraryQuickSectionId(sectionId);
   if (!key) return { removed: 0 };
   let removed = 0;
@@ -157,16 +269,6 @@ function saveLibraryQuickUiState(app) {
   try { window.localStorage?.setItem?.(LIBRARY_QUICK_UI_STORAGE_KEY, JSON.stringify(getLibraryQuickUiState(app))); } catch {}
 }
 
-
-function activateOrToggleLibraryQuickSection(app, sectionId) {
-  const key = normalizeLibraryQuickSectionId(sectionId);
-  if (!key) return;
-  const ui = getLibraryQuickUiState(app);
-  if (ui.active === key) ui.collapsed[key] = !ui.collapsed[key];
-  else { ui.active = key; ui.collapsed[key] = false; }
-  saveLibraryQuickUiState(app);
-  renderLibraryQuickList(app);
-}
 
 function selectLibraryQuickSection(app, sectionId) {
   const key = normalizeLibraryQuickSectionId(sectionId);
@@ -405,7 +507,7 @@ function createLibraryQuickSection(sectionId, label, items, totalCount, ui, opti
     if (total > LIBRARY_QUICK_EXPANDED_LIMIT) actions.append(createEl('button', {
       class:'library-quick-more library-quick-show-all', type:'button',
       dataset:{ libraryQuickAction:'section-scope', libraryQuickSection:key },
-      text:`전체 ${total.toLocaleString('ko-KR')}개 보기`
+      text:`전체 ${total.toLocaleString(getUiLocale())}개 보기`
     }));
     section.append(actions);
   }
@@ -459,7 +561,7 @@ function formatLibraryQuickTime(value) {
   if (delta >= 0 && delta < 3_600_000) return `${Math.max(1, Math.round(delta / 60_000))}분 전`;
   if (delta >= 0 && delta < 86_400_000) return `${Math.max(1, Math.round(delta / 3_600_000))}시간 전`;
   try {
-    return new Date(ts).toLocaleString('ko-KR', { month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' });
+    return new Date(ts).toLocaleString(getUiLocale(), { month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' });
   } catch {
     return '';
   }

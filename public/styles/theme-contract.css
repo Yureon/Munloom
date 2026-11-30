@@ -106,3 +106,6 @@ body[data-theme="dark"]{
 .metadata-compare-value{display:flex;flex-direction:column;gap:6px;min-width:0;white-space:pre-wrap;max-height:280px;overflow:auto}
 .metadata-compare-value img{max-width:120px;max-height:180px;object-fit:contain}
 @media(max-width:480px){.metadata-compare-values{grid-template-columns:minmax(0,1fr)}}
+
+/* Minimum safe inset for the Samsung installed window measured on Galaxy Z Flip3. */
+:root{--app-safe-top:max(env(safe-area-inset-top,0px),var(--pwa-status-bar-overlap,0px))}

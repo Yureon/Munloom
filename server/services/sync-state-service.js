@@ -163,6 +163,10 @@ function createSyncStateService(options = {}) {
   let progressJournalCompactTimer = null;
   let progressJournalCompactions = 0;
   let progressJournalAppendFailures = 0;
+  let progressJournalBatchWrites = 0;
+  let progressJournalFsyncs = 0;
+  let progressJournalBatchEntries = 0;
+  let progressJournalMaxBatchEntries = 0;
   const flushWaiters = [];
 
   const SNAPSHOT_KEEP = 8;
@@ -324,17 +328,25 @@ function createSyncStateService(options = {}) {
   }
 
 
-  async function appendJournalLine(entry) {
-    const line = `${JSON.stringify(entry)}\n`;
+  async function appendJournalBatchLines(entries) {
+    const list = Array.isArray(entries) ? entries.filter((entry) => entry && typeof entry === 'object') : [];
+    if (!list.length) return { entries:0, bytes:0 };
+    const payload = list.map((entry) => `${JSON.stringify(entry)}\n`).join('');
+    const bytes = Buffer.byteLength(payload);
     const handle = await openProgressJournalNoFollow('append');
     try {
-      await handle.writeFile(line, 'utf8');
+      await handle.writeFile(payload, 'utf8');
       await handle.sync();
+      progressJournalFsyncs += 1;
     } finally {
       await handle.close();
     }
-    progressJournalEntries += 1;
-    progressJournalBytes += Buffer.byteLength(line);
+    progressJournalEntries += list.length;
+    progressJournalBytes += bytes;
+    progressJournalBatchWrites += 1;
+    progressJournalBatchEntries += list.length;
+    progressJournalMaxBatchEntries = Math.max(progressJournalMaxBatchEntries, list.length);
+    return { entries:list.length, bytes };
   }
 
   async function truncateProgressJournal() {
@@ -368,27 +380,39 @@ function createSyncStateService(options = {}) {
     return operation;
   }
 
-  function appendProgressJournal(entry, applyMutation) {
+  function appendProgressJournalBatch(items) {
     if (stopped) return Promise.reject(Object.assign(new Error('sync state service is stopped'), { code:'SYNC_STATE_STOPPED' }));
-    if (!entry || typeof entry !== 'object' || typeof applyMutation !== 'function') {
-      return Promise.reject(Object.assign(new Error('invalid progress journal mutation'), { code:'PROGRESS_JOURNAL_INVALID' }));
+    const list = Array.isArray(items) ? items : [];
+    if (!list.length || list.some((item) => !item || typeof item.entry !== 'object' || typeof item.applyMutation !== 'function')) {
+      return Promise.reject(Object.assign(new Error('invalid progress journal batch'), { code:'PROGRESS_JOURNAL_INVALID' }));
     }
     const operation = progressJournalTail.catch(() => {}).then(async () => {
       try {
-        await appendJournalLine(entry);
+        await appendJournalBatchLines(list.map((item) => item.entry));
       } catch (error) {
-        progressJournalAppendFailures += 1;
+        progressJournalAppendFailures += list.length;
         throw error;
       }
-      const result = applyMutation();
+      const results = [];
+      for (const item of list) results.push(item.applyMutation());
       if (progressJournalEntries >= Math.max(8, Number(progressJournalCompactEntries) || 128)
         || progressJournalBytes >= Math.max(65536, Number(progressJournalCompactBytes) || (1024 * 1024))) {
         scheduleProgressJournalCompaction();
       }
-      return { result, persisted:true, persistence:'progress-journal', pass:V675_PROGRESS_JOURNAL_PASS };
+      return { results, persisted:true, persistence:'progress-journal', pass:V675_PROGRESS_JOURNAL_PASS, batchSize:list.length };
     });
     progressJournalTail = operation.catch(() => {});
     return operation;
+  }
+
+  function appendProgressJournal(entry, applyMutation) {
+    return appendProgressJournalBatch([{ entry, applyMutation }]).then((result) => ({
+      result: result.results[0],
+      persisted: result.persisted,
+      persistence: result.persistence,
+      pass: result.pass,
+      batchSize:1
+    }));
   }
 
 
@@ -487,6 +511,10 @@ function createSyncStateService(options = {}) {
         replayErrors:progressJournalReplayErrors,
         compactions:progressJournalCompactions,
         appendFailures:progressJournalAppendFailures,
+        batchWrites:progressJournalBatchWrites,
+        fsyncs:progressJournalFsyncs,
+        batchedEntries:progressJournalBatchEntries,
+        maxBatchEntries:progressJournalMaxBatchEntries,
         compactScheduled:!!progressJournalCompactTimer
       },
       stateJournal: {
@@ -499,6 +527,10 @@ function createSyncStateService(options = {}) {
         replayErrors:progressJournalReplayErrors,
         compactions:progressJournalCompactions,
         appendFailures:progressJournalAppendFailures,
+        batchWrites:progressJournalBatchWrites,
+        fsyncs:progressJournalFsyncs,
+        batchedEntries:progressJournalBatchEntries,
+        maxBatchEntries:progressJournalMaxBatchEntries,
         compactScheduled:!!progressJournalCompactTimer
       },
       timers: {
@@ -531,6 +563,7 @@ function createSyncStateService(options = {}) {
     flush,
     flushAndWait,
     appendProgressJournal,
+    appendProgressJournalBatch,
     appendStateJournal,
     compactProgressJournal,
     close,

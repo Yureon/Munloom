@@ -1,9 +1,18 @@
 (function(global){
   'use strict';
-  var PASS = 'v740-owner-themed-dialog-bridge-pass';
+  var PASS = 'v770-owner-dialog-runtime-module-version-pass';
   var modulePromise = null;
+  var scriptNode = document.currentScript;
+  var moduleUrl = '/scripts/rebuild/features/ui/dialog-prompts.mjs';
+  try {
+    var scriptUrl = scriptNode && scriptNode.src ? new URL(scriptNode.src, global.location && global.location.href || undefined) : null;
+    var requestedBuild = scriptUrl && scriptUrl.searchParams.get('v');
+    if (/^rebuild-v\d+$/.test(String(requestedBuild || ''))) moduleUrl += '?v=' + encodeURIComponent(requestedBuild);
+  } catch (_error) {}
   function load(){
-    if (!modulePromise) modulePromise = import('/scripts/rebuild/features/ui/dialog-prompts.mjs?v=rebuild-v745');
+    if (!modulePromise) {
+      modulePromise = import(moduleUrl).catch(function(error){ modulePromise = null; throw error; });
+    }
     return modulePromise;
   }
   function confirm(options){ return load().then(function(mod){ return mod.showConfirmDialog(options || {}); }); }

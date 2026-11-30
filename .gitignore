@@ -1,27 +1,25 @@
-# Runtime / secrets
 .env
 .env.*
 !.env.example
+**/.env
+**/.env.*
+!**/.env.example
+.install-pending
+node_modules/
 data/
-library/
+target/
 *.log
-npm-debug.log*
-
-# User and auth material if copied outside data/ by mistake
-accounts.json
-sessions.json
-signup-codes.json
-metadata-browser-profiles/
-
-# Local cache / generated runtime files
-content-cache/
+*.zip
+*.tmp
 .cache/
 coverage/
-node_modules/
+.compose-build.json
+.bundle-stage-*/
+.bundle-move-*/
+.bundles-backup-*/
+frontend-build-receipt.json.tmp-*
 .DS_Store
-Thumbs.db
 
-# Local package outputs
-*.zip
-*.zip.sha256
-
+# Unapproved dependency refresh staging records (pending marker intentionally NOT ignored)
+dependency-refresh-plan.json
+dependency-regression-report.json

@@ -1,5 +1,7 @@
-const { ensurePlainObject, isSafeRecordKey, firstDefined, sanitizeTextValue, clampNumber } = require('./state-normalizer-core');
+const { ensurePlainObject, isSafeRecordKey, firstDefined, sanitizeTextValue, clampNumber, normalizeComicHalfCursor } = require('./state-normalizer-core');
+const {sanitizeLibraryId}=require('../utils/library-identifiers');
 
+const {normalizeChapterAnchor}=require('./chapter-anchor-normalizer');
 const PROGRESS_RETENTION_PASS = 'v671-progress-recency-retention-pass';
 const V675_PROGRESS_INCREMENTAL_MERGE_PASS = 'v675-progress-incremental-merge-pass';
 const PROGRESS_RUNTIME_META = Symbol('progressRuntimeMeta');
@@ -30,12 +32,13 @@ function positionTimestamp(value) {
 
 function normalizeProgressSnapshotInput(input, fallbackNovelId, fallbackEpisodeId) {
   if (!ensurePlainObject(input)) return null;
-  const novelId = sanitizeTextValue(input.novelId || fallbackNovelId, 160, '');
+  const novelId = sanitizeLibraryId(input.novelId || fallbackNovelId);
   if (!novelId) return null;
   const episodeIdRaw = input.episodeId == null || input.episodeId === '' || input.episodeId === 'single'
     ? (fallbackEpisodeId == null || fallbackEpisodeId === '' || fallbackEpisodeId === 'single' ? null : fallbackEpisodeId)
     : input.episodeId;
-  const episodeId = episodeIdRaw == null ? null : sanitizeTextValue(episodeIdRaw, 160, '');
+  const episodeId = episodeIdRaw == null ? null : sanitizeLibraryId(episodeIdRaw);
+  if(episodeIdRaw!=null && !episodeId)return null;
 
   const snap = {
     novelId,
@@ -65,7 +68,7 @@ function normalizeProgressSnapshotInput(input, fallbackNovelId, fallbackEpisodeI
   if (Number.isFinite(Number(input.episodeDocumentRatio))) {
     snap.episodeDocumentRatio = clampNumber(input.episodeDocumentRatio, 0, 1, snap.documentRatio ?? snap.ratio);
   }
-  if (Number.isFinite(Number(input.fileCharIndex))) {
+  if (input.fileCharIndex != null && input.fileCharIndex !== '' && Number.isFinite(Number(input.fileCharIndex))) {
     snap.fileCharIndex = Math.max(0, Math.floor(clampNumber(input.fileCharIndex, 0, 1000000000, 0)));
   }
   const coordinatePolicyPass = sanitizeTextValue(input.coordinatePolicyPass, 120, '');
@@ -73,6 +76,18 @@ function normalizeProgressSnapshotInput(input, fallbackNovelId, fallbackEpisodeI
   const progressCoordinateScopeFixPass = sanitizeTextValue(input.progressCoordinateScopeFixPass, 120, '');
   if (progressCoordinateScopeFixPass) snap.progressCoordinateScopeFixPass = progressCoordinateScopeFixPass;
 
+  const comicHalfCursor=normalizeComicHalfCursor(input.comicHalfCursor);
+  if(comicHalfCursor)snap.comicHalfCursor=comicHalfCursor;
+  if(Number.isSafeInteger(input.serverProgressVersion)&&input.serverProgressVersion>0){
+    snap.serverProgressVersion=input.serverProgressVersion;
+    if(/^[a-f0-9]{32}$/u.test(String(input.progressMutationId||'')))snap.progressMutationId=input.progressMutationId;
+  }
+  if(/^[a-f0-9]{32}$/u.test(String(input.progressWriterId||'')) && Number.isSafeInteger(input.progressWriterSequence) && input.progressWriterSequence>0){
+    snap.progressWriterId=input.progressWriterId;
+    snap.progressWriterSequence=input.progressWriterSequence;
+  }
+  const chapterAnchor=normalizeChapterAnchor(input.chapterAnchor);
+  if(chapterAnchor && /^[a-f0-9]{64}$/u.test(String(input.workKey || ''))) {snap.chapterAnchor=chapterAnchor;snap.workKey=input.workKey;}
   return snap;
 }
 
@@ -102,6 +117,13 @@ function normalizeProgressStateInput(input) {
   };
   if (!ensurePlainObject(input)) return out;
 
+  if(ensurePlainObject(input.workAnchors)) {
+    out.workAnchors={};
+    for(const [key,value] of boundedRecentEntries(input.workAnchors,10000,snapshotTimestamp)) {
+      const snap=normalizeProgressSnapshotInput(value,null,null);
+      if(snap?.chapterAnchor && snap.workKey===key)out.workAnchors[key]=snap;
+    }
+  }
   const lastRead = normalizeProgressSnapshotInput(input.lastRead, null, null);
   if (lastRead) out.lastRead = lastRead;
 
@@ -145,6 +167,7 @@ function ensureProgressRuntimeMeta(progress) {
     meta = {
       byNovel:Object.keys(progress.byNovel || {}).length,
       readMeta:Object.keys(progress.readMeta || {}).length,
+      workAnchors:Object.keys(progress.workAnchors || {}).length,
       positions:Object.keys(progress.positions || {}).length
     };
     try { Object.defineProperty(progress, PROGRESS_RUNTIME_META, { value:meta, enumerable:false, configurable:true }); }
@@ -183,7 +206,7 @@ function mergeProgressSnapshotDeltaIncremental(progressInput, snapshotInput, rou
   if (!ensurePlainObject(progress.byNovel)) progress.byNovel = {};
   if (!ensurePlainObject(progress.readMeta)) progress.readMeta = {};
   if (!ensurePlainObject(progress.positions)) progress.positions = {};
-  const routeId = sanitizeTextValue(routeNovelId, 160, '');
+  const routeId = sanitizeLibraryId(routeNovelId);
   const snapshot = normalizeProgressSnapshotInput(snapshotInput, routeId, snapshotInput && snapshotInput.episodeId);
   if (!snapshot || !routeId || snapshot.novelId !== routeId || !isSafeRecordKey(routeId)) return null;
   const episodeKey = snapshot.episodeId || 'single';
@@ -198,6 +221,11 @@ function mergeProgressSnapshotDeltaIncremental(progressInput, snapshotInput, rou
   );
   const meta = ensureProgressRuntimeMeta(progress);
   progress.lastRead = snapshot;
+  if(snapshot.chapterAnchor && snapshot.workKey) {
+    if(!ensurePlainObject(progress.workAnchors))progress.workAnchors={};
+    touchRecord(progress.workAnchors,snapshot.workKey,snapshot,meta,'workAnchors');
+    pruneRecordByInsertion(progress.workAnchors,10000,meta,'workAnchors',[snapshot.workKey]);
+  }
   touchRecord(progress.byNovel, snapshot.novelId, snapshot, meta, 'byNovel');
   if (isSafeRecordKey(readMetaKey)) touchRecord(progress.readMeta, readMetaKey, { ...snapshot, documentRatio:localDocumentRatio }, meta, 'readMeta');
   if (isSafeRecordKey(basePositionKey)) {
@@ -218,7 +246,7 @@ function mergeProgressSnapshotDeltaIncremental(progressInput, snapshotInput, rou
 
 function mergeProgressSnapshotDelta(progressInput, snapshotInput, routeNovelId = '') {
   const progress = normalizeProgressStateInput(progressInput);
-  const routeId = sanitizeTextValue(routeNovelId, 160, '');
+  const routeId = sanitizeLibraryId(routeNovelId);
   const snapshot = normalizeProgressSnapshotInput(snapshotInput, routeId, snapshotInput && snapshotInput.episodeId);
   if (!snapshot || !routeId || snapshot.novelId !== routeId || !isSafeRecordKey(routeId)) return null;
   const episodeKey = snapshot.episodeId || 'single';
@@ -232,6 +260,7 @@ function mergeProgressSnapshotDelta(progressInput, snapshotInput, routeNovelId =
     snapshot.ratio
   );
   progress.lastRead = snapshot;
+  if(snapshot.chapterAnchor && snapshot.workKey)progress.workAnchors={...progress.workAnchors,[snapshot.workKey]:snapshot};
   progress.byNovel[snapshot.novelId] = snapshot;
   if (isSafeRecordKey(readMetaKey)) progress.readMeta[readMetaKey] = { ...snapshot, documentRatio:localDocumentRatio };
   if (isSafeRecordKey(basePositionKey)) {

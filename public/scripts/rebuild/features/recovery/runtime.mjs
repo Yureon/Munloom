@@ -1,9 +1,11 @@
 import { createEl } from '../../core/utils.mjs';
-import { getReaderCacheCoverage, getReaderCacheDefaultPruneLimits, getReaderCacheDiagnostics, getReaderCacheStats, planReaderCachePrune } from '../reader/cache-store.mjs';
+import { getReaderCacheCoverage, getReaderCacheDefaultPruneLimits, getReaderCacheDiagnostics, getReaderCacheManagementSnapshot, getReaderCacheStats } from '../reader/cache-store.mjs';
 import { getReaderPrefetchSnapshot } from '../reader/prefetch-queue.mjs';
 import { getNetworkProfile, getOfflineRange } from '../reader/offline-status.mjs';
-import { getVirtualLayoutDiagnostics } from '../reader/virtual-layout.mjs';
+import { getVirtualLayoutDiagnosticsExport } from '../reader/virtual-layout-diagnostics-export.mjs';
+import { loadReaderManualDiagnosticsHistory } from '../reader/manual-diagnostics-storage.mjs';
 import { buildRecoverySearchCoverage, getSearchTextCacheDiagnostics } from './search-diagnostics.mjs';
+import { recordRuntimeError } from '../../core/runtime-errors.mjs';
 
 export const RECOVERY_RUNTIME_REFACTOR_PASS = 'v164-recovery-runtime-context-lazy-panel-pass';
 export const RECOVERY_CENTER_RENDER_HARDENING_PASS = 'v140-recovery-center-render-hardening';
@@ -57,7 +59,8 @@ export function mergeRecoveryContexts(...contexts) {
 }
 
 export async function buildRecoveryBaseContext(app) {
-  const cacheStats = await getReaderCacheStats();
+  loadReaderManualDiagnosticsHistory(app);
+  const cacheStats = await getReaderCacheStats(app);
   const serverStatus = await getRecoveryServerStatus(app);
   const prefetchSnapshot = getReaderPrefetchSnapshot(app);
   const queueLength = prefetchSnapshot.pending || 0;
@@ -83,7 +86,7 @@ export async function buildRecoveryBaseContext(app) {
 export async function buildRecoveryDiagnosticsContext(app, baseContext = {}) {
   const searchCoverage = app.state.current ? await buildRecoverySearchCoverage(app) : null;
   const readerCacheDiagnostics = await getReaderCacheDiagnostics(app, app.state.current);
-  const virtualDiagnostics = getVirtualLayoutDiagnostics(app);
+  const virtualDiagnostics = getVirtualLayoutDiagnosticsExport(app);
   const searchDiagnostics = getSearchTextCacheDiagnostics(app, searchCoverage);
   return mergeRecoveryContexts(baseContext, {
     searchCoverage,
@@ -94,13 +97,9 @@ export async function buildRecoveryDiagnosticsContext(app, baseContext = {}) {
 }
 
 export async function buildRecoveryCacheManagementContext(app, baseContext = {}) {
-  const readerCacheDiagnostics = await getReaderCacheDiagnostics(app, app.state.current);
   const pruneLimits = getReaderCacheDefaultPruneLimits();
-  const cachePrunePlan = await planReaderCachePrune(app, { maxEntries: pruneLimits.maxEntries, maxBytes: pruneLimits.maxBytes, protectCurrent: true, protectRadius: 8 });
-  return mergeRecoveryContexts(baseContext, {
-    readerCacheDiagnostics,
-    cachePrunePlan
-  });
+  const cache = await getReaderCacheManagementSnapshot(app,{...pruneLimits,protectCurrent:true,protectRadius:8});
+  return mergeRecoveryContexts(baseContext,cache);
 }
 
 export async function buildRecoverySearchContext(app, baseContext = {}) {
@@ -175,7 +174,7 @@ export function createRecoveryLazyPanel(app, sectionId, label, description, fact
       }
     } catch (error) {
       const message = error?.message || String(error || 'unknown error');
-      app?.state?.errors?.push?.({ area:'recovery-lazy-render', section:sectionId, message, stack:error?.stack || '', at:Date.now(), pass:RECOVERY_CENTER_LAZY_DIAGNOSTICS_PASS, refactorPass:RECOVERY_RUNTIME_REFACTOR_PASS });
+      recordRuntimeError(app, { area:'recovery-lazy-render', section:sectionId, message, stack:error?.stack || '', at:Date.now(), pass:RECOVERY_CENTER_LAZY_DIAGNOSTICS_PASS, refactorPass:RECOVERY_RUNTIME_REFACTOR_PASS });
       console.error?.('[txt-reader:rebuild] recovery lazy panel render failed', sectionId, error);
       section.dataset.recoveryLazyState = 'error';
       loadBtn.disabled = false;
@@ -214,7 +213,7 @@ export function renderRecoveryPanelSafely(app, sectionId, label, factory) {
     return factory();
   } catch (error) {
     const message = error?.message || String(error || 'unknown error');
-    app?.state?.errors?.push?.({ area:'recovery-render', section:sectionId, message, stack:error?.stack || '', at:Date.now(), pass:RECOVERY_CENTER_RENDER_HARDENING_PASS, refactorPass:RECOVERY_RUNTIME_REFACTOR_PASS });
+    recordRuntimeError(app, { area:'recovery-render', section:sectionId, message, stack:error?.stack || '', at:Date.now(), pass:RECOVERY_CENTER_RENDER_HARDENING_PASS, refactorPass:RECOVERY_RUNTIME_REFACTOR_PASS });
     console.error?.('[txt-reader:rebuild] recovery panel render failed', sectionId, error);
     return createEl('section', { class:'recovery-section recovery-panel-error', dataset:{ recoverySection:sectionId, recoveryRenderHardeningPass:RECOVERY_CENTER_RENDER_HARDENING_PASS, recoveryRuntimePass:RECOVERY_RUNTIME_REFACTOR_PASS } }, [
       createEl('div', { class:'recovery-diag-item bad' }, [

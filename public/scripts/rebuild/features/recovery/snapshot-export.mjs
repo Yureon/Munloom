@@ -1,5 +1,5 @@
 import { RECOVERY_FORMAT } from './recovery-format.mjs';
-import { getVirtualLayoutDiagnostics } from '../reader/virtual-layout.mjs';
+import { getVirtualLayoutDiagnosticsExport } from '../reader/virtual-layout-diagnostics-export.mjs';
 import { getSearchTextCacheDiagnostics } from './search-diagnostics.mjs';
 import { getRecoveryImportScopes } from './import-scope-panel.mjs';
 import { downloadRecoveryJsonFile } from './export-utils.mjs';
@@ -21,6 +21,7 @@ function buildReaderProgressDiagnostics(app) {
     totalChunks: Number.isFinite(Number(current?.totalChunks)) ? Number(current.totalChunks) : null,
     sliderProgressDiagnostic: state.lastReaderSliderProgressDiagnostic || null,
     coordinatePolicy: state.lastReaderCoordinatePolicy || null,
+    chapterJumpTiming: state.lastReaderChapterJumpTiming || null,
     safeAreaMultiFileProgress: state.lastSafeAreaMultiFileProgress || null,
     navSliderValue: app?.els?.navSlider?.value || '',
     navSliderMax: app?.els?.navSlider?.max || '',
@@ -46,7 +47,7 @@ export function buildRecoverySnapshot(app, options = {}) {
     prefs: app.state.prefs,
     novels: app.state.novels.length,
     loadedChunks: Array.from(app.state.loadedChunks.keys()),
-    virtualDiagnostics: getVirtualLayoutDiagnostics(app),
+    virtualDiagnostics: getVirtualLayoutDiagnosticsExport(app),
     readerProgressDiagnostics: buildReaderProgressDiagnostics(app),
     searchTextCacheDiagnostics: getSearchTextCacheDiagnostics(app, app.state.search?.coveragePreview || null),
     searchResults: app.state.search.results.length,

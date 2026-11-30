@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "source_publication": "blocked",
+  "image_publication": "blocked",
+  "blockers": [
+    "Vendor bundle upstream provenance and build recipe pending",
+    "Icon, translation and inline asset provenance pending",
+    "esbuild binary parent-notice relationship requires final review",
+    "Ten libvips platform packages lack standalone notices; exact source and redistribution obligations pending",
+    "New exact runtime image, Chromium and corresponding source review pending"
+  ],
+  "edition": "public-custom-providers"
+}

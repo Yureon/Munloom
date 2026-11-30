@@ -66,16 +66,40 @@ function createFontRouter({
     return Number.isFinite(ims) && Math.floor(Number(stat.mtimeMs) / 1000) <= Math.floor(ims / 1000);
   }
 
+  function fontUploadNames(req) {
+    const encoding = req.headers['x-font-header-encoding'];
+    const values = [req.headers['x-font-filename'], req.headers['x-font-family']];
+    // Older clients send an ASCII family verbatim. Decode only the explicit
+    // new wire format so names containing literal percent escapes survive.
+    if (!encoding) return {rawFilename:values[0],rawFamily:values[1]};
+    try {
+      if (encoding !== 'percent-utf8') throw new Error('unsupported encoding');
+      const decoded = values.map(value => decodeURIComponent(String(value || '')));
+      if (decoded.some(value => /[\u0000-\u001f\u007f]/.test(value))) throw new Error('invalid control character');
+      return {rawFilename:decoded[0],rawFamily:decoded[1]};
+    } catch {
+      throw Object.assign(new Error('invalid font header encoding'), {statusCode:400,code:'INVALID_FONT_HEADER_ENCODING'});
+    }
+  }
+
   router.get('/fonts', requireFontSession, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     try { return res.json(fontService.getFontListResponseAsync ? await fontService.getFontListResponseAsync(req.fontScope) : fontService.getFontListResponse(req.fontScope)); }
     catch (error) { return sendFontError(res, error); }
   });
-  router.post('/fonts/upload', requireFontSession, requireSameOrigin, requireCsrf, express.raw({ type: 'application/octet-stream', limit: '8mb' }), async (req, res) => {
+  const limitedFontBody = express.raw({ type: 'application/octet-stream', limit: '8mb' });
+  const unlimitedFontBody = express.raw({type:'application/octet-stream',limit:Number.MAX_SAFE_INTEGER});
+  function readFontBody(req,res,next) {
+    try {
+      const limits = fontService.getLimits?.(req.fontScope);
+      return (limits?.maxFileBytes === null ? unlimitedFontBody : limitedFontBody)(req,res,next);
+    } catch(error) { return sendFontError(res,error); }
+  }
+  router.post('/fonts/upload', requireFontSession, requireSameOrigin, requireCsrf, readFontBody, async (req, res) => {
     try {
       if (!checkApiWriteLimit(req, 'font-upload:' + String(req.fontScope && req.fontScope.ownerId || 'unknown'), 12, 10 * 60 * 1000)) return res.status(429).json({ success:false, error:'too many font uploads' });
       if (typeof fontService.uploadFontAsync !== 'function') throw new Error('font async mutation service is required');
-      const result = await fontService.uploadFontAsync({ scope:req.fontScope, rawFilename:req.headers['x-font-filename'], rawFamily:req.headers['x-font-family'], bodyBuffer:req.body });
+      const result = await fontService.uploadFontAsync({ scope:req.fontScope, ...fontUploadNames(req), bodyBuffer:req.body });
       appendAudit(req, 'font.upload', { filename:result.filename, family:result.family, ownerId:req.fontScope && req.fontScope.ownerId }, { size:result.size, userScoped:!!(result.scope && result.scope.userScoped) });
       return res.json({ ...result, uploadPass: TXT_READER_MULTI_USER_FONT_UPLOAD_PASS });
     } catch (error) { return sendFontError(res, error); }

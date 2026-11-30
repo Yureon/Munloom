@@ -1,3 +1,4 @@
+import {getUiLocale} from '../../core/ui-locale.mjs';
 import { createEl, formatBytes } from '../../core/utils.mjs';
 import { formatSearchCoverageSummary } from './search-diagnostics.mjs';
 import { buildReaderManualDiagnosticsTrendBundle } from '../reader/manual-diagnostics-snapshot.mjs';
@@ -17,7 +18,7 @@ function formatRelativeTime(ts) {
   if (diff < 60_000) return '방금';
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}분 전`;
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}시간 전`;
-  return new Date(value).toLocaleString();
+  return new Date(value).toLocaleString(getUiLocale());
 }
 
 export function updateRecoveryCards(app, info = {}) {

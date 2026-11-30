@@ -9,6 +9,9 @@ export function handleSearchRetrybarClick(app, ev, handlers = {}) {
   }
   const chunk = Math.max(1, Math.round(Number(target.dataset.chunk) || 0));
   const kind = target.dataset.retryKind === 'failed' ? 'failed' : 'missing';
-  if (!chunk) return;
-  handlers.retrySearchChunks?.(app, kind, [chunk]);
+  let retryTarget = chunk;
+  if (target.dataset.retryTarget) {
+    try { retryTarget = JSON.parse(target.dataset.retryTarget); } catch { return; }
+  }
+  handlers.retrySearchChunks?.(app, kind, [retryTarget]);
 }

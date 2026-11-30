@@ -104,9 +104,9 @@
 .admin-section[data-admin-section="users"] .folder-picker{max-height:300px;min-height:190px;padding:8px;overflow:auto}
 .admin-section[data-admin-section="users"] .folder-line{display:grid;grid-template-columns:auto minmax(0,1fr);grid-auto-rows:auto;column-gap:8px;row-gap:2px;align-items:start;min-width:0;max-width:100%}
 .admin-section[data-admin-section="users"] .folder-line input{grid-column:1;grid-row:1 / span 2;margin-top:3px}
-.admin-section[data-admin-section="users"] .folder-line span{grid-column:2;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.35}
-.admin-section[data-admin-section="users"] .folder-line .muted{grid-column:2;white-space:normal}
-.admin-section[data-admin-section="users"] .folder-line.folder-depth-0{padding-left:6px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-1{padding-left:12px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-2{padding-left:18px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-3{padding-left:24px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-4{padding-left:30px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-5{padding-left:36px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-6{padding-left:42px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-7{padding-left:48px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-8{padding-left:54px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-9{padding-left:60px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-10{padding-left:66px}
+
+
+.admin-section[data-admin-section="users"] .folder-line.folder-depth-1{padding-left:12px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-2{padding-left:18px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-3{padding-left:24px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-4{padding-left:30px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-5{padding-left:36px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-6{padding-left:42px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-7{padding-left:48px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-8{padding-left:54px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-9{padding-left:60px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-10{padding-left:66px}
 @media(max-width:719px){.admin-section[data-admin-section="users"]{overflow-x:visible;padding-bottom:0}.admin-section[data-admin-section="users"] .user-management-layout{display:block;min-width:0}.admin-section[data-admin-section="users"] .user-create-card,.admin-section[data-admin-section="users"] .user-list-card,.admin-section[data-admin-section="users"] .user-edit-card{margin-bottom:14px}.admin-section[data-admin-section="users"] #create-form,.admin-section[data-admin-section="users"] #edit-form{display:block}.admin-section[data-admin-section="users"] #create-form>.field,.admin-section[data-admin-section="users"] #edit-form>.field,.admin-section[data-admin-section="users"] #create-form .permission-grid>.field,.admin-section[data-admin-section="users"] #edit-form .permission-grid>.field{display:grid;grid-template-columns:1fr;margin:0 0 12px}.admin-section[data-admin-section="users"] #create-form>.field>label,.admin-section[data-admin-section="users"] #edit-form>.field>label,.admin-section[data-admin-section="users"] #create-form .permission-grid>.field>label,.admin-section[data-admin-section="users"] #edit-form .permission-grid>.field>label,.admin-section[data-admin-section="users"] #create-form>.field>input,.admin-section[data-admin-section="users"] #create-form>.field>select,.admin-section[data-admin-section="users"] #create-form>.field>textarea,.admin-section[data-admin-section="users"] #create-form>.field>.folder-picker,.admin-section[data-admin-section="users"] #create-form>.field>.selection-summary,.admin-section[data-admin-section="users"] #edit-form>.field>input,.admin-section[data-admin-section="users"] #edit-form>.field>select,.admin-section[data-admin-section="users"] #edit-form>.field>textarea,.admin-section[data-admin-section="users"] #edit-form>.field>.folder-picker,.admin-section[data-admin-section="users"] #edit-form>.field>.selection-summary,.admin-section[data-admin-section="users"] #create-form .permission-grid>.field>input,.admin-section[data-admin-section="users"] #create-form .permission-grid>.field>textarea,.admin-section[data-admin-section="users"] #create-form .permission-grid>.field>.folder-picker,.admin-section[data-admin-section="users"] #create-form .permission-grid>.field>.selection-summary,.admin-section[data-admin-section="users"] #edit-form .permission-grid>.field>input,.admin-section[data-admin-section="users"] #edit-form .permission-grid>.field>textarea,.admin-section[data-admin-section="users"] #edit-form .permission-grid>.field>.folder-picker,.admin-section[data-admin-section="users"] #edit-form .permission-grid>.field>.selection-summary,.admin-section[data-admin-section="users"] #create-form>.field>p,.admin-section[data-admin-section="users"] #edit-form>.field>p,.admin-section[data-admin-section="users"] #create-form .permission-grid>.field>p,.admin-section[data-admin-section="users"] #edit-form .permission-grid>.field>p{grid-column:1}.admin-section[data-admin-section="users"] .folder-picker{max-height:240px;min-height:150px}}
 
 
@@ -187,7 +187,7 @@
 /* v501 user management forced three-panel row redesign.
    The user-management tab must remain 사용자 생성 | 사용자 목록 | 사용자 편집 horizontally.
    Narrow viewports use horizontal scroll, not a vertical fallback. */
-.admin-users-page main{max-width:none;width:100%}
+
 .admin-section[data-admin-section="users"]{overflow-x:auto;max-width:100%;padding-bottom:14px}
 .admin-section[data-admin-section="users"] .user-management-layout{display:flex!important;flex-flow:row nowrap!important;grid-template-columns:none!important;grid-template-areas:none!important;align-items:flex-start!important;gap:14px;min-width:1510px;width:max-content;max-width:none}
 .admin-section[data-admin-section="users"] .user-create-card{order:1;grid-area:auto!important;flex:0 0 500px;min-width:500px;max-width:500px}
@@ -211,10 +211,10 @@
 .admin-section[data-admin-section="users"] .user-create-card .mutation-panel .folder-picker{min-height:150px;max-height:210px}
 .admin-section[data-admin-section="users"] .user-edit-card .folder-picker{min-height:210px;max-height:300px}
 .admin-section[data-admin-section="users"] .user-edit-card .mutation-panel .folder-picker{min-height:142px;max-height:204px}
-.admin-section[data-admin-section="users"] .folder-line{display:grid!important;grid-template-columns:auto minmax(0,1fr);grid-auto-rows:auto;column-gap:8px;row-gap:2px;align-items:start;min-width:0;max-width:100%}
-.admin-section[data-admin-section="users"] .folder-line input{grid-column:1;grid-row:1 / span 2;margin-top:3px;width:auto}
-.admin-section[data-admin-section="users"] .folder-line span{grid-column:2;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.35}
-.admin-section[data-admin-section="users"] .folder-line .muted{grid-column:2;white-space:normal}
+
+
+
+
 .admin-section[data-admin-section="users"] .folder-line.folder-depth-0{padding-left:6px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-1{padding-left:10px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-2{padding-left:14px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-3{padding-left:18px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-4{padding-left:22px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-5{padding-left:26px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-6{padding-left:30px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-7{padding-left:34px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-8{padding-left:38px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-9{padding-left:42px}.admin-section[data-admin-section="users"] .folder-line.folder-depth-10{padding-left:46px}
 .admin-section[data-admin-section="users"] .compact-user-list{display:grid;gap:8px;max-height:calc(100dvh - 240px);overflow:auto;padding-right:2px}
 .admin-section[data-admin-section="users"] .compact-user-list .user-row{display:grid!important;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"identity actions" "meta meta";gap:8px;align-items:start;padding:10px}
@@ -416,7 +416,7 @@
 .user-form-sticky-actions{position:sticky;bottom:max(10px,env(safe-area-inset-bottom));z-index:12;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;padding:10px 12px;border:1px solid color-mix(in srgb,var(--accent) 28%,var(--border));border-radius:14px;background:color-mix(in srgb,var(--panel) 92%,transparent);box-shadow:0 14px 38px rgba(0,0,0,.34);backdrop-filter:blur(14px)}
 .user-form-change-summary{min-width:0;color:var(--muted);font-size:.76rem;line-height:1.45;overflow-wrap:anywhere}
 .user-form-sticky-actions>button.primary{min-height:44px}
-.folder-picker[data-lazy-picker-pending="true"]{min-height:72px;place-items:center}.folder-picker[data-lazy-picker-pending="true"]:empty::before{content:"단계를 열면 폴더 목록을 불러옵니다.";color:var(--muted);font-size:.78rem}
+.folder-picker[data-lazy-picker-pending="true"]{min-height:72px;place-items:center}.folder-picker[data-lazy-picker-pending="true"]:empty::before{content:var(--i18n-folder-hint,"단계를 열면 폴더 목록을 불러옵니다.");color:var(--muted);font-size:.78rem}
 @media(max-width:700px){.user-panel-form[data-v596-workflow="true"]{padding-bottom:112px}.user-form-step-summary{grid-template-columns:30px minmax(0,1fr);min-height:70px}.user-form-step-state{grid-column:2}.user-form-step-body{padding:0 11px 12px}.user-form-sticky-actions{grid-template-columns:1fr;gap:8px;bottom:max(6px,env(safe-area-inset-bottom));border-radius:13px}.user-form-sticky-actions>button{width:100%;min-height:46px}.user-form-change-summary{text-align:center}.edit-subsections{grid-template-columns:1fr}}
 .user-form-secondary-actions{padding-top:4px}.user-form-secondary-actions button{min-height:40px}
 
@@ -537,7 +537,7 @@
 .folder-explorer-parent,.folder-explorer-row .folder-line-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:.74rem}
 @media(max-width:760px){.folder-explorer-head,.folder-explorer-row{grid-template-columns:42px minmax(160px,1fr) minmax(120px,.8fr);min-width:500px}.folder-explorer-head span:nth-child(4),.folder-explorer-row .folder-line-meta{display:none}}
 
-.owner-metadata-priority::after{content:"숫자가 작을수록 먼저";display:block;margin-top:3px;color:var(--muted);font-size:.65rem;font-weight:650}
+.owner-metadata-priority::after{content:var(--i18n-priority-hint,"숫자가 작을수록 먼저");display:block;margin-top:3px;color:var(--muted);font-size:.65rem;font-weight:650}
 
 /* rebuild-v644: metadata/content similarity review and representative selection */
 .library-cleanup-options .checkline small{margin-left:auto;color:var(--muted);font-size:.68rem;font-weight:700}
@@ -929,7 +929,7 @@
   .library-cleanup-similarity-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}
 }
 @media (max-width:360px){
-  .admin-users-page [data-folder-permission-row="true"]{padding-inline:8px!important;gap-inline:8px!important}
+  .admin-users-page [data-folder-permission-row="true"]{padding-inline:8px!important;column-gap:8px!important}
   .library-cleanup-similarity-grid{grid-template-columns:1fr!important}
 }
 
@@ -1259,3 +1259,126 @@
 /* v765: make unsaved owner metadata provider edits visible before refresh/navigation. */
 .owner-metadata-provider-card.is-dirty{border-color:color-mix(in srgb,var(--warning,#f59e0b) 58%,var(--border));box-shadow:0 0 0 1px color-mix(in srgb,var(--warning,#f59e0b) 28%,transparent),0 10px 28px rgba(0,0,0,.12)}
 .owner-metadata-dirty-badge{justify-self:end;align-self:start;padding:4px 8px;border-radius:999px;background:color-mix(in srgb,var(--warning,#f59e0b) 20%,var(--panel2));border:1px solid color-mix(in srgb,var(--warning,#f59e0b) 48%,var(--border));font:800 10px/1 var(--font-ui);color:var(--text)}
+
+/* v774: owner-configurable provider title normalization. */
+.owner-metadata-title-normalization-editor{display:grid;gap:12px;padding:13px;border:1px solid color-mix(in srgb,var(--accent) 16%,var(--border));border-radius:14px;background:color-mix(in srgb,var(--panel2) 96%,var(--accent) 4%)}
+.owner-metadata-title-normalization-editor>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;font-weight:800;list-style-position:inside}
+.owner-metadata-normalization-summary{font-size:11px;color:var(--muted);font-weight:700;text-align:right}
+.owner-metadata-title-normalization-editor[open]>summary{margin-bottom:2px}
+.owner-metadata-normalization-enabled{min-height:44px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--panel)}
+.owner-metadata-normalization-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.owner-metadata-normalization-grid label{display:grid;gap:6px;min-width:0;font-size:12px;font-weight:700;color:var(--muted)}
+.owner-metadata-normalization-grid textarea{box-sizing:border-box;width:100%;min-height:148px;resize:vertical;padding:10px 11px;border:1px solid var(--border);border-radius:10px;background:var(--panel);color:var(--text);font:inherit;line-height:1.45}
+.owner-metadata-normalization-grid textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.owner-metadata-normalization-grid small{font-size:11px;line-height:1.45;color:var(--muted)}
+.owner-metadata-normalization-actions{justify-content:flex-start}
+@media(max-width:680px){.owner-metadata-normalization-grid{grid-template-columns:1fr}.owner-metadata-normalization-actions{display:grid}.owner-metadata-normalization-actions button{width:100%;min-height:44px}.owner-metadata-title-normalization-editor>summary{align-items:flex-start;flex-direction:column}.owner-metadata-normalization-summary{text-align:left}}
+
+
+/* v857 runtime health diagnostics horizontal card layout fix. */
+.diagnostics-output>.diagnostics-runtime-health{grid-column:1/-1}
+.diagnostics-runtime-health .diagnostics-table-wrap{max-height:none;overflow-x:auto;overflow-y:visible}
+.diagnostics-runtime-health table{min-width:760px}
+.diagnostics-runtime-health tbody th{width:180px;white-space:nowrap}
+.diagnostics-runtime-health td:nth-child(2){width:250px;white-space:nowrap}
+.diagnostics-runtime-health td:nth-child(3){min-width:260px}
+.diagnostics-runtime-warnings{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:8px;margin-top:10px}
+.diagnostics-runtime-warnings p{margin:0;padding:8px 10px;border-radius:9px}
+@media(max-width:719px){.diagnostics-runtime-health table{min-width:680px}.diagnostics-runtime-warnings{grid-template-columns:1fr}}
+
+/* v858 runtime memory-attribution table remains horizontal and bounded. */
+.site-notice-editor{max-width:720px}
+.site-notice-editor form{display:grid;gap:10px;margin-top:18px}
+.site-notice-editor input:not([type="checkbox"]),.site-notice-editor textarea{width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--panel,#151a21);color:var(--text);font:inherit}
+.site-notice-editor textarea{resize:vertical;min-height:130px}
+.site-notice-editor .checkline{display:flex;align-items:center;gap:8px}
+.diagnostics-runtime-attribution{margin-top:12px;padding-top:10px;border-top:1px solid var(--border)}
+.diagnostics-runtime-attribution h4{margin:0 0 4px;font-size:13px}
+.diagnostics-runtime-attribution .diagnostics-table-wrap{max-height:280px;overflow:auto}
+.diagnostics-runtime-attribution table{min-width:820px}
+.diagnostics-runtime-attribution th:nth-child(1){width:120px}
+.diagnostics-runtime-attribution td:nth-child(3),.diagnostics-runtime-attribution td:nth-child(4),.diagnostics-runtime-attribution td:nth-child(5),.diagnostics-runtime-attribution td:nth-child(6){white-space:nowrap}
+
+/* v969: guided custom provider setup and text-only extraction preview. */
+.owner-provider-start-guide{display:grid;gap:10px;padding:16px;margin:0 0 18px;border:1px solid var(--border);border-radius:14px;background:var(--panel2);line-height:1.65}
+.owner-provider-start-guide p,.owner-provider-step p{margin:0}.owner-provider-start-guide ol,.owner-provider-selector-help ol{margin:0;padding-left:22px}.owner-provider-start-guide button{justify-self:start}
+.owner-provider-step{min-width:0;margin:0;padding:16px;border:1px solid var(--border);border-radius:14px;display:grid;gap:14px}.owner-provider-step legend{padding:0 8px;font-weight:800;color:var(--text)}
+.owner-provider-step label small{font-size:12px;line-height:1.6;color:var(--muted);font-weight:400}.owner-provider-part-title{margin:0;font-size:14px}.owner-provider-step .owner-metadata-selector-grid{padding:0}
+.owner-provider-step>.owner-metadata-selector-details .owner-metadata-selector-grid,.owner-provider-step>.owner-metadata-selector-details .owner-metadata-definition-grid{padding:14px}.owner-provider-step>.owner-metadata-selector-details>p{padding:14px 14px 0}
+.owner-provider-url-builder,.owner-provider-selector-help{padding:12px;border:1px solid var(--border);border-radius:10px;line-height:1.6}.owner-provider-url-builder summary,.owner-provider-selector-help summary{cursor:pointer;font-weight:700}.owner-provider-url-builder[open],.owner-provider-selector-help[open]{display:grid;gap:10px}.owner-provider-url-builder label{display:grid;gap:5px}
+.owner-provider-step input,.owner-provider-step textarea{box-sizing:border-box;width:100%;min-width:0}.owner-provider-step textarea{resize:vertical;min-height:120px;font:inherit;font-size:12px;line-height:1.65;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text)}
+.owner-provider-step [aria-invalid="true"]{border-color:var(--danger,#cb5464);outline:1px solid var(--danger,#cb5464)}
+.owner-provider-preview-result{min-width:0;display:grid;gap:12px;padding:14px;border:1px solid var(--border);border-radius:12px;background:var(--panel2);line-height:1.6}.owner-provider-preview-result:focus{outline:2px solid var(--accent);outline-offset:2px}
+.owner-provider-preview-data{max-width:100%;margin:0;padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:12px;line-height:1.65;background:var(--bg);color:var(--text);border-radius:8px}.owner-provider-url{overflow-wrap:anywhere;font-size:12px}.owner-provider-issues{margin:0;padding-left:20px;font-size:12px}.owner-provider-issues li+li{margin-top:6px}
+.owner-provider-match-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px}.owner-provider-match-table th,.owner-provider-match-table td{padding:7px 6px;border-bottom:1px solid var(--border);text-align:left;overflow-wrap:anywhere}.owner-provider-match-table th:last-child,.owner-provider-match-table td:last-child{width:70px;text-align:right}
+.owner-provider-enable{display:flex;align-items:center;gap:8px;font-weight:700}.owner-provider-enable input{width:18px;height:18px;flex:none}
+@media(max-width:680px){.owner-provider-step,.owner-provider-start-guide{padding:12px}.owner-provider-step .actions{display:grid}.owner-provider-step .actions button{width:100%}.owner-provider-step>.owner-metadata-selector-details .owner-metadata-selector-grid,.owner-provider-step>.owner-metadata-selector-details .owner-metadata-definition-grid{padding:12px}}
+
+/* English generated labels. */
+:root[data-site-language="en"] .folder-picker[data-lazy-picker-pending="true"]:empty::before{content:"Open this step to load folders."}:root[data-site-language="en"] .owner-metadata-priority::after{content:"Lower numbers first"}
+
+/* v972: localized labels reuse existing selectors. */
+:root:lang(ja){--i18n-folder-hint:"セクションを開くとフォルダー一覧を読み込みます。";--i18n-priority-hint:"数値が小さいほど優先";}
+:root:lang(zh-cn){--i18n-folder-hint:"展开此部分后加载文件夹列表。";--i18n-priority-hint:"数字越小越优先";}
+:root:lang(zh-tw){--i18n-folder-hint:"展開此區段後載入資料夾清單。";--i18n-priority-hint:"數字越小越優先";}
+
+.library-cleanup-policy-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}.library-cleanup-policy-controls label{display:grid;gap:6px;min-width:0}.library-cleanup-policy-controls select{width:100%;max-width:100%;min-height:40px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px}@media(max-width:620px){.library-cleanup-policy-controls{grid-template-columns:1fr}}
+
+.feature-permission-groups{display:grid;gap:18px;min-width:0}.feature-permission-group{min-width:0}.feature-permission-group h3{margin:0 0 12px}.feature-permission-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px;border:0;margin:12px 0 0;padding:0;min-width:0}.feature-permission-options>.user-form-row-access,.feature-permission-options>.access-picker-panel,.feature-permission-options>.user-mutation-row{grid-column:1/-1;min-width:0}.feature-permission-toggle{display:flex!important;align-items:center;gap:10px;min-height:44px;overflow-wrap:anywhere}.feature-permission-toggle input{appearance:auto!important;flex:0 0 auto;width:20px!important;height:20px!important;accent-color:var(--accent,#4f83ff)}.feature-permission-options:disabled{opacity:.55}.feature-permission-master{font-weight:600}
+.admin-section[data-admin-section="users"] .feature-permission-group .field>select.access-mode-native-select{width:1px!important;max-width:1px!important;min-width:0!important}
+.feature-permission-options>legend.sr-only{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important}
+.feature-permission-scope{grid-column:1/-1;min-width:0;border-top:1px solid var(--border,rgba(128,128,128,.25));padding-top:16px}.feature-permission-scope>h4{margin:0 0 10px;font-size:1rem}.feature-permission-scope>.muted{line-height:1.6}.feature-permission-scope .feature-permission-options{margin-top:10px}
+
+/* v1028 Owner readable runtime diagnostics dashboard */
+.owner-health-dashboard{border:1px solid var(--border);border-radius:16px;padding:16px;background:var(--panel2)}
+.owner-health-head{display:flex;justify-content:space-between;align-items:start;gap:14px;margin-bottom:12px}
+.owner-health-head h3{font-size:17px;margin:0 0 6px}.owner-health-head p{margin:0;line-height:1.6}
+.owner-health-copy{flex:0 0 auto;min-height:38px}
+.owner-health-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(172px,1fr));gap:9px;margin:12px 0}
+.owner-health-metric{display:flex;flex-direction:column;gap:6px;min-width:0;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--panel)}
+.owner-health-metric>span{font-size:11px;font-weight:800;color:var(--muted)}
+.owner-health-metric>strong{font-size:19px;line-height:1.4;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.owner-health-metric>small{font-size:11px;line-height:1.4;color:var(--muted);overflow-wrap:anywhere}
+.owner-health-metric.is-warn{border-color:rgba(251,191,36,.55)}
+.owner-health-metric.is-note{border-color:rgba(100,160,230,.4)}
+.owner-health-alerts{margin:12px 0 0;padding:10px 10px 10px 28px;border-left:3px solid #fbbf24;background:rgba(251,191,36,.06);font-size:12px;line-height:1.7}
+.owner-health-details{border:1px solid var(--border);border-radius:12px;padding:12px}
+.owner-health-details>summary{cursor:pointer;font-weight:800;font-size:14px;padding:6px}
+.owner-health-details[open]>summary{margin-bottom:12px}
+.owner-health-details[open]{display:flex;flex-direction:column;gap:12px}
+@media(max-width:540px){.owner-health-dashboard{padding:12px}.owner-health-head{flex-direction:column}.owner-health-copy{width:100%}.owner-health-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.owner-health-metric{padding:9px}.owner-health-metric>strong{font-size:15px}}
+
+/* v1029: Owner diagnostics must span the parent 12-column layout.
+   Without these rules the summary and details each occupy one ~1/12-width
+   track on desktop and their text wraps vertically. */
+.diagnostics-output>.owner-health-dashboard,
+.diagnostics-output>.owner-health-details{
+  grid-column:1 / -1;
+  min-width:0;
+  width:100%;
+  max-width:100%;
+  box-sizing:border-box;
+}
+.owner-health-dashboard{overflow-wrap:break-word}
+.owner-health-head>div{flex:1;min-width:0}
+.owner-health-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,172px),1fr))}
+.owner-health-details[open]{display:block}
+.owner-health-details>.diagnostics-grade{margin-top:12px}
+.owner-health-details>.ops-mini-grid,
+.owner-health-details>.diagnostics-card,
+.owner-health-details>.diagnostics-findings,
+.owner-health-details>.diagnostics-detail{
+  min-width:0;
+  max-width:100%;
+  margin-top:12px;
+}
+.owner-health-details .diagnostics-table-wrap{max-width:100%;overflow-x:auto}
+.owner-health-details .diagnostics-table-wrap table{min-width:max-content}
+@media(max-width:540px){
+  .owner-health-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .owner-health-head{flex-direction:column}
+  .owner-health-copy{width:100%}
+}
+@media(max-width:360px){.owner-health-grid{grid-template-columns:1fr}}
+
+.download-policy-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}[data-admin-section="downloads"] .card{min-width:0}[data-admin-section="downloads"] select,[data-admin-section="downloads"] input{max-width:100%;box-sizing:border-box}[data-admin-section="downloads"] .error{color:var(--danger,#c44)}@media(max-width:700px){.download-policy-grid{grid-template-columns:1fr}}

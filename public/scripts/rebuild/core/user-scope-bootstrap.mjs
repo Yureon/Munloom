@@ -60,6 +60,8 @@ export async function initializeAccessBootstrap(app, bootstrap = {}, options = {
   app.state.userId = String(base.userId);
   app.state.userAccessSnapshot = base;
   app.state.userAccessBootstrap = { pass:COMMON_ACCESS_BOOTSTRAP_PASS, detailed:false, at:Date.now() };
+  // A saved ACL is a reading fallback, never evidence for a new destructive purge.
+  if (base.offlineRestored) return base;
 
   if (!isRestricted(base)) {
     try { await import('../features/reader/cache-store.mjs').then(module => module.purgeLegacyUnscopedReaderCache()); } catch {}

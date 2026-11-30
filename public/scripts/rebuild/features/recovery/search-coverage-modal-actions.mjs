@@ -10,17 +10,8 @@ export function selectRecoveryCoveragePreset(rows = [], selected = new Set(), pr
   return selected;
 }
 
-export function getRecoveryCoverageRenderState(rows = [], selected = new Set(), { filter = 'missing', visibleLimit = 300, online = true } = {}) {
+export function getRecoveryCoverageRenderState(rows = [], { filter = 'missing', visibleLimit = 300 } = {}) {
   const filtered = rows.filter(row => filter === 'all' || (filter === 'missing' ? row.type === 'missing' : row.type !== 'missing'));
   const visible = filtered.slice(0, visibleLimit);
-  const hasMissingSelection = getSelectedRecoveryCoverageChunks(rows, selected, 'missing').length > 0;
-  const hasCachedSelection = getSelectedRecoveryCoverageChunks(rows, selected, 'cached').length > 0;
-  return {
-    filtered,
-    visible,
-    countLabel: '표시 ' + visible.length + '/' + filtered.length + ' · 선택 ' + selected.size + ' · 전체 ' + rows.length,
-    hasMore: visible.length < filtered.length,
-    saveDisabled: !hasMissingSelection || online === false,
-    deleteDisabled: !hasCachedSelection
-  };
+  return { visible, filteredCount:filtered.length, hasMore:visible.length < filtered.length };
 }

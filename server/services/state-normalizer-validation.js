@@ -1,5 +1,7 @@
 const { jsonSizeOf, ensurePlainObject } = require('./state-normalizer-core');
 const { MAX_DEVICE_PROFILES } = require('./state-device-profile-cap');
+const { validRecentChanges } = require('./state-recent-changes');
+const { validBookChanges } = require('./state-book-changes');
 
 const STATE_NORMALIZER_VALIDATION_SPLIT_PASS = 'v203-server-state-normalizer-validation-split-pass';
 
@@ -23,6 +25,8 @@ function validateSharedState(input) {
   if (input.recents && (!Array.isArray(input.recents) || input.recents.length > 200)) {
     return { ok: false, error: 'recents invalid' };
   }
+  if ('recentChanges' in input && (!validRecentChanges(input.recentChanges) || 'recents' in input)) return { ok:false, error:'recentChanges invalid' };
+  if ('bookChanges' in input && (!validBookChanges(input.bookChanges) || 'favorites' in input || 'bookmarks' in input)) return {ok:false,error:'bookChanges invalid'};
 
   if (input.userTags && (!Array.isArray(input.userTags) || input.userTags.length > 100)) {
     return { ok: false, error: 'userTags invalid' };
@@ -48,11 +52,14 @@ function validateSharedState(input) {
     return { ok: false, error: 'theme invalid' };
   }
 
+  if ('controlLayout' in input && (!ensurePlainObject(input.controlLayout) || jsonSizeOf(input.controlLayout) > 65536)) return { ok:false, error:'controlLayout invalid or too large' };
+  if ('controlLayoutMigration' in input && typeof input.controlLayoutMigration !== 'boolean') return { ok:false, error:'controlLayoutMigration invalid' };
+
   if (input.viewerPrefs && !ensurePlainObject(input.viewerPrefs)) {
     return { ok: false, error: 'viewerPrefs invalid' };
   }
 
-  if (input.viewerPrefs && Object.keys(input.viewerPrefs).length > 80) {
+  if (input.viewerPrefs && Object.keys(input.viewerPrefs).length > 96) {
     return { ok: false, error: 'viewerPrefs too large' };
   }
 
@@ -92,7 +99,7 @@ function validateDeviceState(input) {
     return { ok: false, error: 'theme too large' };
   }
 
-  if (input.prefs && (!ensurePlainObject(input.prefs) || Object.keys(input.prefs).length > 80)) {
+  if (input.prefs && (!ensurePlainObject(input.prefs) || Object.keys(input.prefs).length > 96)) {
     return { ok: false, error: 'prefs invalid' };
   }
 

@@ -1,5 +1,7 @@
+import {hasLibraryManagementPermissionSnapshot} from './library-list-actions.mjs';
 import { createEl } from '../core/utils.mjs';
 import { activateModalFocus } from './ui/modal-focus-manager.mjs';
+import {canDeleteVariantFile,deleteVariantFile,refreshAfterVariantDelete} from './library-variant-file-delete.mjs';
 
 export const LIBRARY_VARIANT_REPRESENTATIVE_DIALOG_PASS = 'v693-library-variant-representative-dialog-pass';
 export const LIBRARY_VARIANT_REPRESENTATIVE_FOCUS_PASS = 'v734-library-variant-representative-focus-pass';
@@ -34,7 +36,8 @@ function sortedVariants(novel = {}) {
 }
 
 export function openLibraryVariantRepresentativeDialog(app, novel, deps = {}) {
-  const variants = sortedVariants(novel);
+  const canEdit = app?.state?.userAccessSnapshot?.featurePermissions?.variantEdit!==false && hasLibraryManagementPermissionSnapshot(app?.state?.userAccessSnapshot);
+  let variants = sortedVariants(novel);
   if (!novel?.isVariantGroup || variants.length < 2) return Promise.resolve(null);
   const api = app?.api;
   if (!api || typeof api.setNovelVariantRepresentative !== 'function') {
@@ -42,10 +45,11 @@ export function openLibraryVariantRepresentativeDialog(app, novel, deps = {}) {
     return Promise.resolve(null);
   }
 
-  const currentId = String(novel.id || '');
-  const manualId = String(novel.variantManualRepresentativeId || '');
+  let currentId = String(novel.id || '');
+  let manualId = String(novel.variantManualRepresentativeId || '');
   let selectedId = currentId;
   let busy = false;
+  let uncertain=false,removeFile=()=>{};
   let settled = false;
   let returnFocus = deps.returnFocus?.() || document.activeElement;
 
@@ -62,14 +66,16 @@ export function openLibraryVariantRepresentativeDialog(app, novel, deps = {}) {
     }
   };
 
+  const renderVariants=()=>{
+  rows.clear();list.replaceChildren();
   variants.forEach(item => {
     const id = String(item.id || '');
     const selected = id === selectedId;
-    const row = createEl('label', {
+    const row = createEl('div', {
       class:`library-variant-representative-row${selected ? ' selected' : ''}`,
       dataset:{ variantRepresentativeId:id }
     }, [
-      createEl('input', { type:'radio', name:'library-variant-representative', value:id, checked:selected ? 'checked' : null, 'aria-label':String(item.title || item.fileName || id) }),
+      createEl('input', { type:'radio', name:'library-variant-representative', value:id, checked:selected ? 'checked' : null, disabled:!canEdit, 'aria-label':String(item.title || item.fileName || id) }),
       createEl('span', { class:'library-variant-representative-copy' }, [
         createEl('span', { class:'library-variant-representative-title', text:String(item.title || item.fileName || id) }),
         createEl('span', { class:'library-variant-representative-path', text:variantSubtitle(item), title:variantSubtitle(item) }),
@@ -79,18 +85,25 @@ export function openLibraryVariantRepresentativeDialog(app, novel, deps = {}) {
           id === manualId ? createEl('strong', { text:'수동 지정' }) : null
         ])
       ]),
-      id === currentId ? createEl('span', { class:'library-variant-representative-current', text:'현재' }) : null
+      createEl('span',{class:'library-variant-representative-row-actions'},[
+        id === currentId ? createEl('span', { class:'library-variant-representative-current', text:'현재' }) : null,
+        canDeleteVariantFile(app,item)?createEl('button',{type:'button',class:'library-variant-representative-button danger-soft',text:'파일 삭제',title:variantSubtitle(item),dataset:{variantDeleteId:id}}):null
+      ])
     ]);
-    const choose = () => { if (!busy) { selectedId = id; syncRows(); } };
+    const choose = () => { if (!busy && canEdit) { selectedId = id; syncRows(); } };
     row.addEventListener('click', choose);
+    row.querySelector('input')?.addEventListener('change',choose);
+    row.querySelector('[data-variant-delete-id]')?.addEventListener('click',event=>{event.stopPropagation();void removeFile(item,event.currentTarget);});
     rows.set(id, row);
     list.append(row);
   });
+  };
+  renderVariants();
 
   const closeButton = createEl('button', { class:'library-variant-representative-close', type:'button', 'aria-label':'닫기', text:'×' });
-  const autoButton = createEl('button', { class:'library-variant-representative-button secondary', type:'button', text:'자동 선정으로 되돌리기', disabled:manualId ? null : 'disabled' });
+  const autoButton = createEl('button', { class:'library-variant-representative-button secondary', type:'button', text:'자동 선정으로 되돌리기', disabled:canEdit && manualId ? null : 'disabled' });
   const cancelButton = createEl('button', { class:'library-variant-representative-button secondary', type:'button', text:'취소' });
-  const saveButton = createEl('button', { class:'library-variant-representative-button primary', type:'button', text:'대표작으로 설정' });
+  const saveButton = createEl('button', { class:'library-variant-representative-button primary', type:'button', text:'대표작으로 설정',disabled:!canEdit });
 
   const dialog = createEl('section', {
     class:'library-variant-representative-dialog',
@@ -113,11 +126,12 @@ export function openLibraryVariantRepresentativeDialog(app, novel, deps = {}) {
   const overlay = createEl('div', { class:'library-variant-representative-overlay' }, dialog);
   document.body.append(overlay);
   let deactivateFocus = () => {};
+  let refreshController=null,refreshSerial=0;
 
   return new Promise(resolve => {
     const finish = value => {
       if (settled) return;
-      settled = true;
+      settled = true;refreshSerial++;refreshController?.abort();
       deactivateFocus();
       overlay.remove();
       try { returnFocus?.focus?.({ preventScroll:true }); } catch {}
@@ -125,11 +139,11 @@ export function openLibraryVariantRepresentativeDialog(app, novel, deps = {}) {
     };
     const setBusy = value => {
       busy = !!value;
-      saveButton.disabled = busy;
+      saveButton.disabled = !canEdit||busy||uncertain||variants.length<2||!selectedId;
       cancelButton.disabled = busy;
       closeButton.disabled = busy;
-      autoButton.disabled = busy || !manualId;
-      for (const row of rows.values()) row.classList.toggle('busy', busy);
+      autoButton.disabled = !canEdit || busy || uncertain || !manualId || variants.length<2;
+      for (const row of rows.values()){row.classList.toggle('busy',busy);for(const input of row.querySelectorAll('input,button'))input.disabled=!canEdit||busy||uncertain;}
     };
     const reload = async source => {
       app.state.libraryShelfFacetsLoaded = false;
@@ -141,14 +155,48 @@ export function openLibraryVariantRepresentativeDialog(app, novel, deps = {}) {
       status.textContent = representativeId ? '대표작 설정을 저장하는 중…' : '자동 선정으로 되돌리는 중…';
       try {
         const result = await api.setNovelVariantRepresentative(currentId, representativeId);
-        await reload(representativeId ? 'variant-representative-updated' : 'variant-representative-auto');
+        if(result?.ok!==true||!result.representativeId)throw Object.assign(Error('서버 응답 형식이 올바르지 않습니다.'),{code:'INVALID_JSON_RESPONSE'});
         deps.toast?.(app, 'success', '대표작 설정', representativeId ? '선택한 파일을 카드형 서재의 대표작으로 설정했습니다.' : '대표작을 자동 선정으로 되돌렸습니다.');
         finish(result || true);
+        try{await reload(representativeId ? 'variant-representative-updated' : 'variant-representative-auto');}catch{deps.toast?.(app,'warn','대표작 설정','작업은 완료됐지만 목록 갱신에 실패했습니다.');}
       } catch (error) {
         setBusy(false);
         status.classList.add('error');
         status.textContent = error?.message || '대표작 설정을 저장하지 못했습니다.';
       }
+    };
+    removeFile=async(item,trigger)=>{
+      if(busy||uncertain)return;
+      refreshSerial++;refreshController?.abort();setBusy(true);status.classList.remove('error');
+      try{
+        const result=await deleteVariantFile(app,item,{returnFocus:trigger});
+        if(!result){setBusy(false);return;}
+        const top=list.scrollTop,id=String(item.id);
+        variants=variants.filter(member=>String(member.id)!==id);
+        if(currentId===id)currentId=String(variants[0]?.id||'');
+        if(manualId===id)manualId='';
+        if(!variants.some(member=>String(member.id)===selectedId))selectedId=currentId;
+        renderVariants();setBusy(false);list.scrollTop=top;
+        status.textContent='파일을 휴지통으로 이동했습니다.';
+        (list.querySelector('input:checked')||closeButton).focus?.({preventScroll:true});
+        deps.toast?.(app,'success','라이브러리 파일 삭제','파일을 휴지통으로 이동했습니다.');
+        const serial=++refreshSerial;refreshController?.abort();const controller=new AbortController();refreshController=controller;
+        if(currentId&&typeof api.novelVariantCandidates==='function'){
+          try{
+            const data=await api.novelVariantCandidates(currentId,{signal:controller.signal});
+            if(!settled&&!busy&&serial===refreshSerial){
+              const fresh=data.novel;
+              if(fresh?.id){currentId=String(fresh.id);manualId=String(fresh.variantManualRepresentativeId||'');
+                variants=sortedVariants(fresh.variants?.length?fresh:{...fresh,variants:variants.filter(member=>String(member.id)===currentId)});
+                if(!variants.some(member=>String(member.id)===selectedId))selectedId=currentId;
+                renderVariants();setBusy(false);list.scrollTop=top;
+                (list.querySelector('input:checked')||closeButton).focus?.({preventScroll:true});
+              }
+            }
+          }catch(error){if(!settled&&error.name!=='AbortError')status.textContent='파일은 삭제됐지만 목록 갱신에 실패했습니다';}
+        }
+        await refreshAfterVariantDelete(app,deps);
+      }catch(error){uncertain=error.resultUnknown===true;setBusy(false);status.classList.add('error');status.textContent=uncertain?'작업 결과를 먼저 확인해 주세요.':error.message;}
     };
 
     closeButton.addEventListener('click', () => { if (!busy) finish(null); });

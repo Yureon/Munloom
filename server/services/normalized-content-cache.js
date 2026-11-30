@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { StringDecoder } = require('string_decoder');
+const { CONTENT_BLOCK_SEGMENTATION_VERSION } = require('./content-block-segmentation');
 
 const NORMALIZED_CONTENT_CACHE_SCHEMA = 2;
 const NORMALIZED_CONTENT_CACHE_PASS = 'v570-normalized-content-range-cache-pass';
@@ -143,6 +144,26 @@ function validateChunkHashes(hashes, bounds) {
   return hashes.every(value => /^[a-f0-9]{64}$/i.test(String(value || '')));
 }
 
+function validateChunkBlockRanges(chunkBlockRanges, chunkBounds) {
+  if (!Array.isArray(chunkBlockRanges) || !Array.isArray(chunkBounds) || chunkBlockRanges.length !== chunkBounds.length) return false;
+  for (let chunkIndex = 0; chunkIndex < chunkBounds.length; chunkIndex += 1) {
+    const chunkRange = chunkBounds[chunkIndex];
+    const ranges = chunkBlockRanges[chunkIndex];
+    if (!Array.isArray(chunkRange) || !Array.isArray(ranges) || !ranges.length) return false;
+    const chunkLength = Math.max(0, Number(chunkRange[1]) - Number(chunkRange[0]));
+    let previousEnd = 0;
+    for (const pair of ranges) {
+      if (!Array.isArray(pair) || pair.length !== 2) return false;
+      const start = Number(pair[0]);
+      const end = Number(pair[1]);
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return false;
+      if (start < previousEnd || start < 0 || end < start || end > chunkLength) return false;
+      previousEnd = end;
+    }
+  }
+  return true;
+}
+
 function readValidatedNormalizedCache(descriptor, options = {}) {
   try {
     if (!descriptor || !descriptor.cacheKey) return null;
@@ -170,6 +191,11 @@ function readValidatedNormalizedCache(descriptor, options = {}) {
     if (Number(meta.totalChars) !== totalChars || Number(meta.totalChunks) !== index.chunkBounds.length) return null;
     if (!validateChunkBounds(index.chunkBounds, totalChars, maxChunkBounds)) return null;
     if (!validateChunkHashes(index.chunkHashes, index.chunkBounds)) return null;
+    const chunkBlockRanges = Array.isArray(index.chunkBlockRanges)
+      && index.blockSegmentationVersion === CONTENT_BLOCK_SEGMENTATION_VERSION
+      && validateChunkBlockRanges(index.chunkBlockRanges, index.chunkBounds)
+      ? index.chunkBlockRanges
+      : null;
     if (index.chunkHashAlgorithm !== NORMALIZED_CHUNK_HASH_ALGORITHM || meta.chunkHashAlgorithm !== NORMALIZED_CHUNK_HASH_ALGORITHM) return null;
     if (textStat.size !== totalChars * 2) return null;
     if (!/^[a-f0-9]{40}$/i.test(String(index.textHash || '')) || index.textHash !== meta.textHash) return null;
@@ -185,6 +211,8 @@ function readValidatedNormalizedCache(descriptor, options = {}) {
       totalChunks: index.chunkBounds.length,
       chunkBounds: index.chunkBounds,
       chunkHashes: index.chunkHashes,
+      chunkBlockRanges,
+      blockSegmentationVersion: chunkBlockRanges ? String(index.blockSegmentationVersion || '') : '',
       chunkHashAlgorithm: index.chunkHashAlgorithm,
       textHash: index.textHash,
       formatStats: index.formatStats && typeof index.formatStats === 'object' ? index.formatStats : {},
@@ -224,6 +252,11 @@ async function readValidatedNormalizedCacheAsync(descriptor, options = {}) {
     if (Number(meta.totalChars) !== totalChars || Number(meta.totalChunks) !== index.chunkBounds.length) return null;
     if (!validateChunkBounds(index.chunkBounds, totalChars, maxChunkBounds)) return null;
     if (!validateChunkHashes(index.chunkHashes, index.chunkBounds)) return null;
+    const chunkBlockRanges = Array.isArray(index.chunkBlockRanges)
+      && index.blockSegmentationVersion === CONTENT_BLOCK_SEGMENTATION_VERSION
+      && validateChunkBlockRanges(index.chunkBlockRanges, index.chunkBounds)
+      ? index.chunkBlockRanges
+      : null;
     if (index.chunkHashAlgorithm !== NORMALIZED_CHUNK_HASH_ALGORITHM || meta.chunkHashAlgorithm !== NORMALIZED_CHUNK_HASH_ALGORITHM) return null;
     if (textStat.size !== totalChars * 2) return null;
     if (!/^[a-f0-9]{40}$/i.test(String(index.textHash || '')) || index.textHash !== meta.textHash) return null;
@@ -239,6 +272,8 @@ async function readValidatedNormalizedCacheAsync(descriptor, options = {}) {
       totalChunks: index.chunkBounds.length,
       chunkBounds: index.chunkBounds,
       chunkHashes: index.chunkHashes,
+      chunkBlockRanges,
+      blockSegmentationVersion: chunkBlockRanges ? String(index.blockSegmentationVersion || '') : '',
       chunkHashAlgorithm: index.chunkHashAlgorithm,
       textHash: index.textHash,
       formatStats: index.formatStats && typeof index.formatStats === 'object' ? index.formatStats : {},
@@ -274,7 +309,9 @@ function serializeNormalizedCacheMetadata(descriptor, details = {}) {
     index: Object.assign({}, common, {
       formatStats: details.formatStats && typeof details.formatStats === 'object' ? details.formatStats : {},
       chunkBounds: Array.isArray(details.chunkBounds) ? details.chunkBounds : [[0, 0]],
-      chunkHashes: Array.isArray(details.chunkHashes) ? details.chunkHashes : []
+      chunkHashes: Array.isArray(details.chunkHashes) ? details.chunkHashes : [],
+      blockSegmentationVersion: Array.isArray(details.chunkBlockRanges) ? CONTENT_BLOCK_SEGMENTATION_VERSION : '',
+      chunkBlockRanges: Array.isArray(details.chunkBlockRanges) ? details.chunkBlockRanges : undefined
     })
   };
 }
@@ -294,6 +331,7 @@ module.exports = {
   buildNormalizedCacheDescriptor,
   validateChunkBounds,
   validateChunkHashes,
+  validateChunkBlockRanges,
   hashNormalizedTextFile,
   hashNormalizedTextFileAsync,
   hashNormalizedChunkBuffer,

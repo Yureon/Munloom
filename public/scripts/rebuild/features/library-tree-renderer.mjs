@@ -1,3 +1,5 @@
+import {createLibraryExtentBadge} from './library-extent-badge.mjs';
+import {novelIsAdult} from '../core/adult-content.mjs';
 import { createEl } from '../core/utils.mjs';
 import { getProgressRatioForState, isNovelFavoriteForState } from './library-model.mjs';
 
@@ -60,18 +62,20 @@ function createEpisodeToggleButton(novel, expanded) {
 export function formatNovelMeta(app, novel, ratio, active, deps = {}) {
   const progress = Math.round(Math.max(0, Math.min(1, Number(ratio) || 0)) * 100);
   const progressLabel = progress > 0 ? '독서율 ' + progress + '%' : '미독서';
-  const typeLabel = novel?.isMultiFile ? String(Number(novel.episodeCount || (novel.episodes || []).length) || 0) + '화' : '단일 작품';
   const bookmarkCount = deps.bookmarkCountByNovel instanceof Map
     ? Number(deps.bookmarkCountByNovel.get(String(novel.id)) || 0)
     : (app.state.bookmarks || []).filter(bm => bm && bm.novelId === novel.id).length;
   const flags = [];
+  if (novel?.isComic) flags.push(novel.comicExtension==='zip'?'ZIP':'CBZ');
+  else if(novel?.sourceExtension)flags.push(novel.sourceExtension.toUpperCase());
+  else if (novel?.hasIllustrations === true) flags.push('일러스트');
   if (active) flags.push('읽는 중');
   if (isNovelFavoriteForState(app.state, novel)) flags.push('즐겨찾기');
   if (bookmarkCount) flags.push('북마크 ' + bookmarkCount);
   if (novel?.duplicateEstimated && Math.max(0, Number(novel.duplicateCount) || 0) > 1) {
     flags.push(`중복 추정 ${Math.max(2, Number(novel.duplicateCount) || 2)}개`);
   }
-  return [progressLabel, typeLabel, ...flags].join(' · ');
+  return [progressLabel, ...flags].join(' · ');
 }
 
 export function createNovelItem(app, novel, deps = {}) {
@@ -79,12 +83,13 @@ export function createNovelItem(app, novel, deps = {}) {
   const ratio = getProgressRatioForState(app.state, novel);
   const multi = !!novel.isMultiFile;
   const expanded = multi && app.state.expandedEpisodeNovels.has(novel.id);
+  const adult=novelIsAdult(novel);
   return createEl('div', { class:`novel-item${active ? ' active' : ''}${multi ? ' multi-file' : ''}${expanded ? ' episode-open' : ''}${novel?.duplicateEstimated ? ' duplicate-estimate' : ''}`, role:'group', 'aria-label':novel.title || novel.fileName || '작품', dataset:{ libraryOpenNovel:novel.id, libraryRowSemanticPass:'v745-explicit-open-control-pass' }, ...getLibraryDraggableAttrs(app, 'novel', { novelId:novel.id }, deps) }, [
     multi ? createEpisodeToggleButton(novel, expanded) : null,
     createEl('button', { class:'library-action-btn novel-action-btn', type:'button', title:'작품 작업', 'aria-label':'작품 작업', dataset:{ type:'novel', novelId:novel.id }, safeHtml:'<span aria-hidden="true">☷</span>' }),
-    createEl('button', { class:'library-row-open-btn novel-open-btn', type:'button', 'aria-label':`${novel.title || novel.fileName || '작품'} 열기` }, [
-      createTitleEl('span', 'novel-title', novel.title || novel.fileName || 'Untitled'),
-      createEl('span', { class:'novel-meta', text: formatNovelMeta(app, novel, ratio, active, deps) }),
+    createEl('button', { class:'library-row-open-btn novel-open-btn', type:'button', 'aria-label':`${novel.title || novel.fileName || '작품'}${novel.hasIllustrations === true ? ' · 일러스트 포함' : ''}${adult ? ' · 성인 작품, 19세 이상' : ''} 열기` }, [
+      createEl('span',{class:'novel-title-line'},[adult ? createEl('span',{class:'library-adult-badge',text:'19',title:'성인 작품 · 19세 이상','aria-hidden':'true'}) : null,createTitleEl('span', 'novel-title', novel.title || novel.fileName || 'Untitled')]),
+      createEl('span', { class:'novel-meta' }, [createLibraryExtentBadge(novel),createEl('span',{text:formatNovelMeta(app, novel, ratio, active, deps)})]),
       createEl('span', { class:'progress-bar' }, createEl('span', { class:'progress-fill', style:`width:${Math.round(ratio * 100)}%` }))
     ])
   ]);

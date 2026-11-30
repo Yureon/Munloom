@@ -6,6 +6,7 @@ const {
   buildStreamingNormalizedContentCache
 } = require('../services/streaming-normalized-content-builder');
 const { NORMALIZED_CONTENT_CACHE_PASS } = require('../services/normalized-content-cache');
+const { prepareNovelText } = require('../services/content-text-preprocessing');
 
 const MAX_TEXT_FILE_BYTES_PASS = 'v530-max-text-file-bytes-pass';
 const CONTENT_ENTRY_WORKER_PASS = 'v541-content-entry-worker-pass';
@@ -68,39 +69,7 @@ function formatNovelText(text, preprocessOptions) {
     paragraphOptimizations: 0
   };
 
-  out = out.replace(/^\uFEFF/, '');
-  out = out.replace(/\r\n?/g, '\n');
-  out = out.replace(/[\u200B-\u200D\u2060]/g, '');
-  out = out.replace(/\t/g, '  ');
-  out = out.replace(/[ \u00A0]+$/gm, '');
-
-  let lines = out.split('\n');
-  if (opts.removeNoise || opts.aggressive) {
-    const noiseLineRe = /(?:https?:\/\/|www\.|open\.kakao|discord|telegram|t\.me|blog\.naver|cafe\.naver|txt\s*공유|무단\s*배포|다운로드\s*링크|후원\s*링크|광고)/i;
-    const aggressiveRe = /(?:작가\s*후기|공지사항|외부\s*링크|배포\s*안내|감사합니다\s*후원)/i;
-    lines = lines.filter((line) => {
-      const trimmed = line.trim();
-      if (!trimmed) return true;
-      if (opts.removeNoise && noiseLineRe.test(trimmed)) {
-        stats.removedNoiseLines += 1;
-        return false;
-      }
-      if (opts.aggressive && aggressiveRe.test(trimmed)) {
-        stats.removedNoiseLines += 1;
-        return false;
-      }
-      return true;
-    });
-  }
-
-  out = lines.join('\n');
-
-  if (opts.splitDense) {
-    out = out.replace(/([.!?…]|[다요죠니다]\.)((?:[가-힣A-Z"'(\[]))/g, (m, a, b) => {
-      stats.splitDenseSentences += 1;
-      return a + ' ' + b;
-    });
-  }
+  out = prepareNovelText(out, opts, stats);
 
   if (opts.dialogueBreak) {
     out = out.split('\n').map((line) => {

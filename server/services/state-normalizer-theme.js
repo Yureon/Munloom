@@ -1,4 +1,5 @@
 const { ensurePlainObject, isSafeRecordKey } = require('./state-normalizer-core');
+const { normalizeGamepadPrefs } = require('./hardware-preferences');
 const { normalizeCustomCss: sanitizeCustomCss, MAX_CUSTOM_CSS_CHARS } = require('./custom-css-sanitizer');
 
 function sanitizeFontFamilyValue(value, fallback) {
@@ -11,19 +12,9 @@ function sanitizeFontFamilyValue(value, fallback) {
 }
 
 const CSS_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|rgba?\([^\n\r]+\)|hsla?\([^\n\r]+\)|[a-zA-Z]{3,30})$/;
-const ALLOWED_VIEWER_PREF_KEYS = new Set([
-  'theme','themeMode','safeClockShow','safeClockPos','safeProgressShow','safeProgressPos','safeNetworkPos','safeRemainingShow','safeViewportAutoFit','safeTopInsetExtra','safeBottomInsetExtra','safeViewportProfileId','safeViewportProfiles',
-  'showClock','showProgress','showNetwork','clockHour12','clockAmPm','lineWidth','fontSize','readerFontSize','lineHeight','width','brightness','uiFontSize',
-  'readerBg','readerText','animationsMs','animStrength','rdPadH','rdPadV','padH','padV','fontType','fontFamily','fontFamilyShared','tapNavEnabled',
-  'tapDirection','tapScrollPercent','tapAnim','tapSpeed','swipeNav','swipeThreshold','timezone','timezoneOffset',
-  'readerEpisodeBoundaryMode','textSelectionMode','libraryVirtualRenderer','readerCache',
-  'serverCommNotify','serverCommNotifyInterval','themePresetId','themeColors','themeCustomThemes','customCssShared','shortcuts','preprocess','preprocessPresetId','preprocessPresetApplyKeys','preprocessPresets','siteLanguage','siteCustomLanguages'
-]);
-const ALLOWED_DEVICE_PREF_KEYS = new Set([
-  'settingsMainTab','viewerSubTab','funcSubTab','searchByFilename','customCssDevice','fontFamilyDevice'
-]);
-
-
+const SHARING_POLICY=require('../resources/settings-sharing-policy.json');
+const SHARED_PREF_KEYS=new Set([...SHARING_POLICY.common,...Object.values(SHARING_POLICY.scopes).flat()]);
+const ALL_PREF_KEYS=new Set([...SHARED_PREF_KEYS,...SHARING_POLICY.deviceOnly]);
 const THEME_COLOR_KEYS = ['bg','surface','text','accent','readerBg','readerText'];
 const DEFAULT_THEME_COLORS = { bg:'#f0ece4', surface:'#fffaf4', text:'#1f1b17', accent:'#6f6258', readerBg:'#fbf7f0', readerText:'#26211d' };
 
@@ -166,7 +157,7 @@ function normalizeSiteCustomLanguages(input) {
       id,
       name: String(item.name || item.label || id).trim().slice(0, 40) || id,
       map,
-      updatedAt: Math.max(0, Number(item.updatedAt) || Date.now())
+      updatedAt: Math.max(0, Number(item.updatedAt) || 0)
     });
   });
   return out;
@@ -174,37 +165,88 @@ function normalizeSiteCustomLanguages(input) {
 
 function normalizeDevicePrefs(input) {
   if (!ensurePlainObject(input)) return {};
-  const out = {};
-  Object.keys(input).forEach((key) => {
-    if (!ALLOWED_DEVICE_PREF_KEYS.has(key)) return;
-    const value = input[key];
-    if (key === 'searchByFilename') {
-      out[key] = !!value;
-      return;
+  const out=normalizePreferenceValues(input);
+  for(const [key,value] of Object.entries(input)) {
+    if(!ALL_PREF_KEYS.has(key))continue;
+    if(key==='gamepad')out[key]=normalizeGamepadPrefs(value);
+    else if(key==='imageReaderControls'){
+      const modeKeys=['readerReadingMode','readerPageCount','readerPageAnimationMs','readerSinglePageAnimation','readerSpreadPageAnimation'];
+      const booleanKeys=['tapNavEnabled','tapAnim','swipeNav','readerBrightnessGesture'];
+      const ranges={tapScrollPercent:[30,100],tapSpeed:[100,800],swipeThreshold:[24,100]};
+      const controls=ensurePlainObject(value)?value:{};
+      const normalized=normalizePreferenceValues(Object.fromEntries(modeKeys.filter(name=>Object.hasOwn(controls,name)).map(name=>[name,controls[name]])));
+      for(const name of booleanKeys)if(typeof controls[name]==='boolean')normalized[name]=controls[name];
+      for(const [name,[min,max]] of Object.entries(ranges)){
+        if(Number.isFinite(controls[name]))normalized[name]=Math.max(min,Math.min(max,controls[name]));
+      }
+      if(['vertical','horizontal'].includes(controls.tapDirection))normalized.tapDirection=controls.tapDirection;
+      for(const name of ['imageInvert','imageCropEnabled','imageAutoCrop','imageRememberZoom','imageAdaptive','imageSplit','imageInlineZoom'])if(typeof controls[name]==='boolean')normalized[name]=controls[name];
+      const imageRanges={imageBrightness:[50,150],imageContrast:[50,200],imageGamma:[50,200],imageSaturation:[0,200],imageSepia:[0,100],imageWarmth:[-100,100],imageSharpness:[0,100],imageCropTop:[0,40],imageCropRight:[0,40],imageCropBottom:[0,40],imageCropLeft:[0,40]};
+      for(const [name,[min,max]] of Object.entries(imageRanges))if(Number.isFinite(controls[name]))normalized[name]=Math.max(min,Math.min(max,Math.round(controls[name])));
+      const normalizeImageProfile = profile => {
+        const result={};
+        for(const name of ['imageInvert','imageCropEnabled','imageAutoCrop','imageRememberZoom','imageAdaptive','imageSplit','imageInlineZoom'])if(typeof profile[name]==='boolean')result[name]=profile[name];
+        for(const [name,[min,max]] of Object.entries(imageRanges))if(Number.isFinite(profile[name]))result[name]=Math.max(min,Math.min(max,Math.round(profile[name])));
+        if(['default','screen','native'].includes(profile.imageFit))result.imageFit=profile.imageFit;
+        if(['ltr','rtl'].includes(profile.imageDirection))result.imageDirection=profile.imageDirection;
+        return result;
+      };
+      Object.assign(normalized,normalizeImageProfile(controls));
+      if(ensurePlainObject(controls.imageAppearance)){
+        const appearance=controls.imageAppearance,out={};
+        for(const [name,[min,max]] of Object.entries({width:[320,1400],padH:[0,120],padV:[0,160],brightness:[50,130],readerIllustrationWidthPercent:[25,100]})){
+          if(Number.isFinite(appearance[name]))out[name]=name==='width'&&appearance[name]>=9999?9999:Math.max(min,Math.min(max,name==='readerIllustrationWidthPercent'?Math.round(appearance[name]/5)*5:appearance[name]));
+        }
+        if(typeof appearance.readerBg==='string'&&appearance.readerBg.length<=120&&/^(#[0-9a-f]{3,8}|rgba?\([0-9.,% +\-\/]+\)|hsla?\([0-9.,% +\-\/]+\)|[a-z]{3,30})$/i.test(appearance.readerBg))out.readerBg=appearance.readerBg;
+        normalized.imageAppearance=out;
+      }
+      if(Array.isArray(controls.imageWorkProfiles)){
+        const seen=new Set(),profiles=[];
+        for(const entry of controls.imageWorkProfiles.slice(-32).reverse()){
+          if(!Array.isArray(entry)||typeof entry[0]!=='string'||! /^(?:local|server):[^\u0000-\u001f]{1,200}$/.test(entry[0])||seen.has(entry[0])||!ensurePlainObject(entry[1]))continue;
+          seen.add(entry[0]);profiles.push([entry[0],normalizeImageProfile(entry[1])]);
+        }
+        normalized.imageWorkProfiles=profiles.reverse();
+      }
+      out[key]=normalized;
     }
-    if (key === 'customCssDevice') {
-      out[key] = sanitizeCustomCss(String(value || '').slice(0, MAX_CUSTOM_CSS_CHARS));
-      return;
+    else if(key==='readerIllustrationWidthPercent'){const n=Number(value ?? 100);out[key]=Number.isFinite(n)?Math.max(25,Math.min(100,Math.round(n/5)*5)):100;}
+    else if(key==='customCssDevice')out[key]=sanitizeCustomCss(String(value||'').slice(0,MAX_CUSTOM_CSS_CHARS));
+    else if(key==='fontFamilyDevice')out[key]=sanitizeFontFamilyValue(value,'');
+    else if(['readerAppearanceGestures','readerBrightnessGesture'].includes(key))out[key]=!!value;
+    else if(['settingsMainTab','viewerSubTab','funcSubTab','searchByFilename'].includes(key)){
+      if(key==='searchByFilename')out[key]=!!value;
+      else if(typeof value==='string')out[key]=value.trim().slice(0,80);
     }
-    if (key === 'fontFamilyDevice') {
-      const fontValue = sanitizeFontFamilyValue(value, '');
-      out[key] = fontValue;
-      return;
-    }
-    if (typeof value === 'string') {
-      const trimmed = value.trim().slice(0, 80);
-      if (trimmed) out[key] = trimmed;
-    }
-  });
+  }
   return out;
 }
 
 function normalizeViewerPrefs(input) {
+  return Object.fromEntries(Object.entries(normalizePreferenceValues(input)).filter(([key])=>SHARED_PREF_KEYS.has(key)));
+}
+
+function normalizePreferenceValues(input) {
   if (!ensurePlainObject(input)) return {};
   const out = {};
   Object.keys(input).forEach((key) => {
-    if (!ALLOWED_VIEWER_PREF_KEYS.has(key)) return;
+    if (!ALL_PREF_KEYS.has(key) || ['gamepad','readerIllustrationWidthPercent','customCssDevice','fontFamilyDevice','settingsMainTab','viewerSubTab','funcSubTab'].includes(key)) return;
     const value = input[key];
+    if (key === 'gamepadBindings') {
+      const sanitized=normalizeGamepadPrefs(value);
+      out[key]={mappings:sanitized.mappings,libraryMappings:sanitized.libraryMappings,deviceProfiles:sanitized.deviceProfiles};
+      return;
+    }
+    if (key === 'uiFontFamily') {
+      const font = sanitizeFontFamilyValue(value, 'var(--font-ui)');
+      out[key] = /^['"]/.test(font) || ['var(--font-ui)','var(--font-rd)','var(--font-noto-sans)','var(--font-nanum-m)','var(--font-nanum-g)','var(--font-nanum-bg)','var(--font-ibm)','var(--font-coding)'].includes(font) ? font : 'var(--font-ui)';
+      return;
+    }
+    if (key === 'readerReadingMode') { out[key] = value === 'paged' ? 'paged' : 'scroll'; return; }
+    if (key === 'readerSinglePageAnimation') { out[key]=['slide','fade','lift','zoom','none'].includes(value)?value:'slide'; return; }
+    if (key === 'readerSpreadPageAnimation') { out[key]=['paper-sweep','book-flip','slide','fade','none'].includes(value)?value:'paper-sweep'; return; }
+    if (key === 'readerPageCount') { out[key] = Number(value) === 2 ? 2 : 1; return; }
+    if (key === 'readerPageAnimationMs') { const ms=Number(value); out[key] = Number.isFinite(ms) ? Math.max(0,Math.min(800,ms)) : 300; return; }
     if (key === 'customCssShared') {
       out[key] = sanitizeCustomCss(String(value || '').slice(0, MAX_CUSTOM_CSS_CHARS));
       return;
@@ -216,6 +258,12 @@ function normalizeViewerPrefs(input) {
     }
     if (key === 'shortcuts') {
       out[key] = normalizeShortcutPrefs(value);
+      return;
+    }
+    if(key==='keyboardPresetId'){out[key]=['1','2','3'].includes(String(value))?String(value):'1';return;}
+    if(key==='keyboardPresets'){
+      if(!ensurePlainObject(value))return;
+      out[key]=Object.fromEntries(['1','2','3'].filter(id=>ensurePlainObject(value[id])).map(id=>[id,normalizeShortcutPrefs(value[id])]));
       return;
     }
     if (key === 'themeColors') {
@@ -282,17 +330,7 @@ function normalizeViewerPrefs(input) {
 
 function normalizeShortcutPrefs(input) {
   if (!ensurePlainObject(input)) return {};
-  const allowed = new Set([
-    'searchOpen','searchNext','searchPrev','readerNext','readerPrev','readerPageNext','readerPagePrev','fullscreen','bookmarksOpen','settingsOpen','themeToggle'
-  ]);
-  const out = {};
-  Object.keys(input).forEach((key) => {
-    if (!allowed.has(key)) return;
-    const text = String(input[key] == null ? '' : input[key]).trim().slice(0, 40);
-    if (!text) out[key] = '';
-    else if (/^[a-zA-Z0-9 ,./;='\[\]\\`~-]+$/.test(text) || /^(Ctrl|Alt|Shift|Meta|Arrow|Page|Home|End|Escape|F\d)/i.test(text)) out[key] = text;
-  });
-  return out;
+  return require('./shortcut-preferences').normalizeShortcutMap(input);
 }
 
 function sanitizeThemeBucket(input) {

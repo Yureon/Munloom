@@ -4,6 +4,8 @@ const { loadJsonWithBackup, atomicWriteJsonAsync } = require('../repositories/js
 
 const LIBRARY_VARIANT_PREFERENCE_PASS = 'v721-library-variant-manual-group-pass';
 const LIBRARY_VARIANT_UNDO_PASS = 'v725-library-variant-undo-pass';
+const LIBRARY_VARIANT_INDEX_PASS = 'v862-library-variant-preference-index-pass';
+const LIBRARY_VARIANT_HOT_PATH_INDEX_PASS = 'v864-library-variant-hot-path-index-pass';
 const SCHEMA_VERSION = 2;
 
 function cleanKey(value, limit = 512) {
@@ -67,6 +69,45 @@ function createLibraryVariantPreferenceService(options = {}) {
   let revision = 1;
   let dirty = false;
   let flushPromise = Promise.resolve();
+  let memberToManualGroup = new Map();
+  let manualGroupMembers = new Map();
+  let exclusionNeighbors = new Map();
+  let summaryCounts = { representativeCount:0, exclusionCount:0, manualGroupCount:0, manualGroupMemberCount:0 };
+
+  function rebuildPreferenceIndexes() {
+    const nextMemberToGroup = new Map();
+    const nextGroupMembers = new Map();
+    for (const [groupId, memberIds] of Object.entries(state.manualGroups || {})) {
+      if (!Array.isArray(memberIds)) continue;
+      const normalizedGroupId = String(groupId);
+      const frozenMembers = Object.freeze(memberIds.map(memberId => String(memberId)));
+      nextGroupMembers.set(normalizedGroupId, frozenMembers);
+      for (const memberId of frozenMembers) nextMemberToGroup.set(memberId, normalizedGroupId);
+    }
+    const nextExclusionNeighbors = new Map();
+    let exclusionCount = 0;
+    for (const [key, enabled] of Object.entries(state.exclusions || {})) {
+      if (enabled !== true) continue;
+      const pair = String(key || '').split('\0');
+      if (pair.length !== 2 || !pair[0] || !pair[1] || pair[0] === pair[1]) continue;
+      exclusionCount += 1;
+      for (const [left, right] of [[pair[0], pair[1]], [pair[1], pair[0]]]) {
+        let neighbors = nextExclusionNeighbors.get(left);
+        if (!neighbors) { neighbors = new Set(); nextExclusionNeighbors.set(left, neighbors); }
+        neighbors.add(right);
+      }
+    }
+    memberToManualGroup = nextMemberToGroup;
+    manualGroupMembers = nextGroupMembers;
+    exclusionNeighbors = nextExclusionNeighbors;
+    summaryCounts = {
+      representativeCount:Object.keys(state.representatives || {}).length,
+      exclusionCount,
+      manualGroupCount:nextGroupMembers.size,
+      manualGroupMemberCount:nextMemberToGroup.size
+    };
+  }
+  rebuildPreferenceIndexes();
 
   function snapshot() {
     return JSON.parse(JSON.stringify(state));
@@ -83,10 +124,9 @@ function createLibraryVariantPreferenceService(options = {}) {
   function getManualGroupForNovel(novelId) {
     const id = cleanKey(novelId, 200);
     if (!id) return null;
-    for (const [groupId, memberIds] of Object.entries(state.manualGroups || {})) {
-      if (Array.isArray(memberIds) && memberIds.includes(id)) return { groupId, memberIds:[...memberIds] };
-    }
-    return null;
+    const groupId = memberToManualGroup.get(id) || '';
+    const memberIds = groupId ? manualGroupMembers.get(groupId) : null;
+    return Array.isArray(memberIds) ? { groupId, memberIds:[...memberIds] } : null;
   }
   function isIncluded(leftId, rightId) {
     const left = getManualGroupForNovel(leftId);
@@ -95,6 +135,35 @@ function createLibraryVariantPreferenceService(options = {}) {
   }
   function list() {
     return { pass:LIBRARY_VARIANT_PREFERENCE_PASS, revision, ...snapshot() };
+  }
+  function forEachManualGroup(visitor) {
+    if (typeof visitor !== 'function') return 0;
+    let count = 0;
+    for (const [groupId, memberIds] of manualGroupMembers.entries()) {
+      visitor(groupId, memberIds);
+      count += 1;
+    }
+    return count;
+  }
+  function forEachExcludedNeighbor(novelId, visitor) {
+    if (typeof visitor !== 'function') return 0;
+    const id = cleanKey(novelId, 200);
+    const neighbors = id ? exclusionNeighbors.get(id) : null;
+    if (!(neighbors instanceof Set) || !neighbors.size) return 0;
+    let count = 0;
+    for (const neighborId of neighbors) { visitor(neighborId); count += 1; }
+    return count;
+  }
+  function getSummary() {
+    return {
+      pass:LIBRARY_VARIANT_PREFERENCE_PASS,
+      indexPass:LIBRARY_VARIANT_INDEX_PASS,
+      hotPathIndexPass:LIBRARY_VARIANT_HOT_PATH_INDEX_PASS,
+      revision,
+      schemaVersion:state.schemaVersion,
+      updatedAt:state.updatedAt,
+      ...summaryCounts
+    };
   }
 
   function captureUndoState(memberIds) {
@@ -162,6 +231,7 @@ function createLibraryVariantPreferenceService(options = {}) {
     state.updatedAt = Date.now();
     dirty = true;
     revision += 1;
+    rebuildPreferenceIndexes();
     return true;
   }
 
@@ -324,6 +394,9 @@ function createLibraryVariantPreferenceService(options = {}) {
     isExcluded,
     isIncluded,
     getManualGroupForNovel,
+    forEachManualGroup,
+    forEachExcludedNeighbor,
+    getSummary,
     list,
     captureUndoState,
     restoreUndoState,
@@ -342,6 +415,8 @@ function createLibraryVariantPreferenceService(options = {}) {
 module.exports = {
   LIBRARY_VARIANT_PREFERENCE_PASS,
   LIBRARY_VARIANT_UNDO_PASS,
+  LIBRARY_VARIANT_INDEX_PASS,
+  LIBRARY_VARIANT_HOT_PATH_INDEX_PASS,
   createLibraryVariantPreferenceService,
   pairKey,
   manualGroupId

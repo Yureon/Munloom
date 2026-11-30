@@ -18,6 +18,8 @@ const RELEASE_ATOMIC_ACTIVATION_PASS = 'v732-atomic-release-activation-pass';
 const RELEASE_HEALTH_ROLLBACK_PASS = 'v732-release-health-rollback-pass';
 const RELEASE_SNAPSHOT_PASS = 'v732-persistent-release-snapshot-pass';
 const RELEASE_DELTA_BASELINE_PASS = 'v733-release-delta-baseline-pass';
+const RELEASE_ACTIVATION_RECOVERY_PASS = 'v783-release-activation-recovery-pass';
+const RELEASE_STATE_TRANSACTION_PASS = 'v783-release-state-transaction-pass';
 
 function buildNumber(build) {
   const match = String(build || '').match(/^rebuild-v(\d+)$/);
@@ -34,7 +36,7 @@ function safeJsonRead(file) {
 function fsyncFile(file) {
   let fd = null;
   try {
-    fd = fs.openSync(file, 'r');
+    fd = fs.openSync(file, 'r+');
     fs.fsyncSync(fd);
   } finally {
     if (fd != null) fs.closeSync(fd);
@@ -54,17 +56,32 @@ function writeJsonAtomic(file, value) {
 }
 
 function copyTreeAtomic(sourceDir, targetDir, metadata) {
-  if (!sourceDir || !fs.existsSync(sourceDir)) return false;
   const parent = path.dirname(targetDir);
+  const previous = targetDir + '.previous';
   fs.mkdirSync(parent, { recursive:true });
   const tmp = `${targetDir}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
-  fs.rmSync(tmp, { recursive:true, force:true });
   fs.mkdirSync(tmp, { recursive:true });
-  fs.cpSync(sourceDir, tmp, { recursive:true, dereference:true, errorOnExist:false, force:true });
-  writeJsonAtomic(path.join(tmp, '.release-snapshot.json'), metadata);
-  fs.rmSync(targetDir, { recursive:true, force:true });
-  fs.renameSync(tmp, targetDir);
-  return true;
+  try {
+    fs.cpSync(sourceDir, tmp, { recursive:true, dereference:true, errorOnExist:false, force:true });
+    writeJsonAtomic(path.join(tmp, '.release-snapshot.json'), metadata);
+    // Check the staged copy before replacing a possibly usable same-build snapshot.
+    assertReleaseDir(tmp, metadata.build, 'staged snapshot');
+    const hadPrevious = fs.existsSync(targetDir);
+    if (hadPrevious) fs.renameSync(targetDir, previous);
+    let published = false;
+    try {
+      fs.renameSync(tmp, targetDir);
+      published = true;
+      assertReleaseDir(targetDir, metadata.build, 'published snapshot');
+    } catch (error) {
+      if (published) fs.rmSync(targetDir, { recursive:true, force:true });
+      if (hadPrevious) fs.renameSync(previous, targetDir);
+      throw error;
+    }
+    if (hadPrevious) fs.rmSync(previous, { recursive:true, force:true });
+  } finally {
+    fs.rmSync(tmp, { recursive:true, force:true });
+  }
 }
 
 
@@ -96,21 +113,64 @@ function inspectReleaseDir(publicDir, expectedBuild = '') {
     'login.html',
     'library.html',
     'offline.html',
-    path.join('scripts', 'service-worker-register.js')
+    'scripts/service-worker-register.js'
   ];
-  const missing = required.filter(rel => !fs.existsSync(path.join(publicDir, rel)));
-  const version = safeJsonRead(releaseVersionFile(publicDir));
+  const missing = [];
+  const invalid = [];
+  for (const rel of required) {
+    const file = path.join(publicDir, rel);
+    try {
+      if (!fs.statSync(file).isFile()) invalid.push({ path:rel, reason:'not a regular file' });
+      else fs.accessSync(file, fs.constants.R_OK);
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') missing.push(rel);
+      else invalid.push({ path:rel, reason:error.code || 'unreadable' });
+    }
+  }
+  let version = null;
+  let versionError = '';
+  try {
+    version = JSON.parse(fs.readFileSync(releaseVersionFile(publicDir), 'utf8'));
+  } catch (error) {
+    versionError = error.code || 'invalid JSON';
+  }
   const build = normalizeBuild(version && version.buildId);
   const expected = normalizeBuild(expectedBuild);
-  const ok = missing.length === 0 && !!build && (!expected || build === expected);
+  if (!versionError && !build) versionError = 'missing or invalid buildId';
+  const ok = missing.length === 0 && invalid.length === 0 && !!build && (!expected || build === expected);
   return {
     ok,
     build,
     expectedBuild:expected,
     missing,
+    invalid,
+    versionError,
     version:version || null,
     pass:RELEASE_SNAPSHOT_PASS
   };
+}
+
+function assertReleaseDir(publicDir, expectedBuild, stage) {
+  const inspected = inspectReleaseDir(publicDir, expectedBuild);
+  if (inspected.ok) return inspected;
+  const details = [];
+  if (inspected.missing.length) details.push('missing files: ' + inspected.missing.join(', '));
+  for (const entry of inspected.invalid) details.push(entry.path + ': ' + entry.reason);
+  if (inspected.versionError) details.push('version.json: ' + inspected.versionError);
+  else if (inspected.build !== inspected.expectedBuild) details.push('version.json buildId: ' + inspected.build);
+  throw Object.assign(new Error('release ' + stage + ' verification failed for ' + expectedBuild
+    + ' in ' + publicDir + ' (' + details.join('; ') + ')'), { code:'RELEASE_SNAPSHOT_INVALID' });
+}
+
+function recoverSnapshotReplacement(targetDir, build) {
+  const previous = targetDir + '.previous';
+  if (!fs.existsSync(previous)) return;
+  if (!inspectReleaseDir(targetDir, build).ok && inspectReleaseDir(previous, build).ok) {
+    fs.rmSync(targetDir, { recursive:true, force:true });
+    fs.renameSync(previous, targetDir);
+  } else {
+    fs.rmSync(previous, { recursive:true, force:true });
+  }
 }
 
 function createReleaseStateService(options = {}) {
@@ -124,6 +184,8 @@ function createReleaseStateService(options = {}) {
   const releasesRoot = path.join(dataDir, 'system-releases');
   const existingInstallSignals = Array.isArray(options.existingInstallSignals) ? options.existingInstallSignals.map(String) : [];
   let state = null;
+  let activeRevision = null;
+  let packageSnapshotDir = '';
   const buildDirs = new Map();
   const bundledBaselinePacks = new Map();
 
@@ -141,6 +203,7 @@ function createReleaseStateService(options = {}) {
       const build = normalizeBuild(entry.name);
       if (!build) continue;
       const publicDir = path.join(releasesRoot, entry.name, 'public');
+      recoverSnapshotReplacement(publicDir, build);
       const inspected = inspectReleaseDir(publicDir, build);
       if (inspected.ok) buildDirs.set(build, publicDir);
     }
@@ -149,21 +212,25 @@ function createReleaseStateService(options = {}) {
   function persistSnapshot(build, sourcePublicDir, source = 'package') {
     const normalized = normalizeBuild(build);
     if (!normalized) throw new Error('invalid snapshot build');
+    assertReleaseDir(sourcePublicDir, normalized, 'package source');
     const target = persistedPublicDir(normalized);
     const existing = inspectReleaseDir(target, normalized);
-    if (existing.ok) {
+    const revisionPath=path.join(sourcePublicDir,'metadata-assets.json');
+    const packageAssetRevision=fs.existsSync(revisionPath)?sha256File(revisionPath):'';
+    const snapshotMetadata=safeJsonRead(path.join(target,'.release-snapshot.json'));
+    if (existing.ok && (!packageAssetRevision || snapshotMetadata?.packageAssetRevision===packageAssetRevision)) {
       buildDirs.set(normalized, target);
       return target;
     }
     copyTreeAtomic(sourcePublicDir, target, {
+      packageAssetRevision,
       schemaVersion:1,
       build:normalized,
       source,
       createdAt:nowIso(),
       pass:RELEASE_SNAPSHOT_PASS
     });
-    const verified = inspectReleaseDir(target, normalized);
-    if (!verified.ok) throw new Error(`release snapshot verification failed for ${normalized}`);
+    if (activeRevision?.dir === target) activeRevision = null;
     buildDirs.set(normalized, target);
     return target;
   }
@@ -190,7 +257,15 @@ function createReleaseStateService(options = {}) {
   }
 
   function materializeBundledBaselinePack(packPath) {
-    const loaded = verifyReleaseBaselinePack(packPath, packagePublicDir, { includePayloads:true });
+    let loaded;
+    try {
+      loaded = verifyReleaseBaselinePack(packPath, packagePublicDir, { includePayloads:true });
+    } catch (error) {
+      const rejectedBuild = buildFromBaselinePackPath(packPath);
+      bundledBaselinePacks.delete(rejectedBuild);
+      logger.error('[system-update] Bundled baseline rejected for ' + rejectedBuild + ': ' + error.message);
+      return '';
+    }
     const manifest = loaded.pack;
     const normalized = normalizeBuild(manifest.build);
     if (!normalized) return '';
@@ -233,8 +308,7 @@ function createReleaseStateService(options = {}) {
         createdAt:nowIso(),
         pass:RELEASE_DELTA_BASELINE_PASS
       });
-      const verified = inspectReleaseDir(tmp, normalized);
-      if (!verified.ok) throw new Error(`packed release snapshot verification failed for ${normalized}`);
+      assertReleaseDir(tmp, normalized, 'packed snapshot');
       fs.rmSync(target, { recursive:true, force:true });
       fs.renameSync(tmp, target);
       buildDirs.set(normalized, target);
@@ -265,13 +339,15 @@ function createReleaseStateService(options = {}) {
     const packageNumber = buildNumber(packageBuild);
     return Array.from(new Set([...buildDirs.keys(), ...bundledBaselinePacks.keys()]))
       .filter(build => buildNumber(build) > 0 && buildNumber(build) < packageNumber)
-      .sort((a, b) => buildNumber(b) - buildNumber(a))[0] || '';
+      .sort((a, b) => buildNumber(b) - buildNumber(a))
+      .find(build => ensureBuildMaterialized(build)) || '';
   }
 
   function normalizeState(raw = {}) {
     const activeBuild = normalizeBuild(raw.activeBuild);
     const pendingBuild = normalizeBuild(raw.pendingBuild);
     const previousBuild = normalizeBuild(raw.previousBuild);
+    const activationPhase = String(raw.activationPhase || '') === 'pending_health' ? 'pending_health' : '';
     return {
       schemaVersion:RELEASE_STATE_SCHEMA_VERSION,
       activeBuild,
@@ -283,35 +359,89 @@ function createReleaseStateService(options = {}) {
       activatedBy:String(raw.activatedBy || ''),
       lastRollbackAt:String(raw.lastRollbackAt || ''),
       lastRollbackReason:String(raw.lastRollbackReason || ''),
+      activationPhase,
+      activationTargetBuild:activationPhase ? normalizeBuild(raw.activationTargetBuild) : '',
+      activationPreviousBuild:activationPhase ? normalizeBuild(raw.activationPreviousBuild) : '',
+      activationStartedAt:activationPhase ? String(raw.activationStartedAt || '') : '',
+      activationActor:activationPhase ? String(raw.activationActor || '') : '',
       pass:RELEASE_STATE_SERVICE_PASS
     };
   }
 
+  function withoutActivationTransaction(raw = {}) {
+    return {
+      ...raw,
+      activationPhase:'',
+      activationTargetBuild:'',
+      activationPreviousBuild:'',
+      activationStartedAt:'',
+      activationActor:''
+    };
+  }
+
   function persistState(next) {
-    state = normalizeState(next);
-    writeJsonAtomic(statePath, state);
+    const normalized = normalizeState(next);
+    // Commit the durable state first. Mutating the in-memory/runtime pointers
+    // before an fsync+rename succeeds can leave one process serving a build
+    // that is different from the build recorded on disk after a write error.
+    writeJsonAtomic(statePath, normalized);
+    state = normalized;
     configureReleaseRuntimeContext(state);
     return state;
+  }
+
+  function recoverInterruptedActivation() {
+    if (!state || state.activationPhase !== 'pending_health') return false;
+    const interruptedTarget = normalizeBuild(state.activationTargetBuild) || normalizeBuild(state.activeBuild);
+    const previous = normalizeBuild(state.activationPreviousBuild);
+    const rollbackAvailable = !!(previous && hasAvailableBuild(previous));
+    const recovered = withoutActivationTransaction({
+      ...state,
+      activeBuild:rollbackAvailable ? previous : '',
+      pendingBuild:interruptedTarget && interruptedTarget !== previous && hasAvailableBuild(interruptedTarget) ? interruptedTarget : '',
+      lastRollbackAt:nowIso(),
+      lastRollbackReason:rollbackAvailable ? 'interrupted_activation_recovered' : 'interrupted_activation_previous_unavailable',
+      updatedAt:nowIso()
+    });
+    state = normalizeState(recovered);
+    return true;
   }
 
   function initialize() {
     fs.mkdirSync(releasesRoot, { recursive:true });
     registerPersistedSnapshots();
     registerBundledBaselinePacks();
-    persistSnapshot(packageBuild, packagePublicDir, 'package');
+    let packageFailure;
+    try {
+      packageSnapshotDir = persistSnapshot(packageBuild, packagePublicDir, 'package');
+    } catch (error) {
+      if (error.code !== 'RELEASE_SNAPSHOT_INVALID') throw error;
+      packageSnapshotDir = '';
+      packageFailure = error;
+    }
 
     const raw = safeJsonRead(statePath);
     if (raw && Number(raw.schemaVersion) === RELEASE_STATE_SCHEMA_VERSION) {
       state = normalizeState(raw);
+      // A crash can happen after the target build is durably selected but
+      // before the post-activation health check commits. Fail closed by
+      // restoring the previous build and leaving the target pending.
+      recoverInterruptedActivation();
       if (!hasAvailableBuild(state.activeBuild)) state.activeBuild = '';
       if (state.pendingBuild && !hasAvailableBuild(state.pendingBuild)) state.pendingBuild = '';
     } else {
       state = normalizeState({});
     }
 
-    if (!state.activeBuild) {
-      const previous = choosePreviousBaseline();
-      if (previous && isExistingInstallation()) {
+    if (!packageFailure && state.activeBuild && !ensureBuildMaterialized(state.activeBuild)) state.activeBuild = '';
+    if (packageFailure) {
+      const activeDir = buildDirs.get(state.activeBuild);
+      if (!activeDir || !inspectReleaseDir(activeDir, state.activeBuild).ok) throw packageFailure;
+      if (state.pendingBuild === packageBuild) state.pendingBuild = '';
+      logger.error('[system-update] ' + packageFailure.message + '. Staying on verified active release ' + state.activeBuild);
+    } else if (!state.activeBuild) {
+      const previous = isExistingInstallation() ? choosePreviousBaseline() : '';
+      if (previous) {
         state.activeBuild = previous;
         state.pendingBuild = packageBuild;
       } else {
@@ -323,10 +453,6 @@ function createReleaseStateService(options = {}) {
     } else if (state.activeBuild === packageBuild) {
       state.pendingBuild = '';
     }
-
-    // Only an actually active bundled baseline is materialized during startup.
-    // Rollback-only baselines stay compressed until health/serve/rollback needs them.
-    if (state.activeBuild && !buildDirs.has(state.activeBuild)) ensureBuildMaterialized(state.activeBuild);
 
     state.packageBuild = packageBuild;
     state.updatedAt = nowIso();
@@ -359,13 +485,31 @@ function createReleaseStateService(options = {}) {
     return getPublicDirForBuild(active) || packagePublicDir;
   }
 
+  function getCoordinatorPublicDir() {
+    return packageSnapshotDir || getActivePublicDir();
+  }
+
   function getPendingPublicDir() {
     return getPublicDirForBuild(state && state.pendingBuild);
   }
 
+  function getActiveAssetRevision() {
+    const dir = getActivePublicDir();
+    if (activeRevision?.dir !== dir) {
+      const revision = safeJsonRead(path.join(dir, 'metadata-assets.json'))?.assetRevision;
+      activeRevision = { dir, value:/^[a-f0-9]{12}$/.test(revision || '') ? revision : '' };
+    }
+    return activeRevision.value;
+  }
+
   function canServeBuild(build) {
     const normalized = normalizeBuild(build);
-    return !!(normalized && state && (normalized === state.activeBuild || normalized === state.pendingBuild) && hasAvailableBuild(normalized));
+    // Keep the immediately previous release addressable for versioned static
+    // requests while stale/deferred tabs drain. Executable assets remain
+    // fail-closed in the active Service Worker until the client handshakes.
+    return !!(normalized && state
+      && (normalized === state.activeBuild || normalized === state.pendingBuild || normalized === state.previousBuild)
+      && hasAvailableBuild(normalized));
   }
 
   function resolveVersionedBuildFromRequest(req) {
@@ -401,6 +545,8 @@ function createReleaseStateService(options = {}) {
       build:normalized,
       publicDir,
       missing:inspected.missing,
+      invalid:inspected.invalid,
+      versionError:inspected.versionError,
       version:inspected.version,
       pass:RELEASE_HEALTH_ROLLBACK_PASS
     };
@@ -420,9 +566,14 @@ function createReleaseStateService(options = {}) {
       materializedBuilds:Array.from(buildDirs.keys()).sort((a, b) => buildNumber(a) - buildNumber(b)),
       activeHealth:health(snapshot.activeBuild),
       pendingHealth:snapshot.pendingBuild ? health(snapshot.pendingBuild) : null,
+      previousHealth:snapshot.previousBuild ? health(snapshot.previousBuild) : null,
       pass:RELEASE_STATE_SERVICE_PASS,
       activationPass:RELEASE_ATOMIC_ACTIVATION_PASS,
-      rollbackPass:RELEASE_HEALTH_ROLLBACK_PASS
+      rollbackPass:RELEASE_HEALTH_ROLLBACK_PASS,
+      activationPhase:snapshot.activationPhase || '',
+      activationTargetBuild:snapshot.activationTargetBuild || '',
+      recoveryPass:RELEASE_ACTIVATION_RECOVERY_PASS,
+      transactionPass:RELEASE_STATE_TRANSACTION_PASS
     };
   }
 
@@ -442,19 +593,20 @@ function createReleaseStateService(options = {}) {
     }
 
     const before = { ...state };
-    const next = {
+    const activationStartedAt = nowIso();
+    const transition = {
       ...state,
-      previousBuild:state.activeBuild,
       activeBuild:target,
       pendingBuild:'',
       packageBuild,
-      activatedAt:nowIso(),
-      activatedBy:String(actor || ''),
-      updatedAt:nowIso(),
-      lastRollbackAt:'',
-      lastRollbackReason:''
+      updatedAt:activationStartedAt,
+      activationPhase:'pending_health',
+      activationTargetBuild:target,
+      activationPreviousBuild:state.activeBuild,
+      activationStartedAt,
+      activationActor:String(actor || '')
     };
-    persistState(next);
+    persistState(transition);
 
     let postHealth;
     try {
@@ -463,17 +615,47 @@ function createReleaseStateService(options = {}) {
       postHealth = { ok:false, build:target, error:String(error && error.message || error || 'post activation health check failed') };
     }
     if (!postHealth || !postHealth.ok) {
-      const rollback = {
+      const rollback = withoutActivationTransaction({
         ...before,
         packageBuild,
         lastRollbackAt:nowIso(),
         lastRollbackReason:'post_activation_health_failed',
         updatedAt:nowIso()
-      };
-      persistState(rollback);
+      });
+      try {
+        persistState(rollback);
+      } catch (rollbackError) {
+        const error = new Error('release activation health check failed and rollback persistence failed');
+        error.code = 'RELEASE_ACTIVATION_ROLLBACK_PERSIST_FAILED';
+        error.health = postHealth;
+        error.rollbackError = rollbackError;
+        throw error;
+      }
       const error = new Error('release activation rolled back after health check failure');
       error.code = 'RELEASE_ACTIVATION_ROLLED_BACK';
       error.health = postHealth;
+      throw error;
+    }
+
+    const committed = withoutActivationTransaction({
+      ...state,
+      previousBuild:before.activeBuild,
+      activatedAt:nowIso(),
+      activatedBy:String(actor || ''),
+      updatedAt:nowIso(),
+      lastRollbackAt:'',
+      lastRollbackReason:''
+    });
+    try {
+      persistState(committed);
+    } catch (commitError) {
+      // The durable transition still carries pending_health. A restart will
+      // automatically restore the previous build rather than trusting a
+      // target whose commit record could not be fsynced.
+      const error = new Error('release activation commit persistence failed');
+      error.code = 'RELEASE_ACTIVATION_COMMIT_PERSIST_FAILED';
+      error.health = postHealth;
+      error.commitError = commitError;
       throw error;
     }
 
@@ -488,7 +670,9 @@ function createReleaseStateService(options = {}) {
       packageBuild,
       health:postHealth,
       pass:RELEASE_ATOMIC_ACTIVATION_PASS,
-      rollbackPass:RELEASE_HEALTH_ROLLBACK_PASS
+      rollbackPass:RELEASE_HEALTH_ROLLBACK_PASS,
+      recoveryPass:RELEASE_ACTIVATION_RECOVERY_PASS,
+      transactionPass:RELEASE_STATE_TRANSACTION_PASS
     };
   }
 
@@ -499,6 +683,8 @@ function createReleaseStateService(options = {}) {
     activatePending,
     getPublicDirForBuild,
     getActivePublicDir,
+    getCoordinatorPublicDir,
+    getActiveAssetRevision,
     getPendingPublicDir,
     canServeBuild,
     resolveVersionedBuildFromRequest,
@@ -518,7 +704,10 @@ module.exports = {
   RELEASE_HEALTH_ROLLBACK_PASS,
   RELEASE_SNAPSHOT_PASS,
   RELEASE_DELTA_BASELINE_PASS,
+  RELEASE_ACTIVATION_RECOVERY_PASS,
+  RELEASE_STATE_TRANSACTION_PASS,
   buildNumber,
   inspectReleaseDir,
+  assertReleaseDir,
   createReleaseStateService
 };

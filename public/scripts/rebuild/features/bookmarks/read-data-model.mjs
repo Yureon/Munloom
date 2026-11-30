@@ -1,4 +1,6 @@
+import {getUiLocale} from '../../core/ui-locale.mjs';
 import { formatPercent } from '../../core/utils.mjs';
+import {sanitizeLibraryId,MAX_LIBRARY_RECORD_KEY_LENGTH} from '../../shared/library-identifiers.mjs';
 
 export const TABS = [
   { id: 'progress', label: '읽기 위치' },
@@ -31,13 +33,14 @@ function filenameTitle(value) {
 function usableTitle(value, identifier = '') {
   const text = compactText(value);
   if (!text) return '';
-  const id = compactText(identifier, 160);
+  const id = sanitizeLibraryId(identifier);
   if ((id && text === id) || isOpaqueReadDataIdentifier(text)) return '';
   return text;
 }
 
 function addCandidate(map, key, value, identifier = '') {
-  const id = compactText(key, 160);
+  const id = String(key || '').trim();
+  if(id.length>MAX_LIBRARY_RECORD_KEY_LENGTH)return;
   const title = usableTitle(value, identifier || id);
   if (!id || !title || map.has(id)) return;
   map.set(id, title);
@@ -45,9 +48,9 @@ function addCandidate(map, key, value, identifier = '') {
 
 function addRecordCandidates(novelTitles, episodeTitles, record = {}) {
   if (!record || typeof record !== 'object') return;
-  const novelId = compactText(record.novelId || record.id, 160);
+  const novelId = sanitizeLibraryId(record.novelId || record.id);
   if (!novelId) return;
-  const episodeId = compactText(record.episodeId || record.resumeEpisodeId, 160);
+  const episodeId = sanitizeLibraryId(record.episodeId || record.resumeEpisodeId);
 
   addCandidate(novelTitles, novelId, record.novelTitle, novelId);
   addCandidate(novelTitles, novelId, record.workTitle, novelId);
@@ -72,7 +75,7 @@ function addProgressCandidates(novelTitles, episodeTitles, progress = {}) {
 }
 
 export function shortReadDataIdentifier(value) {
-  const text = compactText(value, 160);
+  const text = sanitizeLibraryId(value);
   if (!text) return '';
   if (text.length <= 14) return text;
   return `${text.slice(0, 8)}…${text.slice(-4)}`;
@@ -90,8 +93,8 @@ export function createReadDataTitleResolver(app) {
   }
 
   function resolve(record = {}, options = {}) {
-    const novelId = compactText(record?.novelId || options.novelId, 160);
-    const episodeId = compactText(record?.episodeId || options.episodeId, 160);
+    const novelId = sanitizeLibraryId(record?.novelId || options.novelId);
+    const episodeId = sanitizeLibraryId(record?.episodeId || options.episodeId);
     const novel = liveNovel(novelId);
     const episode = episodeId && Array.isArray(novel?.episodes)
       ? novel.episodes.find(item => String(item?.id || '') === episodeId) || null
@@ -197,5 +200,5 @@ export function formatSnapshotPosition(snap) {
 
 export function formatDate(ts) {
   const n = Number(ts);
-  return new Date(Number.isFinite(n) && n > 0 ? n : Date.now()).toLocaleString();
+  return new Date(Number.isFinite(n) && n > 0 ? n : Date.now()).toLocaleString(getUiLocale());
 }
