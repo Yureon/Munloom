@@ -8,11 +8,33 @@
 
 현재 소스: **v1222 / 12.22.0 / rebuild-v1222**.
 
-> **GitHub용 소스 배포판 — 설치·업데이트 가능, 최신 통합 CI 확인 필요.**
+> **v1222 — 기술적 배포 검증 완료 (Linux AMD64).**
 >
-> 개인 운영판과 공통 소스 및 고정 의존성을 사용합니다. 일반 서버에서 설치할 수 있으며 설치/업데이트 과정의 빌드 및 검증은 생략하지 않습니다. 제3자 재배포 검토는 미완료이므로 권리 확인 전 저장소는 비공개로 유지하세요. GHCR 이미지는 게시하지 않습니다.
+> 개인 운영판과 공통 소스 및 고정 의존성을 사용합니다. 개인판의 실제 서버 정상 동작이 확인되었으며, GitHub용 소스는 2026년 11월 30일 GitHub Actions에서 실제 Docker 신규 설치 및 업데이트 검증을 통과했습니다. 설치/업데이트 과정의 빌드 및 검증은 생략하지 않습니다. 제3자 재배포 검토는 미완료이므로 권리 확인 전 저장소는 비공개로 유지하세요. GHCR 이미지는 게시하지 않습니다.
 >
 > 사이트별 기본 메타데이터 공급자 및 브라우저 확장 프로그램은 제외합니다. 사용자 정의 공급자, 서버 브라우저 로그인 및 수동 편집은 유지합니다. 개인판과 별도 설치하세요. TXT+일러스트 파일 형식 프리셋은 메타데이터 공급자 프리셋과 별개입니다.
+
+## v1222 배포 검증
+
+2026년 11월 30일 기준, `v1222` 브랜치의 커밋 `cbfaea193a06f684835a926379fe3016c5f02540`에서 GitHub Actions의 **Release qualification** (`linux-amd64`, Ubuntu 24.04) 작업이 정상 완료되었습니다. 이 커밋을 v1222의 기술적 검증 기준으로 기록합니다.
+
+| 검증 항목 | 결과 |
+| --- | --- |
+| 전체 릴리스 회귀 검사 | **192/192 통과, 실패 0건** |
+| 설치기 모의 검사 | 49/49 통과 |
+| 업데이트 흐름 모의 검사 | 17/17 통과 |
+| 실제 Docker 신규 설치 및 업데이트 | 통과 |
+| Rust/WASM 빌드 단계 및 프런트엔드 빌드 검증 | 통과 |
+| Sharp 0.35.6 / libvips 8.18.8 이미지 처리 검사 | 통과 |
+| 로컬 저장소 및 관리자 서재·콘텐츠 API | 통과 |
+| 사용자 정의 메타데이터 공급자 보존 | 통과 |
+| 테스트 데이터 백업·컨테이너 교체·최종 헬스체크 | 통과 |
+| npm 보안 감사 | 당시 실행 결과 보고된 취약점 0건 |
+| 제3자 라이선스 인벤토리 검사 | 통과 (재배포 권리 승인과 별개) |
+
+실제 CI 로그에서 `INSTALL_OK`, `CURRENT_REGRESSION_FIXTURES_PASS`, `P1_IMAGE_FIXTURE_CHECKS_PASS`, `DEPLOY_OK`, `REAL_INSTALL_UPDATE_PASS`가 확인되었습니다. [GitHub Actions 검증 기록](https://github.com/Yureon/Rebuild_txt_reader/actions)에서 이후 커밋의 검사 결과를 확인할 수 있습니다.
+
+이 결과는 해당 커밋 및 검사 환경의 기술적 검증 기록입니다. 모든 브라우저·기기, CPU 아키텍처, 실제 운영 데이터의 마이그레이션 및 미래 의존성 취약점까지 보증하지 않습니다. 제3자 재배포 권리 검토 및 GHCR 이미지 게시는 별도로 관리하며, 이 CI 성공만으로 공개 재배포를 승인하지 않습니다.
 
 ## 어떤 프로젝트인가요?
 
@@ -41,11 +63,11 @@
 
 ## 빠른 시작
 
-동일 배포판의 배포용 ZIP을 `/opt`에 준비합니다. ZIP 안에는 `txt-reader/` 디렉터리가 포함되어 있습니다. 기존 설치에는 아래 신규 설치 명령 대신 업데이트 절차를 사용하세요.
+GitHub용 소스 ZIP (`txt_reader_v1222_github.zip`)을 `/opt`에 준비합니다. ZIP 안에는 `txt-reader/` 디렉터리가 포함되어 있습니다. 기존 설치에는 아래 신규 설치 명령 대신 업데이트 절차를 사용하세요.
 
 ```bash
 cd /opt
-sudo unzip txt_reader_v1222_deploy.zip
+sudo unzip txt_reader_v1222_github.zip
 cd /opt/txt-reader
 sudo bash install.sh
 ```
@@ -76,11 +98,11 @@ Sharp는 libvips 기반이며 지원되는 웹 이미지의 변환·축소에 �
 
 ## 사전 빌드 이미지 (선택 사항)
 
-실제 승인된 GHCR 이미지가 게시된 경우에만 대응 소스 ZIP을 사용하고 `bash install.sh --image 'ghcr.io/owner/repo@sha256:실제64자리digest'` 형태로 신뢰된 digest를 지정할 수 있습니다. 예시 자체는 실행 가능한 참조가 아닙니다. 태그만 지정하는 설치는 지원하지 않습니다. 이미지가 Sharp를 포함하지 않으면 ImageMagick을 선택해야 합니다. 이후 소스 업데이트를 위해 대응 ZIP을 보관하세요. 현재 후보에는 사전 빌드 이미지가 포함되지 않습니다.
+실제 승인된 GHCR 이미지가 게시된 경우에만 대응 소스 ZIP을 사용하고 `bash install.sh --image 'ghcr.io/owner/repo@sha256:실제64자리digest'` 형태로 신뢰된 digest를 지정할 수 있습니다. 예시 자체는 실행 가능한 참조가 아닙니다. 태그만 지정하는 설치는 지원하지 않습니다. 이미지가 Sharp를 포함하지 않으면 ImageMagick을 선택해야 합니다. 이후 소스 업데이트를 위해 대응 ZIP을 보관하세요. 현재 GitHub용 소스 배포판에는 사전 빌드 이미지가 포함되지 않습니다.
 
 ## 배포 파일 구분
 
-운영용 `txt_reader_v1222_deploy.zip`은 소스 빌드·검증·업데이트에 필요한 파일을 포함합니다. `txt_reader_v1222_full.zip`은 개인 개발용 전체본이며 공개 저장소에 올리는 용도가 아닙니다. 공개 검토 후보는 별도 큐레이션된 소스이고 개인 운영판과 교차 설치하지 않습니다. 라이브 `.env`, `data/`, 소설 원본, `node_modules`는 배포 ZIP에 포함되지 않습니다.
+GitHub용 `txt_reader_v1222_github.zip`은 소스 빌드·검증·설치·업데이트에 필요한 파일을 포함합니다. 개인 서버용 `txt_reader_v1222_deploy.zip`과 개인 개발용 전체본 `txt_reader_v1222_full.zip`은 GitHub용 배포판과 구분하며 공개 저장소에 올리지 않습니다. 개인 운영판과 GitHub용 배포판은 교차 설치하지 않습니다. 라이브 `.env`, `data/`, 소설 원본, `node_modules`는 배포 ZIP에 포함되지 않습니다.
 
 ## 업데이트
 
@@ -88,7 +110,7 @@ Sharp는 libvips 기반이며 지원되는 웹 이미지의 변환·축소에 �
 
 ```bash
 cd /opt
-unzip -o txt_reader_v1222_deploy.zip
+unzip -o txt_reader_v1222_github.zip
 cd /opt/txt-reader
 bash tools/check-update-host.sh
 bash update.sh
