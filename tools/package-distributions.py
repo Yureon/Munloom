@@ -4,9 +4,9 @@ import argparse,json,os,re,zipfile,tempfile,subprocess,sys,shutil
 from pathlib import Path
 from collections import defaultdict
 ROOT=Path(__file__).resolve().parents[1]
-ROOT_FILES=set('.dockerignore .env.example .gitignore .npmrc AGENTS.md CHANGELOG.md LICENSE.md NOTICE.md THIRD-PARTY-NOTICES.md CONTRIBUTING.md SECURITY.md README.en.md Dockerfile Makefile README.md docker-compose.yml docker-compose.example.yml docker-compose.cloudflare-tunnel.example.yml docker-entrypoint.sh frontend-build-receipt.json install.sh package.json package-lock.json server.js'.split())
+ROOT_FILES=set('.dockerignore .env.example .gitignore .npmrc AGENTS.md CHANGELOG.md LICENSE.md NOTICE.md THIRD-PARTY-NOTICES.md CONTRIBUTING.md SECURITY.md README.en.md Dockerfile Makefile README.md docker-compose.yml docker-compose.example.yml docker-compose.cloudflare-tunnel.example.yml docker-entrypoint.sh frontend-build-receipt.json install.sh update.sh package.json package-lock.json server.js'.split())
 APP_DIRS={'server','public','native-image-deps','extensions','site-language-packs','third-party'}
-DOCS={'docs/README.md','docs/INSTALL.md','docs/UPDATE.md','docs/USER-GUIDE.md','docs/PUBLICATION.md','docs/DEPENDENCY-REFRESH.md'}
+DOCS={'docs/README.md','docs/INSTALL.md','docs/UPDATE.md','docs/USER-GUIDE.md','docs/PUBLICATION.md','docs/DEPENDENCY-REFRESH.md','docs/environment.md','docs/ARCHITECTURE.md'}
 TOOLS={'tools/'+n for n in '''audit-third-party.py checks/third-party-evidence-smoke.py collect-image-license-evidence.sh update.sh update-console.js check-update-host.sh prebuilt-source-proof.js run-image-fixture.sh migrate_env.js prepare-native-image-deps.sh build-rust-wasm.sh build-frontend-bundles.js frontend-build-proof.js sync-bundled-release-assets.js prune-unused-assets.js generate-pwa-content-hashes.js build-local-offline-packs.mjs qualify-image-docker.sh install_site_language_packs.sh fix_docker_data_permissions.sh checks/v1185-regression-runner.js checks/v1185-regression-suites.json checks/regression-process.js checks/v1192-comic-native-smoke.js checks/v1222-shared-local-metadata-browser.js'''.split()}
 def inventory(root=ROOT):
     paths={}
@@ -22,7 +22,7 @@ def inventory(root=ROOT):
 def deployment(paths):
     suites=json.loads(paths['tools/checks/v1185-regression-suites.json'].read_text())
     seeds=TOOLS|{'tools/checks/'+name for group in ('core','extended','imageDocker','requiresPreviousRelease') for name in suites[group]}
-    keep=ROOT_FILES|DOCS|seeds|({'.gitattributes','LICENSE','LICENSE.md','NOTICE','NOTICE.md'}&paths.keys())|{n for n in paths if n.split('/')[0] in APP_DIRS or n.startswith(('tools/fixtures/','tools/test-fixtures/','tools/checks/fixtures/','tools/checks/helpers/','docs/validation/v1218-'))}
+    keep=ROOT_FILES|DOCS|seeds|({'.gitattributes','LICENSE','LICENSE.md','NOTICE','NOTICE.md','PRIVATE_DEPLOYMENT_ONLY','PRIVATE-DEPLOYMENT.md'}&paths.keys())|{n for n in paths if n.split('/')[0] in APP_DIRS or n.startswith(('tools/fixtures/','tools/test-fixtures/','tools/checks/fixtures/','tools/checks/helpers/','docs/validation/v1218-'))}
     if keep-paths.keys():raise RuntimeError(f'Missing deployment inputs: {sorted(keep-paths.keys())}')
     # Conservative literal dependency closure for current gates; not historical registry names.
     candidates=defaultdict(set)
@@ -30,7 +30,7 @@ def deployment(paths):
         if n.startswith(('tools/','docs/validation/')) and n not in keep and not n.startswith('tools/verified-npm-locks/'):
             p=Path(n);candidates[p.name].add(n)
             if p.suffix in ('.js','.mjs','.cjs','.sh','.py'):candidates[p.stem].add(n)
-    queue=list(seeds|{'install.sh','Dockerfile','Makefile'});seen=set()
+    queue=list(seeds|{'install.sh','update.sh','Dockerfile','Makefile'});seen=set()
     while queue:
         n=queue.pop()
         if n in seen:continue
@@ -46,7 +46,7 @@ def deployment(paths):
 def write_zip(output,paths,names,deploy_only=False):
     with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=6) as z:
         for name in sorted(names):
-            if deploy_only and name=='docs/README.md':
+            if deploy_only and name=='docs/README.md' and '## 개발 자료 (전체본)' in paths[name].read_text():
                 body=paths[name].read_text().split('## 개발 자료 (전체본)',1)[0]
                 body+='## 개발 자료\n\n과거 보고서, 상세 개발 계약, 개발/벤치마크 도구는 전체본(`txt_reader_'+json.loads(paths['public/version.json'].read_text())['releaseLabel']+'_full.zip`)을 사용하세요. 배포본에는 현재 빌드와 업데이트 검증에 필요한 검사 및 fixture만 포함합니다.\n'
                 z.writestr('txt-reader/'+name,body)
@@ -56,6 +56,7 @@ def write_zip(output,paths,names,deploy_only=False):
     print(f'{output}: {len(names)} files, {output.stat().st_size:,} bytes')
 def main():
     ap=argparse.ArgumentParser();ap.add_argument('--output',type=Path,required=True);ap.add_argument('--list-deploy',action='store_true');ap.add_argument('--github-candidate',action='store_true',help='Also export a curated, NOT publication-approved repository candidate');args=ap.parse_args()
+    if args.github_candidate and (ROOT/'PRIVATE_DEPLOYMENT_ONLY').exists():raise SystemExit('Private server deployment only; public candidate export is not approved.')
     if (ROOT/'DEPENDENCY_REFRESH_PENDING').exists():raise SystemExit('Dependency refresh candidate is unqualified; review before packaging.')
     if (ROOT/'data').exists() or (ROOT/'.env').exists():raise SystemExit('Use a clean source tree, not live data.')
     paths=inventory();deploy=deployment(paths)

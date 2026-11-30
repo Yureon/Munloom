@@ -5,7 +5,7 @@ const fs=require('node:fs'),path=require('node:path'),{spawnSync}=require('node:
 const root=path.resolve(__dirname,'../..'),suite=require('./v1185-regression-suites.json');
 const args=process.argv.slice(2);assert(args.every(a=>['--core','--historical','--source-only'].includes(a)),'Unknown options');
 const coreOnly=args.includes('--core'),sourceOnly=args.includes('--source-only'),historical=args.includes('--historical');
-if(fs.existsSync(path.join(root,'data')))throw Error('Run in build staging (no live data directory). Use tools/update.sh --regression.');
+if(fs.existsSync(path.join(root,'data')))throw Error('Run in build staging (no live data directory). Use bash update.sh.');
 if(process.env.NODE_PATH||process.env.NODE_OPTIONS)throw Error('Unset NODE_PATH/NODE_OPTIONS for qualification.');
 const tests=[...suite.core,...(coreOnly?[]:suite.extended),...(historical?suite.historicalUnresolved:[])];
 if(process.env.TXT_READER_QA_CONTENT_BASELINE_ROOT&&!coreOnly)tests.push(...suite.requiresPreviousRelease);

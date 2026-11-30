@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
-# First installation only. Existing installations must use tools/update.sh.
+# First installation only. Existing installations must use update.sh.
 set +x
 set -Eeuo pipefail
 umask 077
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 cd "$ROOT"
 declare -A given=()
-lang='' ui=auto yes=0 auto_docker=0 resume=0 library='' origin='' port=3000 bind=127.0.0.1 mode=direct mount=ro owner=owner_admin proxy_cidrs='' prebuilt=''
+lang='' ui=auto yes=0 auto_docker=0 auto_update_tools=0 resume=0 library='' origin='' port=3000 bind=127.0.0.1 mode=direct mount=ro owner=owner_admin proxy_cidrs='' prebuilt='' image_engine=sharp
+# Never inherit or export an operator-entered password.
+unset install_password install_password_confirm
+install_password='' install_password_confirm=''
 log='' phase=preflight current_pid='' env_tmp='' started=$SECONDS done_count=0 total=7
 usage(){ cat <<'EOF'
 TXT Reader | INSTALL (new installation only)
-Usage: bash install.sh [--lang ko|en] [--pretty|--plain] [--yes]
+Usage: bash install.sh [--resume] [--plain]
+  Interactive by default; asks for configuration and missing host tools.
+  Advanced / unattended options (normally unnecessary):
+  --lang ko|en --yes --pretty
   --library /absolute/novels       Existing library directory (required)
   --origin http://localhost:3000   Exact public origin (no path)
   --port 3000                      Host port (container always 3000)
@@ -18,22 +24,25 @@ Usage: bash install.sh [--lang ko|en] [--pretty|--plain] [--yes]
   --mode direct|trusted-proxy|cloudflare-tunnel
   --proxy-cidrs CIDR[,CIDR...]      Required in proxy/tunnel modes
   --mount-mode ro|rw               Default: read-only
-  --owner owner_admin              Owner login ID; password generated securely
+  --image-engine sharp|imagemagick Default: Sharp (including --yes)
+  --owner owner_admin              Owner login ID; interactive prompt if omitted
+                                   Password: enter privately or generate; --yes always generates
   --install-docker                 Allow distro APT Docker install/start (Ubuntu/Debian)
+  --install-update-tools           Prepare host helpers and compatible Node/npm before install (Ubuntu/Debian)
   --image ghcr.io/owner/repo@sha256:DIGEST  Use a trusted, matching prebuilt image (optional)
   --resume                         Retry an unfinished install with unchanged .env; no existing container
   --help                           Show this help
-Existing .env/data/containers are never overwritten. No host Node/Rust required for install.
+Existing .env/data/containers are never overwritten. Docker-only install is supported; host Node/npm are required for later updates.
 EOF
 }
 fail(){ printf 'ERROR: %s\n' "$*" >&2; [[ -z $log ]] || printf 'ERROR: %s\n' "$*" >> "$log"; exit 1; }
 while (($#)); do
  case "$1" in
-  --help|-h) usage; exit 0;; --yes) yes=1; shift;; --pretty) ui=pretty; shift;; --plain|--verbose) ui=plain; shift;; --install-docker) auto_docker=1; shift;; --resume) resume=1; shift;;
-  --lang|--library|--origin|--port|--bind|--mode|--proxy-cidrs|--mount-mode|--owner|--image)
+  --help|-h) usage; exit 0;; --yes) yes=1; shift;; --pretty) ui=pretty; shift;; --plain|--verbose) ui=plain; shift;; --install-docker) auto_docker=1; shift;; --install-update-tools) auto_update_tools=1; shift;; --resume) resume=1; shift;;
+  --lang|--library|--origin|--port|--bind|--mode|--proxy-cidrs|--mount-mode|--owner|--image|--image-engine)
    (($#>=2)) && [[ $2 != --* ]] || fail "Missing value: $1"
    given[$1]=1
-   case "$1" in --lang) lang=$2;; --library) library=$2;; --origin) origin=$2;; --port) port=$2;; --bind) bind=$2;; --mode) mode=$2;; --proxy-cidrs) proxy_cidrs=$2;; --mount-mode) mount=$2;; --owner) owner=$2;; --image) prebuilt=$2;; esac; shift 2;;
+   case "$1" in --lang) lang=$2;; --library) library=$2;; --origin) origin=$2;; --port) port=$2;; --bind) bind=$2;; --mode) mode=$2;; --proxy-cidrs) proxy_cidrs=$2;; --mount-mode) mount=$2;; --owner) owner=$2;; --image) prebuilt=$2;; --image-engine) image_engine=$2;; esac; shift 2;;
   *) fail "Unknown option: $1";;
  esac
 done
@@ -54,8 +63,21 @@ if ((live)) && [[ ! -v NO_COLOR ]]; then color=1; fi
 case ${LC_ALL:-${LC_CTYPE:-${LANG:-C}}} in *[Uu][Tt][Ff]*8*) fill='█'; empty='░';; esac
 paint(){ local c=$1; shift; if ((color)); then printf '\033[%sm%s\033[0m\n' "$c" "$*"; else printf '%s\n' "$*"; fi; }
 bar(){ local a b n=$((20*done_count/total)); printf -v a '%*s' "$n" ''; printf -v b '%*s' "$((20-n))" ''; paint '1;36' "[${a// /$fill}${b// /$empty}] $((100*done_count/total))% ($done_count/$total)"; }
-begin(){ phase=$1; shift; phase_start=$SECONDS; printf '\n'; bar; paint 1 "  $(tr_msg "$1" "$2")"; printf '[%s] phase=%s\n' "$(date -Is)" "$phase" >> "$log"; }
-finish(){ done_count=$((done_count+1)); paint 32 "  [OK] $phase ($((SECONDS-phase_start))s)"; }
+# Keep the setup prompts interactive; redraw the complete progress screen after
+# configuration. No alternate-screen/cursor mode to restore on interrupt.
+phase_label=''
+install_frame(){
+ ((live)) || return 0
+ printf '\033[H\033[2J'
+ paint '1;36' 'TXT READER  |  INSTALL'
+ printf '\n'; bar; printf '\n'
+ paint 1 "  $phase_label"
+ printf '  %s | %ss\n' "$phase" "$((SECONDS-started))"
+ [[ -z ${1:-} ]] || printf '  %s\n' "$1"
+ printf '\n  Log: %s\n' "$log"
+}
+begin(){ phase=$1; shift; phase_start=$SECONDS; phase_label=$(tr_msg "$1" "$2"); if ((live)); then install_frame; else printf '\n'; bar; paint 1 "  $phase_label"; fi; printf '[%s] phase=%s\n' "$(date -Is)" "$phase" >> "$log"; }
+finish(){ done_count=$((done_count+1)); if ((live)); then install_frame "[OK] $phase ($((SECONDS-phase_start))s)"; else paint 32 "  [OK] $phase ($((SECONDS-phase_start))s)"; fi; }
 step(){
  local rc=0 s=$SECONDS last=-15 spin='|/-\' n=0; local -a statuses
  # Only the phase is logged here; commands can include sensitive arguments.
@@ -66,11 +88,11 @@ step(){
  else
   "$@" >> "$log" 2>&1 & current_pid=$!
   while kill -0 "$current_pid" 2>/dev/null; do
-   if ((live)); then printf '\r\033[2K  %s %s | %ss' "${spin:n%4:1}" "$phase" "$((SECONDS-s))"; n=$((n+1));
+   if ((live)); then install_frame "${spin:n%4:1} $(tr_msg '작업 중' 'Working') | $((SECONDS-s))s"; n=$((n+1));
    elif ((SECONDS-s-last>=15)); then printf '  > %s | %ss\n' "$phase" "$((SECONDS-s))"; last=$((SECONDS-s)); fi
    sleep 1
   done
-  wait "$current_pid" || rc=$?; current_pid=''; if ((live)); then printf '\r\033[2K'; fi
+  wait "$current_pid" || rc=$?; current_pid=''; if ((live)); then install_frame "Step exit=$rc | $((SECONDS-s))s"; fi
  fi
  printf '[step] phase=%s exit=%s elapsed=%ss\n' "$phase" "$rc" "$((SECONDS-s))" >> "$log"
  ((rc==0)) || { printf 'ERROR: %s (exit=%s)\n' "$phase" "$rc" >&2; return "$rc"; }
@@ -92,7 +114,11 @@ exec 9>/run/txt-reader-install.lock; flock -n 9 || fail 'Another installation is
 if ((resume)); then
  [[ -f .install-pending && ! -L .install-pending && -f .env && ! -L .env && -d data && ! -L data ]] || fail 'No resumable fresh installation.'
  [[ $(cat .install-pending) == "$(sha256sum .env)" ]] || fail 'Pending configuration changed; inspect .env and finish manually.'
- for option in --library --origin --port --bind --mode --proxy-cidrs --mount-mode --owner; do [[ ! -v given[$option] ]] || fail '--resume uses saved configuration, not new configuration arguments.'; done
+ for option in --library --origin --port --bind --mode --proxy-cidrs --mount-mode --owner --image-engine; do [[ ! -v given[$option] ]] || fail '--resume uses saved configuration, not new configuration arguments.'; done
+ # The pending receipt binds these values to the original installation.
+ image_engine=$(sed -n 's/^IMAGE_NATIVE_ENGINE=//p' .env)
+ saved_sharp=$(sed -n 's/^TXT_READER_INSTALL_SHARP=//p' .env)
+ [[ $image_engine:$saved_sharp == sharp:1 || $image_engine:$saved_sharp == imagemagick:0 ]] || fail 'Invalid saved image engine configuration.'
 else
  for p in .env data .install-pending; do [[ ! -e $p && ! -L $p ]] || fail "Existing $p; use update.sh for installed systems or --resume for a pending install."; done
 fi
@@ -104,24 +130,81 @@ if ((!resume)); then
  [[ $library != / && $library != "$ROOT" && "$ROOT/" != "$library/"* && "$library/" != "$ROOT/"* ]] || fail 'Library must be separate from the project/data.'
  [[ $library != *','* && $library != *':'* && $library != *'$'* && $library != *"'"* && $library != *'\'* && $library != *$'\n'* && $library != *$'\r'* ]] || fail 'Library path contains unsupported Compose characters.'
  if [[ $yes == 0 ]]; then
+  if [[ ! -v given[--owner] ]]; then
+   while :; do
+    printf '%s [owner_admin]: ' "$(tr_msg '관리자(Owner) 아이디' 'Owner login ID')"; read -r answer; owner=${answer:-owner_admin}
+    [[ $owner =~ ^[a-z0-9][a-z0-9_.-]{2,31}$ ]] && break
+    printf '%s\n' "$(tr_msg '영문 소문자·숫자로 시작하는 3~32자 ID를 입력하세요. (영문 소문자, 숫자, _, ., -)' 'Use 3–32 lowercase ASCII letters, digits, _, ., -; start with a letter or digit.')"
+   done
+  fi
+  if [[ ! -v given[--mode] ]]; then
+   while :; do
+    printf '\n%s\n' "$(tr_msg '배포 방식 선택' 'Select deployment mode')"
+    printf '  1. %s\n  2. %s\n  3. %s\n' "$(tr_msg '직접 접속 (HTTP, 내부망)' 'Direct access (HTTP, private network)')" "$(tr_msg '리버스 프록시 (NPM 등, HTTPS)' 'Trusted reverse proxy (NPM etc., HTTPS)')" "$(tr_msg 'Cloudflare Tunnel (HTTPS)' 'Cloudflare Tunnel (HTTPS)')"
+    printf '%s [1]: ' "$(tr_msg '선택' 'Choice')"; read -r answer
+    case "$answer" in ''|1|direct) mode=direct; break;; 2|trusted-proxy) mode=trusted-proxy; break;; 3|cloudflare-tunnel) mode=cloudflare-tunnel; break;; esac
+    printf '%s\n' "$(tr_msg '1~3 중 선택하세요.' 'Choose 1–3.')"
+   done
+  fi
   if [[ ! -v given[--port] ]]; then printf '%s [3000]: ' "$(tr_msg '호스트 포트' 'Host port')"; read -r answer; port=${answer:-3000}; fi
   if [[ ! -v given[--bind] ]]; then printf '%s [127.0.0.1]: ' "$(tr_msg '수신 주소 (외부/LAN 연결: 0.0.0.0)' 'Bind address (LAN/external: 0.0.0.0)')"; read -r answer; bind=${answer:-127.0.0.1}; fi
-  if [[ ! -v given[--mode] ]]; then printf '%s [direct]: ' "$(tr_msg '접속 방식 (direct / trusted-proxy / cloudflare-tunnel)' 'Deployment mode (direct / trusted-proxy / cloudflare-tunnel)')"; read -r answer; mode=${answer:-direct}; fi
-  if [[ $mode != direct && ! -v given[--proxy-cidrs] ]]; then printf '%s: ' "$(tr_msg '신뢰할 프록시 CIDR (쉼표 구분)' 'Trusted proxy CIDRs (comma-separated)')"; read -r proxy_cidrs; fi
+  if [[ $mode != direct && ! -v given[--proxy-cidrs] ]]; then printf '%s: ' "$(tr_msg '실제 직전 프록시 IP/CIDR (쉼표 구분, 예: 192.168.1.10/32)' 'Actual immediate proxy IP/CIDRs (comma-separated, e.g. 192.168.1.10/32)')"; read -r proxy_cidrs; fi
+  if [[ ! -v given[--image-engine] ]]; then
+   while :; do
+    printf '\n%s\n' "$(tr_msg '이미지 처리 엔진 선택' 'Select image processing engine')"
+    printf '  1. %s\n  2. %s\n' "$(tr_msg 'Sharp (권장, 고속 이미지 처리 + ImageMagick 대체 경로)' 'Sharp (recommended, fast image processing + ImageMagick fallback)')" "$(tr_msg 'ImageMagick (기존 호환 엔진)' 'ImageMagick (legacy compatibility engine)')"
+    printf '%s [1]: ' "$(tr_msg '이미지 엔진 선택' 'Image engine choice')"; read -r answer
+    case "$answer" in ''|1|sharp) image_engine=sharp; break;; 2|imagemagick) image_engine=imagemagick; break;; esac
+    printf '%s\n' "$(tr_msg '1 또는 2를 선택하세요.' 'Choose 1 or 2.')"
+   done
+  fi
   if [[ ! -v given[--mount-mode] ]]; then printf '%s [ro]: ' "$(tr_msg '소설 폴더 권한 (ro / rw)' 'Library mount mode (ro / rw)')"; read -r answer; mount=${answer:-ro}; fi
  fi
  [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && ((port<=65535)) || fail 'Invalid host port.'
  [[ $bind == 127.0.0.1 || $bind == 0.0.0.0 ]] || fail 'Invalid bind address.'
+ [[ $image_engine == sharp || $image_engine == imagemagick ]] || fail 'Invalid image engine: use sharp or imagemagick.'
  [[ $mount == ro || $mount == rw ]] || fail 'Invalid mount mode.'
  [[ $mode == direct || $mode == trusted-proxy || $mode == cloudflare-tunnel ]] || fail 'Invalid deployment mode.'
  [[ $owner =~ ^[a-z0-9][a-z0-9_.-]{2,31}$ ]] || fail 'Invalid owner ID (3..32 lowercase ASCII letters, digits, _, ., -).'
- if [[ -z $origin && $yes == 0 ]]; then printf '%s [http://localhost:%s]: ' "$(tr_msg '실제 접속 주소' 'Public origin')" "$port"; read -r origin; fi
+ if [[ -z $origin && $yes == 0 ]]; then
+  if [[ $mode == direct ]]; then printf '%s [http://localhost:%s]: ' "$(tr_msg '실제 접속 주소 (LAN 접속 시 CT IP 입력)' 'Actual origin (use CT IP for LAN access)')" "$port"
+  else printf '%s (https://reader.example.com): ' "$(tr_msg '외부 HTTPS 접속 주소' 'External HTTPS origin')"; fi
+  read -r origin
+ fi
  origin=${origin:-http://localhost:$port}; origin=${origin%/}
  [[ $origin =~ ^https?://[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?$ ]] || fail 'Invalid origin: use http(s)://hostname[:port], no path.'
  if [[ $origin =~ :([0-9]+)$ ]]; then op=${BASH_REMATCH[1]}; ((10#$op>=1 && 10#$op<=65535)) || fail 'Invalid origin port.'; fi
  if [[ $mode != direct ]]; then [[ $origin == https://* && $proxy_cidrs =~ ^[0-9A-Fa-f:./]+(,[0-9A-Fa-f:./]+)*$ ]] || fail 'Proxy mode requires HTTPS and explicit --proxy-cidrs.'; else [[ -z $proxy_cidrs && $origin == http://* ]] || fail 'Direct mode uses HTTP; HTTPS requires a configured proxy/tunnel.'; fi
  if [[ $mode == direct ]]; then printf '%s\n' "$(tr_msg '주의: 직접 HTTP 접속은 development 모드와 비 Secure 세션 쿠키를 사용합니다. 신뢰할 수 있는 내부망에서만 이용하세요.' 'Warning: direct HTTP uses development mode and non-Secure session cookies; use only on a trusted private network.')"; fi
- if ((!yes)); then printf '\n  Library: %s (%s)\n  Origin: %s\n  Bind: %s:%s\n  Owner: %s\n%s [y/N] ' "$library" "$mount" "$origin" "$bind" "$port" "$owner" "$(tr_msg '설치를 시작할까요?' 'Start installation?')"; read -r choice; [[ $choice == y || $choice == Y ]] || { trap - EXIT; exit 0; }; fi
+ if ((!yes)); then
+  # Single-quoted dotenv values are literal in Compose and Node's parseEnv.
+  # Disallow quotes/backslashes that differ across parsers; never pass secrets in argv.
+  while :; do
+   printf '%s: ' "$(tr_msg '관리자 비밀번호 (입력 숨김, Enter: 자동 생성)' 'Owner password (hidden; Enter to generate)')"
+   IFS= read -rs install_password; printf '\n'
+   [[ -n $install_password ]] || break
+   if ! (LC_ALL=C; [[ $install_password =~ ^[[:graph:]]{14,128}$ && $install_password != *"'"* && $install_password != *'\'* ]]); then
+    printf '%s\n' "$(tr_msg '14~128자 ASCII 영문·숫자·기호를 사용하세요. 공백, 작은따옴표, 역슬래시는 제외합니다.' 'Use 14–128 printable ASCII characters, without spaces, single quotes or backslashes.')"; continue
+   fi
+   case "${install_password,,}" in change_this_to_14_chars_or_more|change_this_to_a_long_random_secret_32_chars_or_more|change_this_to_10_chars_or_more|your_password|your_local_password|txt-reader-dev-session-store-secret)
+    printf '%s\n' "$(tr_msg '공개 예제 비밀번호는 사용할 수 없습니다.' 'Published example passwords are not allowed.')"; continue;; esac
+   printf '%s: ' "$(tr_msg '비밀번호 재입력' 'Confirm password')"; IFS= read -rs install_password_confirm; printf '\n'
+   if [[ $install_password == "$install_password_confirm" ]]; then unset install_password_confirm; break; fi
+   unset install_password_confirm
+   printf '%s\n' "$(tr_msg '비밀번호가 일치하지 않습니다. 다시 입력하세요.' 'Passwords do not match. Try again.')"
+  done
+  password_label=$(tr_msg '자동 생성' 'Generated')
+  [[ -z $install_password ]] || password_label=$(tr_msg '직접 입력 (숨김)' 'Custom (hidden)')
+  printf '\n  Library: %s (%s)\n  Mode: %s\n  Image engine: %s\n  Origin: %s\n  Bind: %s:%s\n  Owner: %s\n  Password: %s\n%s [y/N] ' "$library" "$mount" "$mode" "$image_engine" "$origin" "$bind" "$port" "$owner" "$password_label" "$(tr_msg '설치를 시작할까요?' 'Start installation?')"; read -r choice; [[ $choice == y || $choice == Y ]] || { trap - EXIT; exit 0; }; fi
+fi
+# Dockerfile validates the exact lock before npm ci. Reject incomplete source
+# packages before creating persistent configuration, even without host Node.
+install_sharp=0
+if [[ $image_engine == sharp ]]; then
+ install_sharp=1
+ for f in native-image-deps/package.json native-image-deps/package-lock.json native-image-deps/check-lock.js; do
+  [[ -s $f && ! -L $f ]] || fail "Sharp requires the bundled dependency file: $f"
+ done
 fi
 log=$(mktemp /var/tmp/txt-reader-install.XXXXXXXX.log); chmod 600 "$log"
 paint '1;36' '========================================================'; paint '1;36' '                 TXT READER  |  INSTALL'; paint '1;36' '========================================================'
@@ -153,22 +236,38 @@ if ! timeout 30s docker info >> "$log" 2>&1; then
  step timeout --kill-after=5s 90s systemctl enable --now docker
 fi
 step timeout 30s docker info; step timeout 30s docker compose version; step timeout 30s docker buildx version
+# Before writing any .env/data, optionally prepare the host used by update.sh.
+if [[ -f tools/check-update-host.sh ]]; then
+ if (( !auto_update_tools && !yes )) && [[ -t 0 ]] && ! bash tools/check-update-host.sh --local-only >> "$log" 2>&1; then
+  printf '%s [Y/n] ' "$(tr_msg '향후 업데이트용 호스트 Node.js 및 도구를 준비할까요?' 'Prepare host Node.js and tools for future updates?')"
+  read -r choice; case "$choice" in ''|y|Y) auto_update_tools=1;; esac
+ fi
+ if ((auto_update_tools)); then
+  step timeout --kill-after=15s "${build_timeout}s" bash tools/check-update-host.sh --install-apt --install-node
+ elif ! bash tools/check-update-host.sh --local-only >> "$log" 2>&1; then
+  printf '%s\n' "$(tr_msg '[INFO] 호스트 업데이트 도구가 부족합니다. Docker 설치는 계속 진행하며, 이후 --install-update-tools 또는 check-update-host.sh를 사용하세요.' '[INFO] Update host prerequisites missing; Docker installation can continue. Use --install-update-tools or check-update-host.sh later.')"
+ fi
+elif ((auto_update_tools)); then fail 'Missing tools/check-update-host.sh'; fi
 finish
 begin config '설정 및 데이터 디렉터리 준비' 'Prepare configuration and data'
 assert_no_container(){ local names; names=$(timeout 30s docker ps -a --filter 'name=^/txt_reader$' --format '{{.Names}}') || fail 'Cannot list Docker containers.'; [[ -z $names ]] || fail 'Existing txt_reader container; no replacement performed.'; }
 assert_no_container
 if ((!resume)); then
  randhex(){ od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
- password=$(randhex 24); secret=$(randhex 32); [[ ${#password} == 48 && ${#secret} == 64 ]] || fail 'Secure random generation failed.'
+ if [[ -n $install_password ]]; then password="$install_password"; custom_password=1
+ else password=$(randhex 24); custom_password=0; [[ ${#password} == 48 ]] || fail 'Secure random generation failed.'; fi
+ unset install_password
+ secret=$(randhex 32); [[ ${#secret} == 64 ]] || fail 'Secure random generation failed.'
+ export -n password secret
  env_tmp=$(mktemp "$ROOT/.env.install.XXXXXX")
  while IFS= read -r line || [[ -n $line ]]; do
   case "$line" in
-   LOGINID=*) printf 'LOGINID=%s\n' "$owner";; LOGINPW=*) printf 'LOGINPW=%s\n' "$password";; SESSION_STORE_SECRET=*) printf 'SESSION_STORE_SECRET=%s\n' "$secret";; NODE_ENV=*) if [[ $mode == direct ]]; then printf 'NODE_ENV=development\n'; else printf 'NODE_ENV=production\n'; fi;;
+   LOGINID=*) printf 'LOGINID=%s\n' "$owner";; LOGINPW=*) if ((custom_password)); then printf "LOGINPW='%s'\n" "$password"; else printf 'LOGINPW=%s\n' "$password"; fi;; SESSION_STORE_SECRET=*) printf 'SESSION_STORE_SECRET=%s\n' "$secret";; NODE_ENV=*) if [[ $mode == direct ]]; then printf 'NODE_ENV=development\n'; else printf 'NODE_ENV=production\n'; fi;;
    PORT=*) printf 'PORT=%s\n' "$port";; TXT_READER_BIND_ADDRESS=*) printf 'TXT_READER_BIND_ADDRESS=%s\n' "$bind";; DEPLOYMENT_MODE=*) printf 'DEPLOYMENT_MODE=%s\n' "$mode";; URL=*) printf 'URL=%s\n' "$origin";; APP_ORIGIN=*) printf 'APP_ORIGIN=%s\n' "$origin";;
    LIBRARY_PATH=*) printf "LIBRARY_PATH='%s'\n" "$library";; LIBRARY_MOUNT_MODE=*) printf 'LIBRARY_MOUNT_MODE=%s\n' "$mount";; TRUSTED_PROXY_CIDRS=*) if [[ -n $proxy_cidrs ]]; then printf 'TRUSTED_PROXY_CIDRS=%s\n' "$proxy_cidrs"; else printf '%s\n' "$line"; fi;; *) printf '%s\n' "$line";;
   esac
  done < .env.example > "$env_tmp"
- printf '\nTXT_READER_INSTALL_SHARP=0\nIMAGE_NATIVE_ENGINE=imagemagick\n' >> "$env_tmp"
+ printf '\nTXT_READER_INSTALL_SHARP=%s\nIMAGE_NATIVE_ENGINE=%s\n' "$install_sharp" "$image_engine" >> "$env_tmp"
  unset password secret
  # Atomic no-clobber creation; never chown a pre-existing directory.
  mkdir -m 770 data; chown 1000:0 data
@@ -219,6 +318,12 @@ qualified=$(timeout 30s docker image inspect -f '{{.Id}}' "$image")
 [[ $qualified =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'Unable to identify built image.'
 finish
 begin verify '런타임 및 브라우저 저장소 검증' 'Qualify runtime and browser storage'
+# Test the selected engine inside the exact image before starting the service.
+# ImageMagick remains installed for fallback even when Sharp is selected.
+step bash tools/run-image-fixture.sh --rm --network none --entrypoint node "$qualified" -e 'const r=require("node:child_process").spawnSync("convert",["-version"],{encoding:"utf8",timeout:5000});if(r.status!==0||!/ImageMagick/.test(r.stdout||""))throw Error("ImageMagick unavailable");console.log("INSTALL_IMAGEMAGICK_OK")'
+if [[ $install_sharp == 1 ]]; then
+ step bash tools/run-image-fixture.sh --rm --network none --entrypoint node "$qualified" -e '(async()=>{const a=require("node:assert/strict"),s=require("/opt/txt-reader-image/node_modules/sharp");a.equal(s.versions.sharp,require("/opt/txt-reader-image/package.json").dependencies.sharp);a.ok(s.versions.vips);const {data,info}=await s({create:{width:8,height:8,channels:3,background:"white"}}).resize(4,4).webp().toBuffer({resolveWithObject:true});a.equal(info.width,4);a.equal(info.height,4);a.equal(info.format,"webp");a.ok(data.length>0);console.log("INSTALL_SHARP_OK",s.versions.sharp,s.versions.vips)})().catch(e=>{console.error(e);process.exitCode=1})'
+fi
 if [[ $mode != direct ]]; then
  step bash tools/run-image-fixture.sh --rm --network none --entrypoint node "$qualified" -e 'const p=process.argv[1],a=p.split(","),r=require("./server/services/trusted-proxy-policy").parseTrustedProxyCidrs(p);if(a.length!==r.length||a.some((x,i)=>x!==r[i]||x.split("/").length>2||/\/0+$/.test(x)))throw Error("Invalid or overly broad proxy CIDRs");console.log("PROXY_CIDRS_OK")' "$proxy_cidrs"
 fi
@@ -252,7 +357,9 @@ for ((i=1;i<=health_attempts;i++)); do
  if ((i==1 || i%5==0 || i==health_attempts)); then
   health_state=$(timeout --kill-after=2s 5s docker inspect -f '{{.State.Status}} restarts={{.RestartCount}} oom={{.State.OOMKilled}} exit={{.State.ExitCode}}' txt_reader 2>> "$log") || health_state=unavailable
   [[ $health_state =~ ^(created|running|restarting|removing|paused|exited|dead)\ restarts=[0-9]+\ oom=(true|false)\ exit=[0-9]+$ ]] || health_state=unavailable
-  printf '  > health %s/%s | %ss | %s | %s\n' "$i" "$health_attempts" "$((SECONDS-health_start))" "$health_reason" "$health_state" | tee -a "$log"
+  health_note="health $i/$health_attempts | $((SECONDS-health_start))s | $health_reason | $health_state"
+  printf '%s\n' "$health_note" >> "$log"
+  if ((live)); then install_frame "$health_note"; else printf '  > %s\n' "$health_note"; fi
  fi
  if ((SECONDS-health_start>=health_limit)); then printf '[health] deadline %ss reached\n' "$health_limit" >> "$log"; break; fi
  if ((i<health_attempts)); then sleep 3; fi
@@ -268,8 +375,12 @@ if command -v curl >/dev/null; then step timeout 15s curl --noproxy '*' --fail -
 finish
 begin complete '설치 결과 저장' 'Finalize installation'
 rm -- .install-pending
-finish; bar; paint '1;32' "  INSTALL_OK | $build | $((SECONDS-started))s"
-printf '  %s: %s\n  %s: %s\n  %s: %s\n  Log: %s\n' "$(tr_msg '접속 주소' 'Origin')" "$origin" 'Owner' "$owner" "$(tr_msg '생성된 비밀번호 위치 (LOGINPW)' 'Generated password location (LOGINPW)')" "$ROOT/.env" "$log"
+finish; if ((!live)); then bar; fi; paint '1;32' "  INSTALL_OK | $build | $((SECONDS-started))s"
+printf '  Image engine: %s\n' "$image_engine"
+printf '  %s: %s\n  %s: %s\n  %s: %s\n  Log: %s\n' "$(tr_msg '접속 주소' 'Origin')" "$origin" 'Owner' "$owner" "$(tr_msg '관리자 비밀번호 저장 위치 (LOGINPW)' 'Owner password location (LOGINPW)')" "$ROOT/.env" "$log"
 if [[ $mode != direct ]]; then printf '%s\n' "$(tr_msg '외부 HTTPS 프록시와 방화벽은 별도로 설정하고 실제 로그인까지 확인하세요.' 'Configure the external HTTPS proxy and firewall separately, then verify actual login.')"; fi
-printf '%s\n' "$(tr_msg '이후 업데이트 준비: bash tools/check-update-host.sh' 'Prepare future updates: bash tools/check-update-host.sh')"
-if [[ -f tools/check-update-host.sh ]]; then bash tools/check-update-host.sh --local-only || printf '%s\n' '  [INFO] Service installed; update prerequisites still need preparation. See docs/UPDATE.md.'; fi
+if [[ -f tools/check-update-host.sh ]] && bash tools/check-update-host.sh --local-only >> "$log" 2>&1; then
+ printf '%s\n' "$(tr_msg '  이후 업데이트: bash update.sh' '  Future updates: bash update.sh')"
+else
+ printf '%s\n' "$(tr_msg '  업데이트 도구 준비 필요: bash tools/check-update-host.sh --install-apt --install-node' '  Prepare update tools: bash tools/check-update-host.sh --install-apt --install-node')"
+fi

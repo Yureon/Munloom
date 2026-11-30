@@ -1,32 +1,47 @@
-# TXT Reader Multi — v1222
+# TXT Reader Multi
 
-공개판은 사이트별 기본 provider 프리셋과 브라우저 확장 프로그램을 제공하지 않습니다. 사용자 정의 provider의 생성·검증·수집, 서버 브라우저 로그인 및 수동 편집은 유지합니다. 개인판과 별도 디렉터리에서 설치하세요.
+**서버 서재와 기기 로컬 서재를 하나의 웹 리더에서 이용하는 셀프호스팅 소설·만화 뷰어.**
 
-[English](README.en.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [License](LICENSE.md)
+[English](README.en.md) · [설치](docs/INSTALL.md) · [업데이트](docs/UPDATE.md) · [환경 설정](docs/environment.md) · [사용자 가이드](docs/USER-GUIDE.md) · [프로젝트 구조](docs/ARCHITECTURE.md)
 
-현재 배포 기준: `v1222` / `12.22.0` / `rebuild-v1222`.
+![Node.js 24](https://img.shields.io/badge/Node.js-24-339933?logo=nodedotjs&logoColor=white) ![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white) ![Rust WASM](https://img.shields.io/badge/Rust-WebAssembly-000000?logo=rust) ![PWA](https://img.shields.io/badge/Web-PWA-5A0FC8) ![License 0BSD](https://img.shields.io/badge/License-0BSD-blue)
 
-**개인·가정용 셀프호스팅 웹소설 서재 및 리더.** 서버의 소설 폴더를 웹 서재로 연결하고, PC·태블릿·스마트폰에서 이어 읽을 수 있습니다. 서버 서재와 브라우저 로컬 서재를 함께 제공합니다.
+현재 소스: **v1222 / 12.22.0 / rebuild-v1222**.
 
-![Node.js 24](https://img.shields.io/badge/Node.js-24-339933?logo=nodedotjs&logoColor=white) ![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white) ![Rust WASM](https://img.shields.io/badge/Rust-WebAssembly-000000?logo=rust) ![PWA](https://img.shields.io/badge/Web-PWA-5A0FC8)
+> **공개 검토 후보 — 설치·배포 승인 대기**
+>
+> 현재 소스에는 `DEPENDENCY_REFRESH_PENDING`이 존재하여 일반 서버에서 설치·업데이트가 차단됩니다. 아래 명령은 승인 후의 사용 방법입니다. 기존 검증 결과는 변경 전 후보에만 해당하며, 현재 후보의 실제 Docker/CI 검증 및 제3자 재배포 검토가 필요합니다. 보호 표시를 삭제하여 우회하지 마세요. GHCR 이미지 또는 GitHub Release가 게시되었다고 가정하지 않습니다.
+>
+> 공개판은 사이트별 기본 메타데이터 공급자 및 브라우저 확장 프로그램을 제외합니다. 사용자 정의 공급자·수동 편집은 유지하며 개인판과 분리된 프로젝트로 설치해야 합니다. TXT+일러스트 파일 형식 프리셋은 메타데이터 공급자 프리셋과 별개입니다.
 
-## 주요 기능
+## 어떤 프로젝트인가요?
 
-| 영역 | 기능 |
+별도의 전용 앱을 설치하지 않고 브라우저에서 자신이 보유한 TXT·EPUB·이미지 아카이브를 관리하고 읽을 수 있는 서버입니다. 기존 파일 폴더를 라이브러리로 연결하므로 원본을 별도 저장소로 모두 옮길 필요가 없습니다. 개인·가정용 NAS 및 홈서버 운용을 주요 대상으로 합니다.
+
+| 영역 | 지원 기능 |
 | --- | --- |
-| 서재 | 카드·폴더 트리·탐색기 보기, 검색·필터, 즐겨찾기, 최근 읽기, 중복 판본 관리 |
-| 텍스트 리더 | TXT·EPUB, 단면·양면·스크롤 읽기, 목차·본문 검색·북마크, 글꼴·행간·자간 설정 |
-| 이미지 리더 | CBZ/이미지 ZIP, 페이지 방향 및 표시 조절, 밝기·대비·감마·반전·크롭 |
-| 일러스트본 | TXT+일러스트 ZIP, Owner 정의 프리셋, JSON 좌표·본문 마커, 서버·로컬 가져오기 |
-| 오프라인 | PWA, IndexedDB 기반 로컬 서재, 파일 가져오기·내보내기·백업, 독립적인 로컬 상단바 |
-| 계정 및 관리 | Owner·사용자·부관리자, 폴더별 접근 제어, 읽기 위치·설정 동기화, 메타데이터 수집·편집 |
-| 입력 | 터치·키보드·게임패드, 기기별 조작 설정 |
+| 서재 | 카드·폴더 트리·탐색기 보기, 검색·태그·필터, 즐겨찾기, 최근 읽기, 중복 판본 관리 |
+| 텍스트 리더 | TXT·EPUB, 스크롤·단면·양면 페이지, 목차·본문 검색·북마크, 사용자 글꼴 및 글자 크기·행간·자간 조절 |
+| 이미지 리더 | CBZ/이미지 ZIP, 좌우 읽기 방향, 밝기·대비·감마·반전·크롭 등 표시 조절 |
+| 일러스트본 | TXT와 삽화 ZIP, UTF-16 삽입 좌표 및 본문 마커, 관리자 정의 가져오기 프리셋 |
+| 로컬 서재 | 브라우저 IndexedDB에 파일 보관, PWA 오프라인 읽기, 가져오기·내보내기·백업 |
+| 계정 | 관리자(Owner), 일반 사용자, 부관리자 및 폴더별 권한, 읽기 위치와 공유 설정 동기화 |
+| 메타데이터 | 표지·줄거리·태그 편집, 사용자 정의 공급자, 지원되는 경우 서버 브라우저 로그인 및 수집 |
+| 조작 | 터치·키보드·게임패드, 기기별 조작 및 화면 설정 |
 
-지원 범위와 제한은 [사용자 가이드](docs/USER-GUIDE.md)와 [설치 가이드](docs/INSTALL.md)를 참고하세요.
+서버 서재와 로컬 서재는 저장 위치와 동기화 범위가 다릅니다. 브라우저 저장소는 서버 백업에 포함되지 않습니다. 자세한 포맷·오프라인 제한은 [사용자 가이드](docs/USER-GUIDE.md)를 확인하세요.
+
+## 설치 전 준비
+
+- Linux 서버와 Docker Engine, Compose v2, Buildx. 자동 패키지 설치는 Ubuntu/Debian APT 환경 대상입니다.
+- 호스트에서 실제로 접근 가능한 소설 폴더. NAS/CIFS도 가능하며 원본은 기본 읽기 전용입니다.
+- 로컬 디스크의 영속 `data/` 디렉터리, 빌드 및 백업을 위한 충분한 여유 공간.
+- 첫 소스 빌드에는 npm, Rust, Chromium 및 이미지 다운로드를 위한 네트워크 연결. 호스트 Rust는 필요하지 않습니다.
+- 업데이트에는 호스트 Node.js `>=24.22.1 <25`, npm, rsync 및 기본 Linux 도구가 필요합니다. 설치 중 함께 준비할 수 있습니다.
 
 ## 빠른 시작
 
-GitHub Releases에 게시할 경우 또는 배포처에서 **`txt_reader_v1222_deploy.zip`**을 받은 후 Ubuntu/Debian 서버에서 실행합니다. 압축에는 `txt-reader/` 디렉터리가 포함됩니다. 새 설치 전용이며 기존 서버에는 업데이트 절차를 사용합니다.
+동일 배포판의 배포용 ZIP을 `/opt`에 준비합니다. ZIP 안에는 `txt-reader/` 디렉터리가 포함되어 있습니다. 기존 설치에는 아래 신규 설치 명령 대신 업데이트 절차를 사용하세요.
 
 ```bash
 cd /opt
@@ -35,66 +50,92 @@ cd /opt/txt-reader
 sudo bash install.sh
 ```
 
-한국어 또는 English를 선택하고 소설 폴더, 접속 주소, 포트, 마운트 권한을 입력합니다. Docker가 없으면 지원되는 APT 환경에서 승인 후 설치합니다. Node.js와 Rust는 이미지 안에서 빌드되므로 최초 설치에 호스트 도구 체인이 필요하지 않습니다. 초기 Owner 계정은 기본 `owner_admin`, 비밀번호는 권한 0600인 `.env`의 `LOGINPW`입니다. 이 파일은 공유하지 마세요.
+언어, 소설 폴더, 관리자 ID와 비밀번호, 배포 방식, 호스트 포트 및 바인딩 주소, 실제 접속 Origin, 라이브러리 권한, 이미지 엔진을 선택합니다. 비밀번호는 숨김 입력하고 재확인하며 Enter로 무작위 값을 생성할 수 있습니다. 설치기는 `.env`를 권한 `0600`으로 저장합니다. 관리자 비밀번호와 세션 비밀값을 외부에 공유하지 마세요.
 
-- 기본 접속 주소: `http://localhost:3000` (서버 내부에서만 접근 가능).
-- LAN 접속: 수신 주소 `0.0.0.0`, 실제 LAN Origin 지정. HTTP는 신뢰하는 내부망에서만 사용합니다.
-- 외부 공개: HTTPS 역방향 프록시/Tunnel, 명시적 신뢰 프록시 CIDR, 방화벽을 구성합니다.
-- 원본 소설 폴더 기본값: 읽기 전용(`ro`). 실제 파일 변경 기능을 사용하려면 `rw` 및 NAS/호스트 쓰기 권한이 필요합니다.
+| 설치 기본값 | 값 |
+| --- | --- |
+| 관리자 ID | `owner_admin` |
+| 접속 | `http://localhost:3000` (호스트 내부) |
+| 배포 모드 | `direct` / HTTP / `NODE_ENV=development` |
+| 라이브러리 | `ro` (읽기 전용) |
+| 이미지 엔진 | Sharp + ImageMagick 대체 경로 |
 
-상세 옵션, CIFS 및 Proxmox LXC 문제 해결: [설치 가이드](docs/INSTALL.md).
+### 배포 방식 선택
 
-## 사전 빌드 이미지 (공개 준비 중)
+| 모드 | 사용 사례 | 설정 핵심 |
+| --- | --- | --- |
+| `direct` | 개인 PC·신뢰하는 내부망 HTTP | LAN에서 접근하려면 `0.0.0.0`과 실제 LAN Origin 지정 |
+| `trusted-proxy` | Nginx Proxy Manager 등 HTTPS 프록시 | 실제 HTTPS Origin, 직전 프록시 IP/CIDR, 방화벽 |
+| `cloudflare-tunnel` | cloudflared에서 직접 전달하는 HTTPS Tunnel | 신뢰할 직전 Tunnel 주소와 외부 HTTPS Origin |
 
-승인된 GHCR 이미지가 실제 게시된 경우에만 해당 이미지의 digest와 일치하는 소스 배포본을 함께 사용합니다. 태그만 지정하는 설치는 허용하지 않습니다. 배포본은 보관해야 이후 소스 기반 업데이트가 가능합니다.
+프록시·터널·TLS·방화벽은 설치기가 대신 구축하지 않습니다. 외부 접근은 HTTPS로 구성하고 직접 포트 접근을 제한하세요. Cloudflare → NPM → TXT Reader라면 실제 직전 프록시는 NPM입니다. [구성 예시 및 환경 변수](docs/environment.md)를 참고하세요.
 
-```bash
-sudo bash install.sh --image 'ghcr.io/OWNER/REPO@sha256:ACTUAL_DIGEST'
-```
+### 이미지 엔진
 
-위 값은 실제 게시된 소문자 저장소 경로와 64자리 digest로 교체합니다. 이미지 출처를 먼저 확인하세요. 이 ZIP 자체에는 사전 빌드 이미지가 포함되지 않습니다.
+Sharp는 libvips 기반이며 지원되는 웹 이미지의 변환·축소에 사용됩니다. ImageMagick은 기존 처리 및 대체 경로로 유지됩니다. 설치 중 ImageMagick만 선택할 수도 있습니다. 기존 서버는 업데이트에서 엔진 설정을 유지합니다. 엔진 변경은 [업데이트 옵션](docs/UPDATE.md)으로 수행하세요.
 
-## 기존 설치 업데이트
+## 사전 빌드 이미지 (선택 사항)
 
-`.env`, `data/`, 소설 원본 및 Compose의 사용자 지정 설정을 먼저 보호하세요. 새 압축본으로 프로젝트 파일을 덮어쓰고 정식 업데이트 스크립트를 사용합니다. 설치 후 `bash tools/check-update-host.sh`로 준비 상태를 점검하세요. 업데이트에는 호스트 Node.js `>=24.22.1 <25`, npm, rsync, Docker Compose v2 및 Buildx 등이 필요합니다.
+실제 승인된 GHCR 이미지가 게시된 경우에만 대응 소스 ZIP을 사용하고 `bash install.sh --image 'ghcr.io/owner/repo@sha256:실제64자리digest'` 형태로 신뢰된 digest를 지정할 수 있습니다. 예시 자체는 실행 가능한 참조가 아닙니다. 태그만 지정하는 설치는 지원하지 않습니다. 이미지가 Sharp를 포함하지 않으면 ImageMagick을 선택해야 합니다. 이후 소스 업데이트를 위해 대응 ZIP을 보관하세요. 현재 후보에는 사전 빌드 이미지가 포함되지 않습니다.
+
+## 배포 파일 구분
+
+운영용 `txt_reader_v1222_deploy.zip`은 소스 빌드·검증·업데이트에 필요한 파일을 포함합니다. `txt_reader_v1222_full.zip`은 개인 개발용 전체본이며 공개 저장소에 올리는 용도가 아닙니다. 공개 검토 후보는 별도 큐레이션된 소스이고 개인 운영판과 교차 설치하지 않습니다. 라이브 `.env`, `data/`, 소설 원본, `node_modules`는 배포 ZIP에 포함되지 않습니다.
+
+## 업데이트
+
+새 버전의 **동일 배포판** ZIP을 기존 프로젝트에 덮어씁니다. `.env`, `data/`와 원본은 배포 ZIP에 없으며 삭제하지 않습니다. 사용자 지정 `docker-compose.yml`은 별도로 백업한 뒤 변경점을 병합하세요.
 
 ```bash
 cd /opt
 unzip -o txt_reader_v1222_deploy.zip
 cd /opt/txt-reader
-bash tools/update.sh --deploy --regression --pretty
+bash tools/check-update-host.sh
+bash update.sh
 ```
 
-`--plain`은 상세 명령 출력, `--pretty`는 단계별 요약입니다. 업데이트는 격리된 빌드, 의존성 검사, 프런트엔드·WASM 검증, 회귀 검사, 데이터 백업, 이미지 교체 및 헬스체크 순으로 진행합니다. 자세한 절차는 [업데이트 가이드](docs/UPDATE.md)를 참고하세요.
+옵션 없는 루트 업데이트는 전체 회귀 검사, 격리 빌드, 이미지 검사, 데이터 백업, 컨테이너 교체, 헬스체크를 수행합니다. `DEPLOY_OK`와 최종 상태를 확인하세요. 기존 이미지 엔진은 그대로 유지합니다.
 
-## 패키지 구분
-
-| 파일 | 용도 |
+| 자주 쓰는 명령 | 목적 |
 | --- | --- |
-| `txt_reader_v1222_deploy.zip` | 설치·실행·정식 업데이트용 소스 배포본. 운영 검증에 필요한 현재 회귀 검사 및 자산 생성 도구 포함 |
-| `txt_reader_v1222_full.zip` | 비공개 개발용 전체 프로젝트. 과거 운영 보고서와 모든 개발 도구 포함 |
-| `txt_reader_v1222_github_candidate.zip` | 공개 검토용 소스 후보. 현재 배포 코드와 CI·기여 도구 포함, 과거 운영 기록 제외. 공개 승인된 패키지가 아님 |
+| `bash install.sh --resume` | 컨테이너 생성 전 중단된 신규 설치 재개 |
+| `bash update.sh --plain` | 화면 갱신 대신 상세 로그 출력 |
+| `bash update.sh --build-only` | 컨테이너 교체 없이 빌드 검증 (**.env 및 빌드 산출물은 갱신됨**) |
+| `bash update.sh --sharp` | Sharp 설치 및 전환 |
+| `bash update.sh --imagemagick` | ImageMagick 전환 |
+| `bash update.sh --help` | 옵션 목록 |
 
-소스 패키지들은 같은 앱 소스 및 초기 생성 자산을 사용합니다. 개발·성능 측정용 npm 명령은 전체본에서 사용하세요. 사전 컴파일 이미지가 아니며 첫 빌드에 인터넷 연결이 필요합니다. 라이브 `.env`, 사용자 데이터, 소설 원본, `node_modules`는 포함하지 않습니다.
+전체 옵션, 실패 시 대응, 백업 및 로그 위치는 [업데이트 가이드](docs/UPDATE.md)를 참고하세요. 기존 `tools/update.sh`는 예전 기본값을 유지하는 호환용 래퍼이므로 신규 문서에서는 루트 `update.sh`를 사용합니다.
 
+## 프로젝트 구조 및 기술
 
-## 기술 구성
+```text
+txt-reader/
+├── install.sh              # 신규 설치
+├── update.sh               # 기존 서버 업데이트
+├── .env.example            # 설정 템플릿 (한국어 주석)
+├── docker-compose.yml      # 표준 실행 구성
+├── Dockerfile              # 애플리케이션 이미지 빌드
+├── server/                 # API, 인증, 콘텐츠·서재·메타데이터 처리
+├── public/                 # 웹 UI, PWA, 리더 소스·번들
+├── native-image-deps/      # 선택적 Sharp 의존성 잠금
+├── tools/                  # 빌드·검사·설정 마이그레이션
+└── docs/                   # 사용자·운영·개발 문서
+```
 
-- **Backend:** Node.js 24, Express, SQLite 기반 카탈로그/일부 레코드 저장, Rust/WASM 처리 모듈
-- **Frontend:** Vanilla JavaScript ESM, esbuild, Service Worker, IndexedDB
-- **Runtime:** Docker Compose, Chromium/Playwright, ImageMagick (Sharp 선택 가능)
+Node.js/Express, Vanilla JavaScript ESM, esbuild, SQLite, IndexedDB, Service Worker, Rust/WASM 및 Playwright Chromium을 사용합니다. Rust/WASM은 선택된 처리 경로를 가속하며 모든 서버 코드가 Rust인 것은 아닙니다. 서버 계정 데이터와 브라우저 로컬 데이터의 역할 및 빌드 구조는 [아키텍처 문서](docs/ARCHITECTURE.md)에 정리했습니다.
 
-## 개발 지원 및 공개 상태
+## 문서와 기여
 
-자발적 후원을 위한 링크는 관리자가 확정한 뒤 등록합니다. 후원 여부와 관계없이 사용 가능하도록 운영하는 모델을 목표로 합니다. GitHub Actions의 설치→업데이트 검증 및 수동 GHCR 게시 워크플로가 포함된 공개 후보는 [공개 준비 체크리스트](docs/PUBLICATION.md)를 참고하세요. 실제 CI 실행과 이미지 게시는 별도입니다.
+| 문서 | 내용 |
+| --- | --- |
+| [설치](docs/INSTALL.md) | 대화형 설치·자동화 옵션·NAS 및 Proxmox 문제 해결 |
+| [업데이트](docs/UPDATE.md) | 모든 CLI 인자·백업·로그·실패 대응 |
+| [환경 설정](docs/environment.md) | 모드별 설정 예제, 허용 값, 변경 적용 방법 |
+| [사용자 가이드](docs/USER-GUIDE.md) | 서재·리더·오프라인·일러스트 ZIP |
+| [아키텍처](docs/ARCHITECTURE.md) | 데이터 흐름·저장소·보안 및 빌드 구조 |
+| [개발 문서](docs/README.md) | 개발 자료 인덱스 |
+| [공개 준비](docs/PUBLICATION.md) | 공개 후보의 검증 및 재배포 검토 |
+| [기여](CONTRIBUTING.md) · [보안](SECURITY.md) | 변경 제안 및 취약점 신고 |
 
-## 문서
-
-- [설치](docs/INSTALL.md) · [업데이트 및 운영](docs/UPDATE.md) · [사용자 가이드](docs/USER-GUIDE.md)
-- [변경 이력](CHANGELOG.md) · [개발 문서 인덱스](docs/README.md) · [개발 계약](AGENTS.md)
-
-이 패키지는 소스 배포본입니다. 실제 장치·운영 환경의 모든 검증을 완료했다는 의미가 아닙니다. 프로젝트 자체 작성 부분은 [BSD Zero Clause License (0BSD)](LICENSE.md)을 적용합니다. 상업·비상업적 사용, 수정 및 재배포를 허용하는 오픈소스 프로젝트입니다. 소프트웨어는 보증 없이 제공되며 제3자 저작권은 별도 적용됩니다. [라이선스 적용 범위 및 고지](NOTICE.md)를 참고하세요. 제3자 재배포 권한 검토는 공개 전에 별도로 완료해야 합니다. 소설 원본 및 제3자 메타데이터 사용 권한은 운영자가 확인해야 합니다.
-
-[Third-party notices / 제3자 고지 및 재배포 검토](THIRD-PARTY-NOTICES.md) — publication review remains pending.
-
-의존성 갱신은 [별도 비공개 QA 절차](docs/DEPENDENCY-REFRESH.md)를 사용합니다. 실제 검증 전에는 업그레이드 후보를 배포하지 않습니다.
+프로젝트 자체 작성 부분은 [BSD Zero Clause License (0BSD)](LICENSE.md)을 적용합니다. 상업·비상업적 사용, 수정 및 재배포가 가능하며 보증은 제공되지 않습니다. 제3자 구성요소는 자체 라이선스를 따릅니다. [NOTICE](NOTICE.md) 및 [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES.md)를 확인하세요. 원본 작품 및 메타데이터의 권리는 운영자가 별도로 확인해야 합니다. 의존성 갱신에는 [검증 절차](docs/DEPENDENCY-REFRESH.md)를 사용합니다.

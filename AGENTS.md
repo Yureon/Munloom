@@ -9,7 +9,7 @@ Current: v1222 / 12.22.0 / rebuild-v1222. See README and docs/README.md. Full hi
 - Keep reader UTF-16/fileChar coordinates and exact page-boundary ownership, cancellation/revision fences, illustration placement and single/dual page behavior. Avoid unbounded work, repeated background timers and needless I/O. Report measurements and limitations, not assumed gains.
 - Preserve offline cache manifests, static/dynamic dependency closure, IndexedDB compatibility, backup formats, and active preset schema validation. Keep local toolbar independent from server shelf settings; reader sharing unchanged.
 - Frontend changes require real esbuild compilation, asset inventory, PWA hash/pack/sidecar regeneration and receipt verification. Never fabricate a receipt. Preserve build ID/version contract across assets. Never change version without request.
-- Use install.sh for new installs only; tools/update.sh for existing deployments. Maintain locks, timeouts, exit codes, backup and fail-closed gates. Keep detailed logs private and do not expose secrets. No arbitrary deletion of existing files or containers.
+- Use install.sh for new installs only; root update.sh for existing deployments. tools/update.sh is a compatibility wrapper with historical build-only/core defaults. Maintain locks, timeouts, exit codes, backup and fail-closed gates. Keep detailed logs private and do not expose secrets. No arbitrary deletion of existing files or containers.
 
 ## Qualification and packaging
 

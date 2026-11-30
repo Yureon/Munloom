@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Non-destructive by default. Explicit --install-apt installs only OS helper tools.
 set -Eeuo pipefail
-local_only=0; install_apt=0
+ROOT=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+local_only=0; install_apt=0; install_node=0
 for arg in "$@"; do
  case "$arg" in
   --local-only) local_only=1;;
   --install-apt) install_apt=1;;
-  --help|-h) echo 'Usage: bash tools/check-update-host.sh [--local-only] [--install-apt]'; exit 0;;
+  --install-node) install_node=1;;
+  --help|-h) echo 'Usage: bash tools/check-update-host.sh [--local-only] [--install-apt] [--install-node]'; exit 0;;
   *) echo "Unknown option: $arg" >&2; exit 2;;
  esac
 done
@@ -15,7 +17,11 @@ if ((install_apt)); then
  distro=$(awk -F= '$1=="ID"{gsub(/"/,"",$2);print $2}' /etc/os-release)
  [[ $distro == ubuntu || $distro == debian ]] || { echo 'Only Ubuntu/Debian APT is supported.' >&2; exit 1; }
  apt-get update
- DEBIAN_FRONTEND=noninteractive apt-get install -y rsync curl ca-certificates util-linux coreutils
+ DEBIAN_FRONTEND=noninteractive apt-get install -y rsync curl ca-certificates util-linux coreutils xz-utils
+fi
+if ((install_node)); then
+ bash "$ROOT/tools/install-update-node.sh"
+ hash -r
 fi
 missing=0
 for cmd in node npm docker rsync flock mktemp df du tee timeout; do
@@ -34,7 +40,7 @@ if ((!local_only)) && command -v docker >/dev/null; then
 fi
 if ((missing)); then
  echo 'Update not ready. Install Node 24 from a trusted distribution (https://nodejs.org/en/download), then ensure node/npm are on the update PATH.' >&2
- echo 'Ubuntu/Debian helper packages: sudo bash tools/check-update-host.sh --install-apt' >&2
+ echo 'Ubuntu/Debian bootstrap: sudo bash tools/check-update-host.sh --install-apt --install-node' >&2
  exit 1
 fi
 echo 'UPDATE_HOST_READY (prerequisites only; no release qualification performed)'
