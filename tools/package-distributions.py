@@ -56,7 +56,6 @@ def write_zip(output,paths,names,deploy_only=False):
     print(f'{output}: {len(names)} files, {output.stat().st_size:,} bytes')
 def main():
     ap=argparse.ArgumentParser();ap.add_argument('--output',type=Path,required=True);ap.add_argument('--list-deploy',action='store_true');ap.add_argument('--github-candidate',action='store_true',help='Also export a curated, NOT publication-approved repository candidate');args=ap.parse_args()
-    if args.github_candidate and (ROOT/'PRIVATE_DEPLOYMENT_ONLY').exists():raise SystemExit('Private server deployment only; public candidate export is not approved.')
     if (ROOT/'DEPENDENCY_REFRESH_PENDING').exists():raise SystemExit('Dependency refresh candidate is unqualified; review before packaging.')
     if (ROOT/'data').exists() or (ROOT/'.env').exists():raise SystemExit('Use a clean source tree, not live data.')
     paths=inventory();deploy=deployment(paths)
@@ -72,6 +71,7 @@ def main():
         if extra-paths.keys():raise RuntimeError(f'Missing GitHub candidate inputs: {sorted(extra-paths.keys())}')
         target=out/f'txt_reader_{label}_github_candidate.zip'
         if 'server/public-edition.json' in paths:
+            if {'PRIVATE_DEPLOYMENT_ONLY','PRIVATE-DEPLOYMENT.md'} & paths.keys():raise RuntimeError('Private deployment files in public edition')
             for fixture in ('public-custom-providers-smoke.js','public-custom-providers-durable-smoke.js','public-custom-providers-collection-smoke.js'):
                 subprocess.run(['node',str(ROOT/'tools/checks'/fixture)],check=True)
             write_zip(target,paths,deploy|extra,deploy_only=True)
@@ -83,6 +83,10 @@ def main():
                 with zipfile.ZipFile(raw) as z:z.extractall(work)
                 edition=work/'txt-reader'
                 subprocess.run([sys.executable,str(ROOT/'tools/export-public-edition.py'),str(edition)],check=True)
+                subprocess.run(['npm','ci','--include=dev','--no-audit','--no-fund'],cwd=edition,env={**os.environ,'PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD':'1'},check=True)
+                subprocess.run(['npm','run','build:frontend'],cwd=edition,check=True)
+                subprocess.run(['node','tools/frontend-build-proof.js'],cwd=edition,check=True)
+                subprocess.run([sys.executable,'tools/audit-third-party.py','--output','third-party'],cwd=edition,check=True)
                 subprocess.run(['node',str(edition/'tools/checks/public-custom-providers-smoke.js')],check=True)
                 subprocess.run([sys.executable,str(edition/'tools/package-distributions.py'),'--output',str(work/'release'),'--github-candidate'],check=True)
                 # Copy across filesystems, then atomically rename within the destination.

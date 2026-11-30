@@ -6,7 +6,7 @@
 
 Source version: **v1222 / 12.22.0 / rebuild-v1222**.
 
-> **Unqualified public review candidate.** The pending marker blocks real-host installation/update until qualification. Do not remove it to bypass the guard. This edition excludes built-in site metadata providers and the browser extension; custom providers and manual editing remain. Keep it separate from private installations.
+> **GitHub source edition — installation and updates enabled; fresh integration CI required.** This edition shares the private edition’s common source and pinned dependencies. Installation and update checks remain mandatory. Third-party redistribution review is pending; keep the repository private until cleared. No GHCR publication is approved. Site-specific metadata presets and the browser extension are excluded; custom providers, server browser login and manual editing remain. Install separately from the private edition.
 
 ## Features
 

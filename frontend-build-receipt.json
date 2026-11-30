@@ -1,7 +1,5 @@
 {
-  "schema": 1,
+  "schema": 0,
   "build": "rebuild-v1222",
-  "sourceId": "1f93e699e7aaef63382cbaff645c356cf617a5a9c3981107c70c0636e9f357d3",
-  "compiler": "0.28.2",
-  "publicDigest": "4d4e2a4032f4d4de81c2ccdda01e988b0149df8a5380e3383cadf1e24503f1fd"
+  "reason": "Public multilingual reader source updated; fresh esbuild compilation required. Prior public bundles are not qualified."
 }

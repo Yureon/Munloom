@@ -11,6 +11,35 @@ const SEARCH_MARK_CLASS = 'search-jump-highlight';
 export const SEARCH_TARGET_CLASS = 'reader-search-target';
 const comicPageNumber = image => /^cbz-page-(\d+)$/.exec(image?.id || '')?.[1];
 
+// Suppress pathological stacks of generic combining diacritics (Zalgo-like
+// text) for display only. Do not normalize or rewrite the stored source:
+// chapter/image offsets, search, annotations and page geometry use UTF-16.
+// CGJ is default-ignorable, has no glyph and retains one UTF-16 unit per
+// replaced BMP mark. Script-specific vowels, viramas, tone marks, variation
+// selectors, emoji modifiers and normal accents are deliberately excluded.
+export const READER_COMBINING_STACK_PASS = 'v1222-reader-combining-stack-display-1';
+const GENERIC_MARK_RUN = /[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]{3,}/gu;
+const GENERIC_MARK = /\p{M}/u;
+const CGJ = '\u034f';
+export function readerDisplayText(value) {
+  const text = String(value ?? '');
+  return text.replace(GENERIC_MARK_RUN, run => {
+    let count = 0;
+    const seen = new Map();
+    for (const char of run) {
+      if (char === CGJ || !GENERIC_MARK.test(char)) continue;
+      count++;
+      const repeat = (seen.get(char) || 0) + 1;
+      seen.set(char, repeat);
+      if (count >= 4 || repeat >= 3) {
+        return run.replace(/\p{M}/gu, CGJ);
+      }
+    }
+    return run;
+  });
+}
+
+
 export function renderVirtualRow(app, row, options = {}) {
   if (row.type === 'header') {
     const title = String(row.title || '').trim();
@@ -21,7 +50,7 @@ export function renderVirtualRow(app, row, options = {}) {
   }
   const body = renderVirtualBodyHtml(app, row, options);
   const comic = comicPageNumber(row.illustrations?.[0]);
-  const node=createEl('section', { class:'reader-vrow reader-vrow-body'+(row.chapterStart?' reader-vrow-chapter-start':'')+(comic?' reader-comic-row':''), dataset:{ virtualId: row.id, chunk: row.chunk, block: row.blockIndex, globalBlock: row.globalBlockIndex ?? '', fileCharStart: Number.isSafeInteger(row.fileCharStart) ? row.fileCharStart : '', fileCharEnd: Number.isSafeInteger(row.fileCharEnd) ? row.fileCharEnd : '', fileCharExact: row.globalBlockEstimated===false || Number.isSafeInteger(row.chapterFileCharStart) ? '1' : '0' } }, [
+  const node=createEl('section', { class:'reader-vrow reader-vrow-body'+(row.chapterStart?' reader-vrow-chapter-start':'')+(comic?' reader-comic-row':''), dataset:{ readerCombiningDisplay: READER_COMBINING_STACK_PASS, virtualId: row.id, chunk: row.chunk, block: row.blockIndex, globalBlock: row.globalBlockIndex ?? '', fileCharStart: Number.isSafeInteger(row.fileCharStart) ? row.fileCharStart : '', fileCharEnd: Number.isSafeInteger(row.fileCharEnd) ? row.fileCharEnd : '', fileCharExact: row.globalBlockEstimated===false || Number.isSafeInteger(row.chapterFileCharStart) ? '1' : '0' } }, [
     createEl('div', { class:'reader-block-text', safeHtml: body || '(빈 블록)' })
   ]);
   for(const image of (row.illustrations?.length?node.querySelectorAll?.('img') || []:[])) {
@@ -73,8 +102,9 @@ export function renderVirtualBodyHtml(app, row, options = {}) {
   const illustrations = row.illustrations || [];
   const targetIndex = h && Number.isFinite(Number(h.index)) ? Number(h.index) : null;
   const matchLength = Number(h?.matchLength) || String(query).length;
-  if (!illustrations.length) return renderSegment(row.text || '', 0);
   const text = String(row.text || '');
+  const display = readerDisplayText(text);
+  if (!illustrations.length) return renderSegment(text, 0);
   const requestWidth = illustrationRequestWidth(app); // One viewport measurement per row, not per image.
   let cursor = 0;
   let result = '';
@@ -119,9 +149,11 @@ export function renderVirtualBodyHtml(app, row, options = {}) {
   }
 
   function renderSourceSegment(segment, start) {
-    const paint = annotations.length ? (text, offset) => {
-      let cursor = 0, html = '';
+    const paint = (sourceText, offset = 0) => {
       const position = start + offset;
+      const text = display.slice(position, position + sourceText.length);
+      if (!annotations.length) return escapeHtml(text);
+      let cursor = 0, html = '';
       for (const [first,last] of annotations) {
         const from = Math.max(0,first-position), to = Math.min(text.length,last-position);
         if (from >= to) continue;
@@ -130,7 +162,7 @@ export function renderVirtualBodyHtml(app, row, options = {}) {
         cursor = to;
       }
       return html + escapeHtml(text.slice(cursor));
-    } : escapeHtml;
+    };
     if (!query) return paint(segment,0);
     return highlightVirtualRowText(segment, query, false, {
       absoluteTargetIndex: targetIndex,

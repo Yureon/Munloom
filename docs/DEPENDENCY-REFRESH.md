@@ -25,9 +25,9 @@ The ordinary packager, installer and updater refuse a marked candidate outside t
 
 Local alternative on a disposable VM only: run the staged refresh command above with `--docker`, then from the original clean source use `sudo env "PATH=$PATH" TXT_READER_DISPOSABLE_CI=1 bash tools/checks/ci-install-update.sh --candidate /tmp/txt-reader-dependency-candidate --proof /tmp/txt-reader-dependency-integration.json`. Generate the review archive with `python3 tools/qa-dependency-refresh.py /tmp/txt-reader-dependency-candidate --integration-proof /tmp/txt-reader-dependency-integration.json --review-archive /tmp/txt_reader_v1222_UNQUALIFIED_review.zip`. Never execute these integration tests against the existing server or its Docker daemon. The source-only tests do not produce these artifacts.
 
-## Verified-lock runtime QA (2026-11-30)
+## Verified-lock runtime QA (historical evidence)
 
-The previous public run 125404895322 passed all 191 regressions and real baseline-to-candidate installation/update. This QA source preserves the old baseline manifests for the real migration test. The exact verified npm manifests and locks plus original notice evidence are under `tools/verified-npm-locks/`. The next private workflow reuses them (no new npm resolution), with default candidate Node 24.22.3 and Rust 1.100.0. The baseline Dockerfile is deliberately unchanged. Source and image publication remain blocked. The private edition must independently pass its own regression suite including built-in provider fixtures. Run only in a private GitHub repository. This is a new test, not a transfer of qualification from the public edition.
+The earlier public baseline-to-candidate run 125404895322 passed 191 regressions. The current source already uses the refreshed exact locks, Node 24.22.3 and Rust 1.100.0. This archived evidence is not proof for subsequent source changes. Future dependency candidates retain the pending marker until separately reviewed; ordinary CI tests the current source directly. Source/image redistribution review is independent and remains blocked.
 
 ### Exact notice bytes in Git (V5)
 

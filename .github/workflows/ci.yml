@@ -16,36 +16,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify pending review candidate identity (not release qualification)
-        if: ${{ hashFiles('DEPENDENCY_REFRESH_PENDING') != '' }}
-        run: python3 .github/scripts/verify-review-candidate.py
-      - name: Report review-only status
-        if: ${{ hashFiles('DEPENDENCY_REFRESH_PENDING') != '' }}
-        run: echo 'Review candidate identity only; installation and publication remain blocked.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        if: ${{ hashFiles('DEPENDENCY_REFRESH_PENDING') == '' }}
         with:
-          node-version: '24.22.2'
+          node-version: '24.22.3'
       - name: Host helpers
-        if: ${{ hashFiles('DEPENDENCY_REFRESH_PENDING') == '' }}
         run: sudo apt-get update && sudo apt-get install -y rsync curl unzip
       - name: Verify checked-in third-party inventory (not legal approval)
-        if: ${{ hashFiles('DEPENDENCY_REFRESH_PENDING') == '' }}
         run: |
           python3 tools/audit-third-party.py --output third-party --check
           python3 tools/checks/third-party-evidence-smoke.py
       - name: Prebuilt backend source identity
-        if: ${{ hashFiles('DEPENDENCY_REFRESH_PENDING') == '' }}
         run: node tools/checks/prebuilt-source-proof-smoke.js
       - name: Dependency candidate isolation policy
-        if: ${{ hashFiles('DEPENDENCY_REFRESH_PENDING') == '' }}
         run: |
           python3 tools/checks/dependency-refresh-policy-smoke.py
           python3 tools/checks/qa-dependency-refresh-smoke.py
           node tools/checks/dependency-runtime-identity-smoke.js
+      - name: Reject unqualified dependency refresh source
+        run: test ! -e DEPENDENCY_REFRESH_PENDING
       - name: Installer mocked scenarios
-        if: ${{ hashFiles('DEPENDENCY_REFRESH_PENDING') == '' }}
         run: sudo env "PATH=$PATH" python3 tools/checks/v1222-install-flow-fixture.py
+      - name: Update flow mocked scenarios
+        run: sudo env "PATH=$PATH" node tools/checks/v1194-update-flow-smoke.js
       - name: Install and update deployment package (real Docker, real regression)
-        if: ${{ hashFiles('DEPENDENCY_REFRESH_PENDING') == '' }}
         run: sudo env "PATH=$PATH" TXT_READER_DISPOSABLE_CI=1 bash tools/checks/ci-install-update.sh
+      - name: Report technical qualification scope
+        run: echo "Docker install/update qualification is not third-party redistribution approval." >> "$GITHUB_STEP_SUMMARY"

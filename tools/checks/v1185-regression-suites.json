@@ -13,6 +13,7 @@
     "v1180-rust-bitmap-kernel-smoke.js",
     "v1174-content-prepare-smoke.js",
     "server-text-encoding-autodetect-smoke.js",
+    "v1222-multilingual-combining-display-smoke.mjs",
     "v1183-offline-lifecycle-fixture.js",
     "v1183-legacy-local-read-smoke.mjs",
     "v1183-local-catalog-smoke.mjs",
