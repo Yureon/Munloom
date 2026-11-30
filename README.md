@@ -10,7 +10,7 @@
 
 > **v1222 — 기술적 배포 검증 완료 (Linux AMD64).**
 >
-> 개인 운영판과 공통 소스 및 고정 의존성을 사용합니다. 개인판의 실제 서버 정상 동작이 확인되었으며, GitHub용 소스는 2026년 11월 30일 GitHub Actions에서 실제 Docker 신규 설치 및 업데이트 검증을 통과했습니다. 설치/업데이트 과정의 빌드 및 검증은 생략하지 않습니다. 제3자 재배포 검토는 미완료이므로 권리 확인 전 저장소는 비공개로 유지하세요. GHCR 이미지는 게시하지 않습니다.
+> 개인 운영판과 공통 소스 및 고정 의존성을 사용합니다. 개인판의 실제 서버 정상 동작이 확인되었으며, GitHub용 소스는 2026년 11월 30일 GitHub Actions에서 실제 Docker 신규 설치 및 업데이트 검증을 통과했습니다. 설치/업데이트 과정의 빌드 및 검증은 생략하지 않습니다. 소스 배포와 사전 빌드 이미지의 재배포 조건은 분리하여 관리합니다. 소스에 포함된 제3자 고지를 유지하며, 공개 전 WASM 원본 고지 및 비공개 정보 검토를 마무리하세요. GHCR 이미지는 게시하지 않습니다.
 >
 > 사이트별 기본 메타데이터 공급자 및 브라우저 확장 프로그램은 제외합니다. 사용자 정의 공급자, 서버 브라우저 로그인 및 수동 편집은 유지합니다. 개인판과 별도 설치하세요. TXT+일러스트 파일 형식 프리셋은 메타데이터 공급자 프리셋과 별개입니다.
 
@@ -34,7 +34,7 @@
 
 실제 CI 로그에서 `INSTALL_OK`, `CURRENT_REGRESSION_FIXTURES_PASS`, `P1_IMAGE_FIXTURE_CHECKS_PASS`, `DEPLOY_OK`, `REAL_INSTALL_UPDATE_PASS`가 확인되었습니다. [GitHub Actions 검증 기록](https://github.com/Yureon/Rebuild_txt_reader/actions)에서 이후 커밋의 검사 결과를 확인할 수 있습니다.
 
-이 결과는 해당 커밋 및 검사 환경의 기술적 검증 기록입니다. 모든 브라우저·기기, CPU 아키텍처, 실제 운영 데이터의 마이그레이션 및 미래 의존성 취약점까지 보증하지 않습니다. 제3자 재배포 권리 검토 및 GHCR 이미지 게시는 별도로 관리하며, 이 CI 성공만으로 공개 재배포를 승인하지 않습니다.
+이 결과는 해당 커밋 및 검사 환경의 기술적 검증 기록입니다. 모든 브라우저·기기, CPU 아키텍처, 실제 운영 데이터의 마이그레이션 및 미래 의존성 취약점까지 보증하지 않습니다. 소스 및 이미지의 재배포 조건은 [제3자 고지](THIRD-PARTY-NOTICES.md)와 [공개 절차](docs/PUBLICATION.md)에 분리하여 기록합니다. 이 CI 성공은 해당 커밋의 기술적 검증이며 재배포 권리 승인이 아닙니다.
 
 ## 어떤 프로젝트인가요?
 
@@ -157,7 +157,7 @@ Node.js/Express, Vanilla JavaScript ESM, esbuild, SQLite, IndexedDB, Service Wor
 | [사용자 가이드](docs/USER-GUIDE.md) | 서재·리더·오프라인·일러스트 ZIP |
 | [아키텍처](docs/ARCHITECTURE.md) | 데이터 흐름·저장소·보안 및 빌드 구조 |
 | [개발 문서](docs/README.md) | 개발 자료 인덱스 |
-| [공개 준비](docs/PUBLICATION.md) | 공개 후보의 검증 및 재배포 검토 |
+| [공개 준비](docs/PUBLICATION.md) | 소스 공개 및 이미지 게시 조건 |
 | [기여](CONTRIBUTING.md) · [보안](SECURITY.md) | 변경 제안 및 취약점 신고 |
 
 프로젝트 자체 작성 부분은 [BSD Zero Clause License (0BSD)](LICENSE.md)을 적용합니다. 상업·비상업적 사용, 수정 및 재배포가 가능하며 보증은 제공되지 않습니다. 제3자 구성요소는 자체 라이선스를 따릅니다. [NOTICE](NOTICE.md) 및 [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES.md)를 확인하세요. 원본 작품 및 메타데이터의 권리는 운영자가 별도로 확인해야 합니다. 의존성 갱신에는 [검증 절차](docs/DEPENDENCY-REFRESH.md)를 사용합니다.

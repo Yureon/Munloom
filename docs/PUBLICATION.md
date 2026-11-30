@@ -2,36 +2,42 @@
 
 ## 현재 상태
 
-설치 가능한 소스 배포판입니다. 최신 소스의 통합 CI 결과는 별도로 확인해야 하며 정식 재배포 승인을 의미하지 않습니다. 프로젝트 자체 라이선스는 BSD Zero Clause License (0BSD)으로 결정했습니다. 제3자 권리 및 고지 검토는 미완료입니다. 실제 GitHub 저장소, CI 실행 결과, 이미지 digest, 후원 계정, 화면 캡처 및 보안 감사는 아직 확정되지 않았습니다.
+v1222(12.22.0)는 소스 설치·업데이트가 가능한 배포판입니다. 2026년 11월 30일 [GitHub Actions 실행 125621339185](https://github.com/Yureon/Rebuild_txt_reader/actions/runs/125621339185), `v1222` 브랜치 커밋 `cbfaea193a06f684835a926379fe3016c5f02540`에서 Linux AMD64 실제 Docker 신규 설치, 전체 회귀 192건, 업데이트 및 최종 헬스체크가 통과했습니다. 이후 문서 변경 커밋 자체의 CI 실행은 별도 확인합니다.
 
-1. **라이선스:** 직접 작성/제공한 소스의 권리 및 제3자 코드·폰트·이미지·번역·압축 자산의 재배포 권한과 고지 의무를 확인합니다. [LICENSE.md](../LICENSE.md) 및 [NOTICE.md](../NOTICE.md)는 반영했습니다. 실제 권리자 표기, 제3자 고지 목록 및 재배포 권한 검토를 완료합니다. 소스 공개가 자동으로 오픈소스 라이선스 부여를 의미하지 않습니다.
-2. **공개 범위:** 전체본은 과거 비공개 운영 기록을 포함하므로 업로드하지 않습니다. 별도 `github_candidate` ZIP을 새 비공개 저장소의 초기 후보로 사용하고 민감정보 및 라이선스를 먼저 확인합니다. `python3 tools/scan-publication.py <ZIP>`은 경로와 규칙만 반환하는 예비 검사입니다. 실제 내용, 압축/바이너리 자산, 과거 Git 이력은 수동 검토합니다.
-3. **CI:** GitHub Actions의 Release qualification을 실행합니다. Ubuntu amd64에서 실제 Docker로 배포본 설치, 로그인(Owner 및 일반 사용자), 테스트 소설, 데이터 보존, 전체 현행 릴리스 회귀 검사 포함 동일 버전 업데이트를 수행하도록 구성했습니다. 통과 결과가 나오기 전에는 성공 배지나 검증 완료 문구를 표시하지 않습니다. 이전 버전 직접 마이그레이션/모바일 장치/ARM64는 별도 확인합니다.
-4. **이미지:** 기본 브랜치에 대해 `image-release` 환경을 설정하고 필요 시 승인자를 지정합니다. 라이선스/개인정보/재배포 확인 후 Publish qualified image 워크플로를 수동 실행하고 reviewed를 선택합니다. 검증된 동일 이미지에 `sha-<commit>` 태그를 붙여 GHCR에 푸시합니다. 패키지 공개 범위와 접근 권한은 저장소 관리자가 확인합니다. 게시 결과 digest를 사용합니다. `latest` 자동 게시 없음. 최초 amd64만 대상입니다. 이미지와 일치하는 소스 배포 ZIP도 함께 공개합니다.
-5. **문서/지원:** 실제 장치 스크린샷(개인 소설·사용자명 제거), 실제 테스트 결과, 지원 범위, 취약점 비공개 신고 설정을 확정합니다. GitHub issue 템플릿 및 SECURITY.md를 검토합니다.
-6. **후원:** 실제 후원 계정 및 수령 방법, 지원 약속 범위를 정한 뒤 `.github/FUNDING.yml`에 실제 계정만 추가합니다. 후원 링크나 액수를 임의로 지정하지 않습니다.
+| 공개 대상 | 정책 |
+|---|---|
+| 소스 저장소 / 소스 ZIP | 조건부: 포함된 WASM의 정확한 원본 고지 확보 및 민감정보·Git 이력 검토 후 공개 |
+| 소스 기반 설치·업데이트 | 허용 |
+| Dockerfile·Compose·설치 스크립트 | 소스 배포 범위에 포함 |
+| GHCR 사전 빌드 이미지 | 차단 유지 |
 
-## 로컬 검증과 패키지
+프로젝트 자체는 [0BSD](../LICENSE.md)이며 상업·비상업 이용을 허용합니다. 제3자 라이선스는 그대로 유지합니다. 기술적 CI 통과는 권리 승인과 별개입니다.
 
-개인판 전체 개발본의 깨끗한 트리에서 (Node 24, npm, 네트워크 필요; 공개판 필터링 후 실제 프런트엔드 재컴파일):
+## 소스 공개 체크리스트
+
+1. [제3자 고지](../THIRD-PARTY-NOTICES.md)와 [검토 상태](../third-party/review-status.json)를 기준으로 확인합니다. ChatGPT 제작 아이콘·번역의 출처는 관리자의 진술로 기록했습니다. Vendor의 MIT/BSD 고지를 유지하고 원본 패키지 재현 절차는 후속 추적 항목으로 관리합니다. [Rust/WASM 고지](../third-party/rust-wasm/README.md)의 정확한 원본 파일을 확보하고 필요한 추가 고지를 포함합니다.
+2. GitHub용 소스 ZIP만 사용합니다. 개인 개발 전체본과 운영 배포본, 실제 `.env`, `data/`, 원본 소설, 토큰, 운영 기록은 업로드하지 않습니다. 사이트별 기본 metadata preset, adapter, 외부 캡처 fixture 및 확장 프로그램은 제외하고 사용자 정의 provider는 유지합니다.
+3. `python3 tools/scan-publication.py <ZIP>`을 실행하고 표시된 경로, 압축·바이너리 자산 및 과거 Git 이력을 수동 확인합니다. 스캔 결과는 개인정보나 권리 승인 증명서가 아닙니다. 공개 전 관리자 확인을 마칩니다.
+4. [Release qualification](../.github/workflows/ci.yml)의 최신 결과를 확인합니다. 실제 운영 데이터 마이그레이션, 모바일 기기 및 ARM64의 검증은 별개입니다.
+5. 화면 캡처에서 개인 소설·사용자명을 제거하고 지원 범위와 [보안 정책](../SECURITY.md)을 확인합니다. 후원은 실제 계정과 수령 방법이 확정된 후 `.github/FUNDING.yml`에 실제 값만 추가합니다.
+
+## 로컬 검증과 패키징
+
+개인판 전체 개발본의 깨끗한 트리에서 (Node 24, npm, 네트워크 필요):
 
 ```bash
 python3 tools/package-distributions.py --output /tmp/releases --github-candidate
 python3 tools/scan-publication.py /tmp/releases/txt_reader_v1222_github_candidate.zip
 ```
 
-실제 설치/업데이트 통합 검사는 **빈 Docker 환경의 폐기 가능한 VM 또는 GitHub 러너에서만** 실행합니다. `TXT_READER_DISPOSABLE_CI=1` 및 root 권한이 필요하며 운영 서버에서 실행하면 안 됩니다.
+공개판 필터링 후 실제 프런트엔드를 재컴파일합니다. 설치/업데이트 통합 검사는 빈 Docker 환경의 폐기 가능한 VM 또는 GitHub 러너에서만 실행합니다. `TXT_READER_DISPOSABLE_CI=1` 및 root 권한이 필요하며 운영 서버에서 실행하면 안 됩니다.
 
-CI는 프로젝트에 이미 존재하던 Node/빌드/회귀 계약을 따릅니다. GitHub Actions의 checkout 7.0.1, setup-node 7.0.0 및 upload-artifact 7.0.1은 공식 릴리스의 전체 커밋 SHA로 고정했습니다. 현재 소스에 대한 새 GitHub-hosted runner 실행 검증은 남아 있습니다. [GHCR 이미지 게시 공식 가이드](https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images).
+## 사전 빌드 이미지 공개 (별도 차단)
 
-## 제3자 권리 공개 차단 상태
+소스의 공개와 별개로 배포하려는 정확한 이미지 digest에서 Chromium/Chrome for Testing, FFmpeg, Debian, Node, Sharp/libvips 및 기타 런타임의 재배포 권리와 고지 및 대응 소스 제공 조건을 확인해야 합니다. `tools/collect-image-license-evidence.sh`를 사용해 실제 이미지의 근거를 수집합니다. 필요한 LGPL 조건 및 소스 접근 수단을 마련하고 실제 브라우저 바이너리의 배포 권리를 검토합니다.
 
-[제3자 고지 목록](../THIRD-PARTY-NOTICES.md)과 `third-party/review-status.json`에 검토 근거 및 차단 사유를 기록했습니다. 공개 후보는 **비공개 검토용**이며, 사이트별 기본 프리셋과 확장 프로그램 및 캡처 fixture는 공개판에서 제외했습니다. 사용자 정의 provider는 유지합니다. 나머지 자산 출처와 LGPL 및 이미지 대응 소스 의무는 해결해야 합니다. 이미지 게시 워크플로는 현재 명시적으로 차단되어 있습니다. 검토 완료 후 근거를 첨부하고 게시 워크플로의 차단을 별도 변경으로 해제해야 합니다. 단순히 reviewed 입력만 선택해서는 게시되지 않습니다.
+모든 조건이 해결된 이후에만 별도 변경으로 [publish-image.yml](../.github/workflows/publish-image.yml)의 차단을 해제하고 기본 브랜치 및 `image-release` 환경을 설정합니다. 단순히 `reviewed`를 선택해서는 게시되지 않습니다. 실제 검증된 이미지에 `sha-<commit>` 태그를 붙이고 digest와 대응 소스 ZIP을 함께 공개합니다. 자동 `latest` 게시 없음. 최초 amd64만 대상입니다. [GHCR 공식 가이드](https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images).
 
-## 일반 배포와 의존성 갱신 후보 분리
+## 의존성 갱신 후보
 
-일반 소스 설치·업데이트와 소스 패키징은 허용합니다. 현재 의존성을 다시 변경하는 QA 후보에는 `DEPENDENCY_REFRESH_PENDING` 보호 표시를 유지합니다. CI의 실제 기술 검증을 통과해도 `third-party/review-status.json`의 재배포 차단과 GHCR 게시 제한은 자동 해제되지 않습니다.
-
-## Dependency refresh in private QA
-
-The manual `dependency-refresh.yml` workflow runs only in a private repository on its default branch. It stages an actual npm refresh, performs full build/regression checks and tests the existing edition upgrading to the candidate, including persistent reading state and custom providers on the public edition. No registry publication or repository modification occurs. The resulting review ZIP retains its pending marker; normal packaging and installation remain blocked. See [dependency refresh](DEPENDENCY-REFRESH.md) (full and GitHub candidate archives). This does not replace manual license review or unlock `publish-image.yml`.
+일반 소스 설치·업데이트와 패키징은 허용하지만, 신규 의존성 변경 후보의 `DEPENDENCY_REFRESH_PENDING` 보호는 그대로 둡니다. 비공개 저장소 기본 브랜치의 수동 `dependency-refresh.yml`은 실제 갱신·회귀·설치·업데이트와 데이터 보존을 검증합니다. 결과 후보는 pending 표시를 유지하며 정상 설치 및 패키징은 제한됩니다. [의존성 갱신 절차](DEPENDENCY-REFRESH.md)를 참조하세요. 기술 검증 또는 소스 공개 상태가 GHCR 게시를 자동 허용하지 않습니다.

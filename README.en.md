@@ -6,7 +6,11 @@
 
 Source version: **v1222 / 12.22.0 / rebuild-v1222**.
 
-> **GitHub source edition — installation and updates enabled; fresh integration CI required.** This edition shares the private edition’s common source and pinned dependencies. Installation and update checks remain mandatory. Third-party redistribution review is pending; keep the repository private until cleared. No GHCR publication is approved. Site-specific metadata presets and the browser extension are excluded; custom providers, server browser login and manual editing remain. Install separately from the private edition.
+> **v1222 — technical deployment qualification passed (Linux AMD64).** This edition shares the private edition’s common source and pinned dependencies. Installation and update checks remain mandatory. Source distribution and prebuilt-image redistribution are reviewed separately. Complete the remaining WASM notice and private-data review before public release. GHCR publication remains blocked. Site-specific metadata presets and the browser extension are excluded; custom providers, server browser login and manual editing remain. Install separately from the private edition.
+
+## Deployment qualification
+
+GitHub Actions run [125621339185](https://github.com/Yureon/Rebuild_txt_reader/actions/runs/125621339185) passed on November 30, 2026, for branch `v1222`, commit `cbfaea193a06f684835a926379fe3016c5f02540` (Ubuntu 24.04, Linux AMD64). All 192 release regression checks, 49 installer and 17 updater mock scenarios, real Docker installation/update, and final health checks passed. The npm audit reported zero vulnerabilities at the time of that run. This is evidence for that commit and environment, not a guarantee for every browser, platform, future dependency, or production migration. The inventory check is not legal approval.
 
 ## Features
 
@@ -27,7 +31,7 @@ Local browser data and server data have separate lifecycles. Keep a separate bac
 
 Use a Linux host with Docker Engine, Compose v2 and Buildx. The installer supports APT-based Docker and update-tool setup on Ubuntu/Debian. Prepare an existing library directory and local persistent data storage. The first build needs network access for dependencies and adequate free disk space. Host Node.js `>=24.22.1 <25`, npm, rsync and other host helpers are needed for later updates; the installer can prepare them. Rust is built within the image for initial installation.
 
-Once the corresponding deployment source has been approved for your edition, extract `txt-reader/` from its ZIP under `/opt` and run:
+To install the matching source edition, extract `txt-reader/` from its ZIP under `/opt` and run:
 
 ```bash
 cd /opt/txt-reader
@@ -89,4 +93,4 @@ Keep the secret values private. Use 0/1 for boolean settings. See [configuration
 
 Node.js/Express, vanilla JavaScript ESM, esbuild, SQLite, Rust/WASM, IndexedDB, Service Worker, Playwright Chromium, Sharp and ImageMagick. The [architecture overview](docs/ARCHITECTURE.md) describes data and deployment boundaries. The [documentation index](docs/README.md), [contribution guide](CONTRIBUTING.md), [security policy](SECURITY.md) and [publication checklist](docs/PUBLICATION.md) provide further context.
 
-Project-authored material is licensed under [0BSD](LICENSE.md), allowing commercial/noncommercial use, modification and distribution without warranty. Third-party licenses and rights to book content remain separate. See [NOTICE](NOTICE.md) and [third-party notices](THIRD-PARTY-NOTICES.md). Publication review and fresh integration evidence are required before publishing this candidate. No published GHCR image is implied by this archive. Use the [dependency refresh process](docs/DEPENDENCY-REFRESH.md) for future upgrades.
+Project-authored material is licensed under [0BSD](LICENSE.md), allowing commercial/noncommercial use, modification and distribution without warranty. Third-party licenses and rights to book content remain separate. See [NOTICE](NOTICE.md) and [third-party notices](THIRD-PARTY-NOTICES.md). See the [publication policy](docs/PUBLICATION.md) for the remaining source checks and separate image-specific obligations. No published GHCR image is implied by this archive. Use the [dependency refresh process](docs/DEPENDENCY-REFRESH.md) for future upgrades.
