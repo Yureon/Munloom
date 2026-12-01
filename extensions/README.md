@@ -1,1 +1,1 @@
-No browser extension is distributed in this edition.
+Metadata collection supports configurable providers through the server.

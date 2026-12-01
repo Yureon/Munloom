@@ -30,6 +30,7 @@ case "$1" in
  rm) :;;
  compose) shift; if [[ $1 == version ]]; then [[ $CASE != plugins ]] || exit 22; exit 0; fi
   [[ $1 == --env-file && $2 == "$PWD/.env" && $3 == --project-directory && $4 == "$PWD" && $5 == -f && $6 == "$PWD/docker-compose.yml" ]] || exit 99; shift 6
+  if [[ $CASE == lxc-override ]]; then [[ $1 == -f && $2 == "$PWD/docker-compose.override.yml" ]] || exit 94; shift 2; fi
   case "$1" in
    config) [[ $CASE != config ]] || exit 31; if [[ $2 == --images ]]; then echo munloom:local; fi;;
    build) [[ $CASE != build && $CASE != build-imagemagick ]] || exit 32;
@@ -50,6 +51,7 @@ def run(name, mode='plain', existing=None, expect=0, resume=False, pty_mode=Fals
         root.mkdir(parents=True);bin.mkdir();lib.mkdir();(lib/'book.txt').write_text('do not change')
         for f in ('install.sh','.env.example','.env.example.en','docker-compose.yml','Dockerfile','package.json','package-lock.json','.npmrc','public/version.json','tools/run-image-fixture.sh','tools/prebuilt-source-proof.js','tools/checks/v1222-shared-local-metadata-browser.js','server/services/trusted-proxy-policy.js','native-image-deps/package.json','native-image-deps/package-lock.json','native-image-deps/check-lock.js'):
             dst=root/f;dst.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(ROOT/f,dst)
+        if name=='lxc-override': (root/'docker-compose.override.yml').write_text((ROOT/'docker-compose.lxc.override.example.yml').read_text())
         if name in ('missing-sharp-lock','imagemagick-no-lock'): (root/'native-image-deps/package-lock.json').unlink()
         # Restricted PATH means the package branch can be exercised even if host Docker is installed.
         for cmd in ('bash','flock','timeout','mktemp','sha256sum','od','tr','awk','grep','sed','realpath','stat','chmod','chown','date','tee','ln','id','cat','mkdir','rm','touch','env','cp','node'):
@@ -68,6 +70,7 @@ def run(name, mode='plain', existing=None, expect=0, resume=False, pty_mode=Fals
         if existing=='data': (root/'data').mkdir();(root/'data/sentinel').write_text('KEEP_ME')
     env={**os.environ,'PATH':str(bin),'CASE':'success' if resume else name,'EVENTS':str(events),'TERM':'xterm-256color','LANG':'C.UTF-8','PORT':'9999','LOGINPW':'SHOULD_NOT_OVERRIDE','IMAGE_NATIVE_ENGINE':'invalid','MUNLOOM_INSTALL_SHARP':'invalid'}
     env.pop('NO_COLOR',None)
+    if name=='lxc-override': env['MUNLOOM_IMAGE_FIXTURE_APPARMOR']='unconfined' 
     args=['/bin/bash',str(root/'install.sh'),'--yes','--lang','ko' if mode=='pretty' else 'en','--'+mode]
     if resume: args+=['--resume']
     else: args+=['--library',str(lib),'--origin','http://reader.local:3456','--port','3456','--bind','0.0.0.0']
@@ -167,6 +170,7 @@ with tempfile.TemporaryDirectory(prefix='install-fixture-') as d:
     for choice,mode in [('2','trusted-proxy'),('3','cloudflare-tunnel')]:
         run('interactive-'+mode,answers=[('Owner login ID [owner_admin]: ',''),('Choice [1]: ',choice),*common,('Actual immediate proxy IP/CIDRs (comma-separated, e.g. 192.168.1.10/32): ','172.20.0.2/32'),*tail,('External HTTPS origin (https://reader.example.com): ','https://reader.example.test'),(secret_prompt,''),('Start installation? [y/N] ','y')],expected_mode=mode)
     run('explicit-imagemagick',flags=['--image-engine','imagemagick'],expected_engine='imagemagick')
+    r,_=run('lxc-override'); assert (r/'docker-compose.override.yml').read_bytes()==(ROOT/'docker-compose.lxc.override.example.yml').read_bytes(); assert 'apparmor=unconfined' in (r.parent/'events').read_text()
     run('explicit-sharp',flags=['--image-engine','sharp'])
     run('invalid-engine',flags=['--image-engine','invalid'],expect=1)
     run('missing-sharp-lock',expect=1)

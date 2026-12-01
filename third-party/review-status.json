@@ -25,18 +25,10 @@
   "provenance_followups": [
     "Vendor exact upstream tarballs and reproducible build recipe not independently reproduced; embedded MIT/BSD notices retained"
   ],
-  "technical_qualification": {
-    "run_id": "125621339185",
-    "branch": "v1222",
-    "commit": "cbfaea193a06f684835a926379fe3016c5f02540",
-    "date": "2026-11-30",
-    "platform": "linux-amd64",
-    "regression_passed": 192,
-    "regression_total": 192,
-    "real_install_update": "passed",
-    "scope": "historical tested commit; not redistribution approval"
-  },
   "notice": "Current scoped review; historical inventory and npm evidence snapshots unchanged. No legal clearance or GHCR authorization.",
-  "current_revision_qualification": "Fresh CI required after Munloom branding and root package identity change; historical evidence retained.",
-  "evidence_collection": "Browser/runtime image evidence, Rust revision notices and vendor provenance workflow added; execution and manual review pending."
+  "evidence_collection": "Browser/runtime image evidence, Rust revision notices and vendor provenance workflow added; execution and manual review pending.",
+  "document_review_2026_12_01": {
+    "source": "Dependency references and bundled permissive browser code are compatible with commercial redistribution subject to notices. Complete WASM component notice bundle remains unresolved.",
+    "image": "Exact installed browser, Debian packages and LGPL source/relinking obligations remain unresolved; publishing gate retained."
+  }
 }

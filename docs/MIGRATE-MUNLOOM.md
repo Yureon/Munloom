@@ -8,7 +8,7 @@
 
 ## 기존 설치 (표준 단일 서비스 Compose만 지원)
 
-1. 기존 `/opt/txt-reader`를 덮어쓰거나 옮기지 않는다. 동일 서버의 `/opt/munloom`에 **개인판** ZIP을 새로 푼다. 공개판을 개인판 위에 덮지 않는다. 기존 설치가 사용자 정의 Compose, 추가 네트워크, 외부 데이터 볼륨을 쓰면 자동 전환 대신 수동 검토한다.
+1. 기존 `/opt/txt-reader`를 덮어쓰거나 옮기지 않는다. 동일 서버의 `/opt/munloom`에 기존 설치 기능과 호환되는 소스 ZIP을 새로 푼다. 서로 다른 구성을 섞어 덮어쓰지 않는다. 기존 설치가 사용자 정의 Compose, 추가 네트워크, 외부 데이터 볼륨을 쓰면 자동 전환 대신 수동 검토한다.
 2. `cd /opt/munloom; bash migrate.sh` — 사전 점검만 실행한다. 기존 환경값은 로그로 출력하지 않는다. 기존 `.env`, 서비스, data는 수정하지 않는다. 새 `.env`를 임시 파일로 준비해 Compose 설정과 실제 마운트를 비교한다. 기존 경로가 `/opt/txt_reader`라면 `--from /opt/txt_reader`를 지정한다.
 3. 사전 점검 통과 후 `bash migrate.sh --apply` — 기존 서비스가 실행 중일 때 새 이미지의 전체 빌드 및 회귀 검증을 실행한다. 검증 후 기존 컨테이너 자동 재시작을 끄고 정지한다. 일관된 data를 새 위치로 `rsync -aHAX --numeric-ids` 복사하고 체크섬 비교한다. 새 컨테이너의 이미지, 마운트, healthz를 확인한다. 원본 `.env` 및 data는 삭제하지 않는다. 빌드·복사를 위한 여유 공간이 필요하다.
 4. `docker compose ps; docker logs --tail 100 munloom; curl -fsS http://127.0.0.1:3000/healthz`로 확인한다. 기존 접속 Origin, 포트 및 라이브러리 경로는 그대로 유지한다. 리버스 프록시가 Docker DNS 이름 `txt_reader`를 사용했다면 `munloom`으로 변경하고 네트워크 연결을 별도로 검토한다. 호스트 IP:3000 연결이면 일반적으로 변경하지 않는다.

@@ -287,6 +287,12 @@ else
  [[ -d $library ]] || fail 'Saved library path is unavailable.'
 fi
 compose=(docker compose --env-file "$ROOT/.env" --project-directory "$ROOT" -f "$ROOT/docker-compose.yml")
+# Local overrides are never distributed or created implicitly. Accept the
+# documented filename for fresh installs and resume; keep the base protections.
+if [[ -e "$ROOT/docker-compose.override.yml" || -L "$ROOT/docker-compose.override.yml" ]]; then
+ [[ -f "$ROOT/docker-compose.override.yml" && ! -L "$ROOT/docker-compose.override.yml" ]] || fail 'Unsafe Compose override file.'
+ compose+=(-f "$ROOT/docker-compose.override.yml")
+fi
 step timeout 60s "${compose[@]}" config -q
 image=$(timeout 60s "${compose[@]}" config --images) || fail 'Cannot resolve Compose image.'
 [[ $image =~ ^[a-zA-Z0-9_./:-]+$ ]] || fail 'Expected exactly one Compose image.'

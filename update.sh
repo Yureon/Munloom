@@ -5,10 +5,11 @@ set -Eeuo pipefail
 umask 077
 ROOT=${MUNLOOM_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)}
 BACKUP_BASE=${MUNLOOM_BACKUP_DIR:-/opt/munloom-backups}
-mode=keep; deploy=1; regression=1; keep_failed_stage=0; ui_mode=auto
+mode=keep; deploy=1; regression=1; keep_failed_stage=0; ui_mode=auto; resume_stamp=
 for arg in "$@"; do
   case "$arg" in
     --sharp|--imagemagick) [[ $mode == keep ]] || { echo 'Choose only one image engine.' >&2; exit 2; }; mode=${arg#--} ;;
+    --resume=*) resume_stamp=${arg#--resume=}; [[ -n $resume_stamp ]] || { echo "Missing resume backup ID" >&2; exit 2; } ;;
     --deploy) deploy=1 ;; # legacy explicit default
     --build-only) deploy=0 ;;
     --regression) regression=1 ;; # legacy explicit default
@@ -16,10 +17,13 @@ for arg in "$@"; do
     --keep-failed-stage) keep_failed_stage=1 ;;
     --pretty) ui_mode=pretty ;;
     --plain|--verbose) ui_mode=plain ;;
-    -h|--help) printf '%s\n' 'Usage: bash update.sh [--plain] [--build-only] [--sharp|--imagemagick]' 'Default: full regression, backup, deployment and health check; preserve image engine.' 'Advanced: --core (reduced checks), --keep-failed-stage. Legacy flags remain accepted.'; exit 0 ;;
+    -h|--help) printf '%s\n' 'Usage: bash update.sh [--plain] [--build-only] [--sharp|--imagemagick] [--resume=BACKUP-ID]' 'Default: full regression, backup, deployment and health check; preserve image engine.' 'Advanced: --core (reduced checks), --keep-failed-stage. Legacy flags remain accepted.'; exit 0 ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
   esac
 done
+if [[ -n $resume_stamp ]]; then
+  [[ $resume_stamp =~ ^[0-9]{8}-[0-9]{6}-[0-9]+$ && $deploy == 1 && $regression == 1 && $mode == keep ]] || { echo 'Resume requires a backup ID, full deployment and unchanged image engine.' >&2; exit 2; }
+fi
 LOG=''
 fail(){ echo "ERROR: $*" >&2; if [[ -n $LOG ]]; then printf 'ERROR: %s\n' "$*" >> "$LOG" || true; fi; exit 1; }
 if [[ $ui_mode == auto ]]; then
@@ -32,7 +36,8 @@ case "${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}" in *[Uu][Tt][Ff]*8*) ui_filled='█'; 
 if [[ $UPDATE_UI == pretty && -t 1 && ${TERM:-dumb} != dumb ]]; then ui_live=1; [[ -v NO_COLOR ]] || ui_color=1; fi
 ui_text(){ local color=$1; shift; if ((ui_color)); then printf '\033[%sm%s\033[0m\n' "$color" "$*"; else printf '%s\n' "$*"; fi; }
 phase_plan=(stage-inputs env-migration compose-config dependency-audit npm-install rust-build frontend-build regression release-assets docker-build image-modules local-storage-smoke image-smoke sync-build-outputs)
-if ((deploy)); then phase_plan+=(stop-service data-backup); fi
+if ((deploy)); then phase_plan+=(deployment-preflight stop-service data-backup); fi
+if [[ -n $resume_stamp ]]; then phase_plan=(stage-inputs compose-config resume-qualification deployment-preflight stop-service data-backup); fi
 phase_plan+=(commit-config)
 if ((deploy)); then phase_plan+=(replacing health-check); fi
 phase_started=$SECONDS
@@ -44,6 +49,7 @@ ui_header(){
   filled=$((20*i/n)); printf -v bar '%*s' "$filled" ''; printf -v rest '%*s' "$((20-filled))" ''
   bar=${bar// /$ui_filled}; rest=${rest// /$ui_empty}
   case "$phase" in
+    deployment-preflight) label='Check production security options before downtime';; resume-qualification) label='Verify saved image qualification';;
     stage-inputs) label='Prepare isolated build inputs';; env-migration) label='Check and migrate environment';; compose-config) label='Validate Compose configuration';;
     dependency-audit) label='Audit native dependencies';; npm-install) label='Install Node dependencies';; rust-build) label='Compile Rust / WASM';;
     frontend-build) label='Verify or compile frontend';; regression) label='Run release regression suite';; release-assets) label='Verify release assets';;
@@ -88,10 +94,14 @@ if [[ -e DEPENDENCY_REFRESH_PENDING || -L DEPENDENCY_REFRESH_PENDING ]]; then
 fi
 UPDATE_CONSOLE="$ROOT/tools/update-console.js"
 [[ ! -e munloom/package.json ]] || fail 'Nested munloom/package.json found. Move/extract the inner project into the correct root first.'
-for f in package.json package-lock.json .npmrc .env.example .env.example.en .env Dockerfile docker-compose.yml tools/migrate_env.js tools/prepare-native-image-deps.sh frontend-build-receipt.json tools/frontend-build-proof.js tools/update-console.js; do [[ -f "$f" && ! -L "$f" ]] || fail "Missing or non-regular file: $f"; done
+for f in tools/update-deployment-proof.js package.json package-lock.json .npmrc .env.example .env.example.en .env Dockerfile docker-compose.yml tools/migrate_env.js tools/prepare-native-image-deps.sh frontend-build-receipt.json tools/frontend-build-proof.js tools/update-console.js; do [[ -f "$f" && ! -L "$f" ]] || fail "Missing or non-regular file: $f"; done
 for d in server public tools native-image-deps data; do [[ -d "$d" && ! -L "$d" ]] || fail "Missing or symlink directory: $d"; done
 [[ -z ${NODE_OPTIONS:-} && -z ${NODE_PATH:-} ]] || fail 'Unset NODE_OPTIONS and NODE_PATH before building.'
 node -e 'const [a,b,c]=process.versions.node.split(".").map(Number);if(a!==24||b<22||(b===22&&c<1))throw Error("Node >=24.22.1 <25 required");require("node:sqlite")'
+[[ -z ${DOCKER_HOST:-} || ${DOCKER_HOST:-} == unix:///var/run/docker.sock ]] || fail 'Use the local Docker daemon for bind-mount backup/deploy.'
+[[ -z ${DOCKER_CONTEXT:-} || ${DOCKER_CONTEXT:-} == default ]] || fail 'Use the default local Docker context.'
+export DOCKER_HOST=unix:///var/run/docker.sock
+unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
 timeout --kill-after=5s 30s docker compose version >/dev/null
 timeout --kill-after=5s 30s docker buildx version >/dev/null
 timeout --kill-after=5s 30s docker info >/dev/null
@@ -131,11 +141,58 @@ elif ((ui_live)); then ui_phase; fi
 env_committed=0
 stop_started=0
 replacement_started=0
+old_running=false
+old_container_id=
+old_config_matches=0
+qualified_image=''
+IMAGE=''
+# Never restore data automatically; an old image may only be restored if the
+# failed new container provably never started and old Compose config matches.
+recover_before_start(){
+  local current state restart_count container_id
+  [[ $old_running == true && -n $old_container_id ]] || return 1
+  # Timeout/signal may leave a daemon operation in flight; do not roll back.
+  ((rc > 0 && rc < 124)) || return 1
+  container_id=$(timeout --kill-after=5s 30s docker inspect -f '{{.Id}}' munloom 2>/dev/null) || return 1
+  current=$(timeout --kill-after=5s 30s docker inspect -f '{{.Image}}' munloom 2>/dev/null) || return 1
+  # If Compose never removed the exact previous container, use it unchanged.
+  if [[ $container_id == "$old_container_id" && $current == "$old_image" ]]; then
+    cmp -s "$STAGE/.env" "$ROOT/.env" || return 1
+    cp -a -- "$BACKUP/.env" "$ROOT/.env.restore-$STAMP" && mv -f -- "$ROOT/.env.restore-$STAMP" "$ROOT/.env" || return 1
+    timeout --kill-after=5s 60s docker start "$old_container_id" || return 1
+    [[ $(timeout --kill-after=5s 30s docker inspect -f '{{.State.Running}}' munloom) == true ]] || return 1
+    : > "$BACKUP/recovered-before-start"
+    echo 'Previous container restarted; verify health before resuming.' >&2
+    return 0
+  fi
+  ((old_config_matches)) && [[ $current == "$qualified_image" && $current != "$old_image" && $container_id != "$old_container_id" ]] || return 1
+  state=$(timeout --kill-after=5s 30s docker inspect -f '{{json .State}}' munloom 2>/dev/null) || return 1
+  restart_count=$(timeout --kill-after=5s 30s docker inspect -f '{{.RestartCount}}' munloom 2>/dev/null) || return 1
+  [[ $restart_count == 0 ]] && node "$ROOT/tools/update-deployment-proof.js" never-started "$state" || return 1
+  cmp -s "$STAGE/.env" "$ROOT/.env" || return 1
+  # Revalidate after restoring the old .env because Compose also resolves env_file.
+  cp -a -- "$BACKUP/.env" "$ROOT/.env.restore-$STAMP" && mv -f -- "$ROOT/.env.restore-$STAMP" "$ROOT/.env" || return 1
+  [[ $(timeout --kill-after=5s 30s docker compose config --hash munloom 2>/dev/null) == "$old_compose_hash" ]] || return 1
+  timeout --kill-after=5s 30s docker image tag "$old_image" "$IMAGE" || return 1
+  timeout --kill-after=10s 180s docker compose up -d --no-build --pull never --force-recreate munloom || return 1
+  [[ $(timeout --kill-after=5s 30s docker inspect -f '{{.Image}}' munloom) == "$old_image" ]] || return 1
+  [[ $(timeout --kill-after=5s 30s docker inspect -f '{{.State.Running}}' munloom) == true ]] || return 1
+  # Do not claim application health merely because Docker reports Running.
+  printf 'Old image restarted; verify health before resuming. No data restored.\n' | tee -a "$LOG" >&2
+  : > "$BACKUP/recovered-before-start"
+}
 cleanup(){
   rc=$?; trap - EXIT
   set +e
   if ((rc!=0 && env_committed && !replacement_started)) && cmp -s "$STAGE/.env" "$ROOT/.env"; then
     cp -a -- "$BACKUP/.env" "$ROOT/.env.restore-$STAMP" && mv -f -- "$ROOT/.env.restore-$STAMP" "$ROOT/.env" || true
+  fi
+  if ((rc!=0 && replacement_started)) && [[ $phase == replacing ]]; then
+    if recover_before_start >> "$LOG" 2>&1; then
+      echo 'Previous image/container restarted; verify service health before retrying.' >&2
+    else
+      echo 'Automatic recovery not proven safe or failed; inspect service and preserve data.' >&2
+    fi
   fi
   if ((rc!=0 && keep_failed_stage && !stop_started && !replacement_started)); then
     # Staging may contain credentials in .env; do not retain that file or temporary lock copies.
@@ -146,15 +203,15 @@ cleanup(){
     rm -rf -- "$STAGE"
   fi
   if ((rc!=0)); then
-    if ((stop_started && !replacement_started)); then
+    if ((stop_started && !replacement_started)) && [[ $old_running == true ]]; then
       echo 'Backup/configuration failed before replacement; attempting to restart the old container.' >&2
-      timeout --kill-after=5s 60s docker start munloom >/dev/null || true
+      if [[ -n $old_container_id && $(timeout --kill-after=5s 30s docker inspect -f '{{.Id}}' munloom 2>/dev/null) == "$old_container_id" ]]; then timeout --kill-after=5s 60s docker start "$old_container_id" >/dev/null || true; else echo 'Original container no longer identifiable; manual recovery required.' >&2; fi
     fi
     if [[ $UPDATE_UI == pretty ]]; then
       if [[ -t 2 ]]; then ui_text '1;31' "  [FAILED] $phase | exit=$rc | total=$((SECONDS-update_started))s" >&2; else printf '  [FAILED] %s | exit=%s | total=%ss\n' "$phase" "$rc" "$((SECONDS-update_started))" >&2; fi
     fi
     printf 'Update stopped at phase=%s, exit=%s. Backup: %s\nLog: %s\n' "$phase" "$rc" "$BACKUP" "$LOG" | tee -a "$LOG" >&2
-    ((!replacement_started)) || echo 'New container may have written data. Do NOT blindly roll back the image; restore the pre-update data and env together after saving current data.' >&2
+    ((!replacement_started)) || [[ -f $BACKUP/recovered-before-start ]] || echo 'New container may have written data. Do NOT blindly roll back the image; restore the pre-update data and env together after saving current data.' >&2
   fi
   if ((rc!=0)); then state "failed:$rc" || true; else state success || true; fi
   exit "$rc"
@@ -197,6 +254,11 @@ step(){
 cp -a -- .env "$BACKUP/.env"
 old_image=$(timeout --kill-after=5s 30s docker inspect -f '{{.Image}}' munloom 2>/dev/null || true)
 if [[ -n $old_image ]]; then
+  old_container_id=$(timeout --kill-after=5s 30s docker inspect -f '{{.Id}}' munloom 2>/dev/null || true)
+  old_running=$(timeout --kill-after=5s 30s docker inspect -f '{{.State.Running}}' munloom 2>/dev/null || true)
+  old_compose_hash=$(timeout --kill-after=5s 30s docker compose config --hash munloom 2>/dev/null || true)
+  old_label=$(timeout --kill-after=5s 30s docker inspect -f '{{index .Config.Labels "com.docker.compose.config-hash"}}' munloom 2>/dev/null || true)
+  [[ $old_label =~ ^[a-f0-9]{64}$ && $old_compose_hash == "munloom $old_label" ]] && old_config_matches=1
   rollback="munloom-rollback:$STAMP"
   step timeout --kill-after=5s 60s docker image tag "$old_image" "$rollback"
   printf '%s\n' "$rollback" > "$BACKUP/image-tag"
@@ -205,6 +267,15 @@ fi
 # Refuse to overwrite public source/assets edited during this update.
 frontend_input_digest(){ node -e 'const p=require("./tools/frontend-build-proof");console.log(p.sourceDigest()+":"+p.outputDigest())'; }
 original_frontend=$(frontend_input_digest)
+proof="$ROOT/tools/update-deployment-proof.js"
+original_source=$(node "$proof" source "$ROOT")
+if [[ -n $resume_stamp ]]; then
+  resume_dir="$BACKUP_BASE/$resume_stamp"
+  [[ -d $resume_dir && ! -L $resume_dir && -f $resume_dir/.env.candidate && ! -L $resume_dir/.env.candidate ]] || fail 'No resumable qualification record.'
+  cp -a -- "$resume_dir/.env.candidate" "$STAGE/.env"
+  VERSION=$(node -p 'require("./package.json").version')
+  BUILD=$(node -p 'require("./server/version-contract").BUILD_ID')
+else
 step rsync -a --exclude='node_modules/' --exclude='target/' --exclude='/server/native/*/*.wasm' --exclude='/server/services/metadata-site-adapter-providers/' --exclude='/server/resources/language-packs/*.json' \
   server public tools native-image-deps docs extensions site-language-packs third-party update.sh migrate.sh README.md AGENTS.md LICENSE.md NOTICE.md THIRD-PARTY-NOTICES.md package.json package-lock.json .npmrc .env.example .env.example.en Dockerfile docker-compose.yml docker-compose.example.yml docker-compose.cloudflare-tunnel.example.yml docker-entrypoint.sh server.js .dockerignore frontend-build-receipt.json "$STAGE/"
 cp -a -- .env "$STAGE/.env"
@@ -228,11 +299,25 @@ for(const [k,v] of Object.entries(values))if(!seen.has(k))lines.push(k+'='+v);
 fs.writeFileSync('.env',lines.join('\n').trimEnd()+'\n',{mode:0o600});
 JS
 fi
+fi # normal staging
 # Explicit .env settings, not inherited shell values, determine the engine.
 unset MUNLOOM_INSTALL_SHARP IMAGE_NATIVE_ENGINE
 cd "$ROOT"
 set_phase compose-config
 compose_stage=(docker compose --env-file "$STAGE/.env")
+# No resolved credentials on stdout. Exclude only env_file contents (the
+# candidate .env itself is hashed); standard Compose env_file must stay local.
+timeout --kill-after=5s 60s "${compose_stage[@]}" config --no-env-resolution --format json > "$BACKUP/compose-candidate.json"
+node "$proof" config "$BACKUP/compose-candidate.json" >/dev/null
+security_text=$(node "$proof" security "$BACKUP/compose-candidate.json")
+security_args=()
+if [[ -n $security_text ]]; then
+  while IFS= read -r opt; do security_args+=(--security-opt "$opt"); done <<< "$security_text"
+fi
+# Inherit only a deliberate service override, never infer from a failed run.
+if [[ ! -v MUNLOOM_IMAGE_FIXTURE_APPARMOR ]] && grep -Eq '^apparmor[:=]unconfined$' <<< "$security_text"; then
+  export MUNLOOM_IMAGE_FIXTURE_APPARMOR=unconfined
+fi
 # Resolve the real Compose project/image first. Build only the validated staged
 # context, with the exact same image tag (the staging directory name is random).
 config=$(timeout --kill-after=5s 60s "${compose_stage[@]}" config --format json | node -e '
@@ -241,6 +326,15 @@ IFS=$'\t' read -r IMAGE INSTALL_SHARP ENGINE <<< "$config"
 if [[ $mode != keep && $ENGINE != "$mode" ]]; then fail 'Compose overrides the requested image engine.'; fi
 if [[ $mode == imagemagick && $INSTALL_SHARP != 0 ]]; then fail 'Compose overrides the requested Sharp install setting.'; fi
 note "Release: $VERSION ($BUILD), engine=$ENGINE, Sharp install=$INSTALL_SHARP"
+if [[ -n $resume_stamp ]]; then
+  set_phase resume-qualification
+  qualification=$(node "$proof" resume "$resume_dir" "$ROOT" "$old_image" "$BACKUP/compose-candidate.json")
+  IFS=$'\t' read -r qualified_image qualified_tag <<< "$qualification"
+  [[ $(timeout --kill-after=5s 30s docker image inspect -f '{{.Id}}' "$qualified_tag") == "$qualified_image" ]] || fail 'Qualified image is missing or tag changed; perform full update.'
+  step node tools/frontend-build-proof.js
+  step timeout --kill-after=5s 30s docker image tag "$qualified_image" "$IMAGE"
+  note 'Reusing explicitly selected full qualification; build and regression not repeated.'
+else
 cd "$STAGE"
 if [[ $INSTALL_SHARP != 1 || ! -f tools/qualify-image-docker.sh ]]; then
   filtered_plan=(); for item in "${phase_plan[@]}"; do [[ $item == image-smoke ]] || filtered_plan+=("$item"); done; phase_plan=("${filtered_plan[@]}")
@@ -300,7 +394,7 @@ fi
 # Sync only generated release outputs. The live container still uses its old image.
 set_phase sync-build-outputs
 cd "$ROOT"
-[[ $(frontend_input_digest) == "$original_frontend" ]] || fail 'Live frontend inputs changed during build; retry.'
+[[ $(frontend_input_digest) == "$original_frontend" && $(node "$proof" source "$ROOT") == "$original_source" ]] || fail 'Live source inputs changed during build; retry.'
 cmp -s "$BACKUP/.env" .env || fail '.env changed during the build; retry.'
 step rsync -a --delete "$STAGE/public/" public/
 cp -- "$STAGE/frontend-build-receipt.json" frontend-build-receipt.json
@@ -309,16 +403,38 @@ for crate in "${rust_crates[@]}"; do
   cp -- "$STAGE/$artifact" "$artifact"
 done
 if [[ $INSTALL_SHARP == 1 ]]; then cp -- "$STAGE/native-image-deps/package-lock.json" native-image-deps/package-lock.json; fi
+fi # normal build
+# Save a private, content-bound full qualification before any service stop.
+# Keep a distinct local tag: an automatic rollback may restore the main tag.
+if ((regression)); then
+  qualified_tag="munloom-qualified:$STAMP"
+  step timeout --kill-after=5s 30s docker image tag "$qualified_image" "$qualified_tag"
+  cp -a -- "$STAGE/.env" "$BACKUP/.env.candidate"
+  chmod 600 "$BACKUP/.env.candidate" "$BACKUP/.env"
+  node "$proof" record "$BACKUP" "$ROOT" "$qualified_image" "$qualified_tag" "$old_image" "$BACKUP/compose-candidate.json"
+  note "Resume after eligible failure: bash update.sh --resume=$STAMP"
+fi
 # Only change the live env after a successful build. Do not overwrite concurrent edits.
 cmp -s "$BACKUP/.env" .env || fail '.env changed during the build; retry.'
 if ((deploy)); then
   [[ -n $old_image ]] || fail 'No previous container found; manual first installation required.'
   [[ $(timeout --kill-after=5s 30s docker image inspect -f '{{.Id}}' "$IMAGE") == "$qualified_image" ]] ||
     fail 'Compose image changed after qualification.'
+  if [[ -n $resume_stamp && $old_running != true ]]; then fail 'Resume requires the previous container running; recover it first.'; fi
+  set_phase deployment-preflight
+  # Match the service security options with a harmless process in the qualified
+  # image. No host ports, network or production data mounts; no auto downgrade.
+  step env MUNLOOM_IMAGE_FIXTURE_APPARMOR=default bash tools/run-image-fixture.sh --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --no-healthcheck "${security_args[@]}" --entrypoint node "$qualified_image" -e 'console.log("DEPLOYMENT_PREFLIGHT_OK")'
+  timeout --kill-after=5s 60s "${compose_stage[@]}" config --no-env-resolution --format json > "$BACKUP/compose-recheck.json"
+  expected_compose=$(node "$proof" exact-config "$BACKUP/compose-candidate.json")
+  actual_compose=$(node "$proof" exact-config "$BACKUP/compose-recheck.json")
+  [[ $expected_compose == "$actual_compose" ]] || fail 'Effective Compose configuration changed; retry.'
+  cmp -s "$BACKUP/.env" .env || fail '.env changed during the build; retry.'
   # Confirm the actual running container uses the standard data bind before stopping it.
   timeout --kill-after=5s 30s docker inspect -f '{{json .Mounts}}' munloom | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{const m=JSON.parse(s).find(x=>x.Destination==="/app/data");if(!m||m.Type!=="bind"||m.Source!==process.cwd()+"/data")throw Error("Unexpected live data mount")})'
   need=$(du -s -B1 data | cut -f1); avail=$(df -B1 --output=avail "$BACKUP" | tail -1 | tr -d ' ')
   ((avail > need + 536870912)) || fail 'Insufficient backup space (data size + 512 MiB required).'
+  [[ -n $old_container_id && $(timeout --kill-after=5s 30s docker inspect -f '{{.Id}}' munloom) == "$old_container_id" ]] || fail 'Previous container changed during update; retry.'
   set_phase stop-service
   stop_started=1
   step timeout --kill-after=10s 180s docker compose stop munloom
@@ -336,8 +452,14 @@ env_committed=1
 step timeout --kill-after=5s 60s docker compose config -q
 if ((deploy)); then
   set_phase replacing
+  timeout --kill-after=5s 60s docker compose config --no-env-resolution --format json > "$BACKUP/compose-recheck.json"
+  expected_compose=$(node "$proof" exact-config "$BACKUP/compose-candidate.json")
+  actual_compose=$(node "$proof" exact-config "$BACKUP/compose-recheck.json")
+  [[ $expected_compose == "$actual_compose" ]] || fail 'Effective Compose configuration changed before replacement.'
+  [[ $(timeout --kill-after=5s 30s docker image inspect -f '{{.Id}}' "$IMAGE") == "$qualified_image" ]] || fail 'Qualified image tag changed before replacement.'
+  [[ $(timeout --kill-after=5s 30s docker inspect -f '{{.Id}}' munloom) == "$old_container_id" && $(timeout --kill-after=5s 30s docker inspect -f '{{.State.Running}}' munloom) == false ]] || fail 'Previous container changed or restarted after backup; manual review required.'
   replacement_started=1
-  step timeout --kill-after=10s 180s docker compose up -d --no-build --force-recreate munloom
+  step timeout --kill-after=10s 180s docker compose up -d --no-build --pull never --force-recreate munloom
   [[ $(timeout --kill-after=5s 30s docker inspect -f '{{.Image}}' munloom) == "$qualified_image" ]] ||
     fail 'Running container does not use the qualified image.'
   set_phase health-check

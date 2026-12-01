@@ -47,14 +47,14 @@ NODE_ENV=development
 DEPLOYMENT_MODE=direct
 MUNLOOM_BIND_ADDRESS=0.0.0.0
 PORT=3000
-URL=http://192.168.1.100:3000
-APP_ORIGIN=http://192.168.1.100:3000
+URL=http://192.0.2.100:3000
+APP_ORIGIN=http://192.0.2.100:3000
 REQUIRE_STRICT_ORIGIN=1
 ```
 
-실제 서버 IP로 변경하세요. 인터넷 포트 포워딩 없이 내부망에서만 접근하게 구성합니다.
+192.0.2.0/24는 문서 전용 주소 대역입니다. 실제 서버 IP로 변경하세요. 인터넷 포트 포워딩 없이 내부망에서만 접근하게 구성합니다.
 
-### 예시 C — 별도 NPM 서버에서 HTTPS 전달
+### 예시 C — 별도 리버스 프록시에서 HTTPS 전달
 
 ```dotenv
 NODE_ENV=production
@@ -65,11 +65,11 @@ URL=https://reader.example.com
 APP_ORIGIN=https://reader.example.com
 REQUIRE_STRICT_ORIGIN=1
 TRUST_PROXY=
-TRUSTED_PROXY_CIDRS=192.168.1.10/32
+TRUSTED_PROXY_CIDRS=192.0.2.10/32
 CLIENT_IP_HEADER=
 ```
 
-예시 주소는 실제 직전 프록시 주소로 변경합니다. 동일 호스트 프록시라면 실제 연결 경로에 따라 loopback 바인딩이 적합할 수 있습니다. 외부 브라우저 → Cloudflare → NPM → 앱인 경우 앱에서 보는 직전 연결은 NPM입니다. 방화벽으로 앱의 직접 포트 접근을 차단하고, 프록시에서 전달 헤더를 안전하게 재작성합니다.
+192.0.2.0/24는 문서 전용 주소 대역입니다. 예시 주소는 실제 직전 프록시 주소로 변경합니다. 동일 호스트 프록시라면 실제 연결 경로에 따라 loopback 바인딩이 적합할 수 있습니다. 여러 프록시를 거치는 경우 앱에 직접 연결하는 프록시를 신뢰 대상으로 지정합니다. 방화벽으로 앱의 직접 포트 접근을 차단하고, 프록시에서 전달 헤더를 안전하게 재작성합니다.
 
 ### 예시 D — cloudflared가 직접 연결하는 Tunnel
 
@@ -80,7 +80,7 @@ URL=https://reader.example.com
 APP_ORIGIN=https://reader.example.com
 REQUIRE_STRICT_ORIGIN=1
 TRUST_PROXY=
-TRUSTED_PROXY_CIDRS=192.168.1.20/32
+TRUSTED_PROXY_CIDRS=192.0.2.20/32
 CLIENT_IP_HEADER=
 ```
 

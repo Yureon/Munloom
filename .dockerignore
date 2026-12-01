@@ -60,3 +60,9 @@ extensions/metadata-login-helper/
 # Private host migration state
 .migration-pending
 .migration-state.json
+
+# Local Compose overrides: keep private host settings out of source releases.
+/docker-compose.override.yml
+/docker-compose.override.yaml
+/compose.override.yml
+/compose.override.yaml

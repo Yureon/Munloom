@@ -4,6 +4,17 @@ set -Eeuo pipefail
 name="munloom-qa-$$-$RANDOM"
 seconds=${MUNLOOM_IMAGE_FIXTURE_TIMEOUT_SECONDS:-180}
 [[ $seconds =~ ^[1-9][0-9]{0,3}$ ]] && ((seconds >= 1 && seconds <= 3600)) || { echo 'Invalid fixture timeout (1..3600s)' >&2; exit 2; }
+# Explicit, per-invocation override for nested Docker hosts that cannot load
+# docker-default. Never auto-retry with weaker confinement or affect Compose.
+apparmor_args=()
+case "${MUNLOOM_IMAGE_FIXTURE_APPARMOR:-default}" in
+  default) ;;
+  unconfined)
+    apparmor_args=(--security-opt apparmor=unconfined)
+    printf '%s\n' 'WARNING: AppArmor unconfined explicitly selected for ephemeral image fixtures only.' >&2
+    ;;
+  *) echo 'Invalid MUNLOOM_IMAGE_FIXTURE_APPARMOR (default or unconfined)' >&2; exit 2 ;;
+esac
 report(){
   if [[ -n ${MUNLOOM_IMAGE_FIXTURE_REPORT:-} ]]; then
     printf '%s\t%s\t%s\n' "$(date -Is)" "$name" "$1" >> "$MUNLOOM_IMAGE_FIXTURE_REPORT"
@@ -27,4 +38,4 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 report running
 printf 'Image fixture: %s (deadline %ss)\n' "$name" "$seconds"
-timeout --kill-after=5s "${seconds}s" docker run --name "$name" "$@"
+timeout --kill-after=5s "${seconds}s" docker run --name "$name" "${apparmor_args[@]}" "$@"

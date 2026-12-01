@@ -1,6 +1,6 @@
 # 신규 설치 가이드
 
-대상: Munloom v1222 (12.22.0). 기존 설치는 [업데이트](UPDATE.md)를 사용하세요. 현재 고정 의존성의 소스 배포판은 설치할 수 있습니다. 신규 의존성 갱신 후보(DEPENDENCY_REFRESH_PENDING)는 별도 QA 대상입니다. 공개판의 재배포 권리 검토와 설치 가능 여부는 별개입니다.
+기존 설치는 [업데이트](UPDATE.md)를 사용하세요.
 
 ## 환경 준비
 
@@ -11,8 +11,7 @@
 ## 설치
 
 ```bash
-cd /opt
-sudo unzip munloom_v1222_deploy.zip
+# 배포 소스 ZIP의 munloom/을 /opt에 푼 경우
 cd /opt/munloom
 sudo bash install.sh
 ```
@@ -21,16 +20,16 @@ sudo bash install.sh
 
 이미지 처리 엔진은 1(Sharp, 기본값·권장) 또는 2(ImageMagick)에서 선택합니다. Sharp를 선택하면 `MUNLOOM_INSTALL_SHARP=1`, `IMAGE_NATIVE_ENGINE=sharp`가 저장되고 ImageMagick도 대체 경로로 유지됩니다. ImageMagick 선택 시 각각 `0`, `imagemagick`이 저장됩니다. `--yes`도 Sharp가 기본이며 자동화에서는 `--image-engine imagemagick`으로 변경할 수 있습니다. 설치기는 실행 전 선택한 엔진을 이미지 내부에서 검사합니다. 기존 설치의 `bash update.sh` 및 신규 설치의 `--resume`은 저장된 엔진을 유지합니다.
 
-배포 방식은 1(직접 HTTP), 2(신뢰할 리버스 프록시/NPM), 3(Cloudflare Tunnel)에서 선택합니다. 2와 3은 실제 HTTPS Origin과 애플리케이션에 직접 접속하는 신뢰할 프록시의 IP/CIDR을 요구합니다. 별도 CT의 NPM에서 전달하는 경우 보통 수신 주소를 `0.0.0.0`으로 설정하고 방화벽으로 접근을 제한합니다. Cloudflare 앞에 NPM이 있다면 실제 직전 프록시를 기준으로 설정하세요. 설치기가 프록시나 터널 자체를 생성하지는 않습니다.
+배포 방식은 1(직접 HTTP), 2(신뢰할 리버스 프록시), 3(Cloudflare Tunnel)에서 선택합니다. 2와 3은 실제 HTTPS Origin과 애플리케이션에 직접 접속하는 신뢰할 프록시의 IP/CIDR을 요구합니다. 별도 호스트의 리버스 프록시에서 전달하는 경우 수신 주소를 `0.0.0.0`으로 설정하고 방화벽으로 접근을 제한합니다. 여러 프록시를 거치는 경우 애플리케이션에 직접 연결하는 프록시를 기준으로 설정하세요. 설치기가 프록시나 터널 자체를 생성하지는 않습니다.
 
 관리자 ID는 기존 정책대로 소문자 ASCII 영문·숫자·`_ . -` 조합 3~32자(첫 글자는 영문 또는 숫자)입니다. 비밀번호 입력은 숨겨지며 직접 입력 시 두 번 확인합니다. 14~128자의 ASCII 영문·숫자·기호를 허용하되, 공백·작은따옴표·역슬래시는 dotenv 파서 간 호환성을 위해 제외합니다. 공개 예제 비밀번호는 거부합니다. Enter만 입력하면 기존과 같이 48자리 무작위 16진수 비밀번호를 생성합니다. `--yes`에서도 자동 생성하며 `--owner`로 ID를 지정할 수 있습니다. 비밀번호를 명령줄 옵션으로 전달하지 않습니다. 비밀번호(`LOGINPW`)와 별도로 자동 생성된 세션 비밀값은 `.env`(0600)에 보존되며 설치 요약/로그에 출력하지 않습니다. `--resume`은 최초 설정을 그대로 사용합니다.
 
-비대화형 내부망 예시(주소와 폴더를 실제 값으로 바꿀 것):
+비대화형 내부망 예시(192.0.2.0/24는 문서 전용 주소 대역입니다. 주소와 폴더를 실제 값으로 바꾼 뒤 실행하세요):
 
 ```bash
 sudo bash install.sh --lang ko --yes --pretty --install-docker --install-update-tools \
-  --library '/mnt/novels' --port 3000 --bind 0.0.0.0 \
-  --origin 'http://192.168.1.100:3000' --mount-mode ro
+  --library '/srv/munloom-library' --port 3000 --bind 0.0.0.0 \
+  --origin 'http://192.0.2.100:3000' --mount-mode ro
 ```
 
 외부 서비스는 HTTPS 프록시/Tunnel을 별도로 설치하고 `--mode trusted-proxy` 또는 `--mode cloudflare-tunnel`, HTTPS `--origin`, 실제 프록시의 `--proxy-cidrs`를 사용합니다. direct HTTP는 development 및 비 Secure 쿠키를 사용하므로 인터넷에 공개하지 마세요. TLS, 프록시 및 방화벽을 자동 변경하지 않습니다.
@@ -68,9 +67,20 @@ sudo bash install.sh --lang ko --yes --pretty --install-docker --install-update-
 
 본격적인 빌드 이전에 동일한 UID/GID로 실제 Docker 런타임 및 `/library`, `/app/data` 마운트를 검사합니다. 소설 원본에는 파일을 생성하지 않으며, `rw`에서는 디렉터리 접근 권한만 확인하므로 NAS 서버의 실제 생성/삭제 권한은 운영자가 별도로 검증해야 합니다. 작은 Dockerfile 빌드로 BuildKit/runc 오류도 선행 확인합니다. 설치 헬스체크 재시도에는 기본 300초의 경과시간 상한(개별 요청/진단 제한 시간만큼 초과 가능)이 추가되었습니다. `MUNLOOM_INSTALL_HEALTH_TIMEOUT_SECONDS=600`으로 필요에 따라 조정할 수 있습니다(30–1800초, 최대 90회).
 
-공개 승인된 이미지가 실제 제공될 경우 `--image ghcr.io/owner/repo@sha256:<64자리 digest>`로 소스 컴파일을 생략할 수 있습니다. 반드시 신뢰할 수 있는 digest와 일치하는 배포 소스 ZIP을 사용하세요. 사전 빌드 이미지에 Sharp가 없으면 ImageMagick을 선택해야 합니다 (`--image-engine imagemagick`). 프런트엔드 빌드 증명과 백엔드 소스 비교 및 WASM·브라우저·마운트·헬스체크는 유지됩니다. 소스 ZIP을 삭제하지 마세요. 현재 이미지 게시 자체는 완료되지 않았습니다.
+신뢰할 수 있는 사전 빌드 이미지가 별도로 제공되는 경우 `--image ghcr.io/owner/repo@sha256:<64자리 digest>`로 소스 컴파일을 생략할 수 있습니다. 반드시 신뢰할 수 있는 digest와 일치하는 배포 소스 ZIP을 사용하세요. 사전 빌드 이미지에 Sharp가 없으면 ImageMagick을 선택해야 합니다 (`--image-engine imagemagick`). 프런트엔드 빌드 증명과 백엔드 소스 비교 및 WASM·브라우저·마운트·헬스체크는 유지됩니다. 소스 ZIP을 삭제하지 마세요.
 
 설치 전 `--install-update-tools`를 지정하면 Ubuntu/Debian에서 OS 보조 도구와 호환 Node/npm을 준비하고 검사합니다. 대화형 설치는 도구가 부족할 때 준비 여부를 묻습니다. Docker만 설치할 수도 있으며 그 경우 이후 업데이트 전에 `sudo bash tools/check-update-host.sh --install-apt --install-node`를 실행하세요. 호환 Node/npm이 있으면 유지하고, 없으면 Dockerfile의 Node 버전에 해당하는 공식 Linux 바이너리(x64/arm64)를 HTTPS로 내려받아 공식 SHA-256 목록과 대조합니다. 별도의 디렉터리와 /usr/local/bin 심볼릭 링크를 사용하며 기존 임의의 로컬 바이너리를 덮어쓰지 않습니다. 다운로드 또는 PATH 문제가 있으면 호스트 설치를 중단하고 수동 준비를 안내합니다.
+
+## LXC 전용 AppArmor 예외 (선택)
+
+기본 설치는 AppArmor 보호를 유지합니다. `docker-default` 로딩 오류가 확인된 환경에서만, 격리 약화 위험을 검토한 후 `docker-compose.lxc.override.example.yml`을 `docker-compose.override.yml`로 복사하여 명시적으로 사용합니다. 이미 override가 있으면 덮어쓰지 않습니다. 설치기는 이 파일을 함께 로드하며, 임시 검증 컨테이너 예외는 별도 환경 변수로 명시합니다.
+
+```bash
+cp -n docker-compose.lxc.override.example.yml docker-compose.override.yml
+MUNLOOM_IMAGE_FIXTURE_APPARMOR=unconfined bash install.sh
+```
+
+설치 재개 시에도 같은 환경 변수를 사용합니다. 기본 `no-new-privileges:true`는 원본 Compose에서 유지됩니다. BuildKit 자체가 실행되지 않는 LXC 환경은 이 설정만으로 해결되지 않을 수 있으며, 호스트의 nesting/AppArmor 정책을 확인해야 합니다. 자세한 내용은 [업데이트 가이드](UPDATE.md)를 참조하세요.
 
 ## 실패 시
 
@@ -84,10 +94,10 @@ sudo bash install.sh --lang ko --yes --pretty --install-docker --install-update-
 CIFS 예시 (`/etc/fstab`의 실제 공유/인증 파일/경로에 맞춰 적용):
 
 ```fstab
-//nas.example/novels /mnt/novels cifs credentials=/etc/samba/credential,vers=3.1.1,uid=1000,gid=0,forceuid,forcegid,file_mode=0644,dir_mode=0755,iocharset=utf8,_netdev,nofail 0 0
+//nas.example.com/books /srv/munloom-library cifs credentials=/etc/samba/munloom-example.credentials,vers=3.1.1,uid=1000,gid=0,forceuid,forcegid,file_mode=0644,dir_mode=0755,iocharset=utf8,_netdev,nofail 0 0
 ```
 
-NAS 인증정보를 저장소에 커밋하지 마세요. 마운트 변경 전 사용하는 서비스를 확인하고, `findmnt -T /mnt/novels` 및 `ls -ldn /mnt/novels`로 검사합니다. NAS가 접속되지 않아 빈 로컬 폴더로 대체되지 않았는지 확인합니다. 라이브러리 권한을 무조건 777로 바꾸지 마세요.
+NAS 인증정보를 저장소에 커밋하지 마세요. 마운트 변경 전 사용하는 서비스를 확인하고, `findmnt -T /srv/munloom-library` 및 `ls -ldn /srv/munloom-library`로 검사합니다. NAS가 접속되지 않아 빈 로컬 폴더로 대체되지 않았는지 확인합니다. 라이브러리 권한을 무조건 777로 바꾸지 마세요.
 
 컨테이너 생성 전에 실패했다면 기존 `.env`를 수정하지 않고 원인을 해결한 후:
 

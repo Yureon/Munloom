@@ -173,7 +173,21 @@ if [[ -n $candidate ]]; then
  python3 "$ROOT/tools/qa-dependency-refresh.py" "$candidate" --overlay "$project" > "$work/candidate-proof.json"
 fi
 engine_args=(); [[ -z $candidate ]] || engine_args+=(--sharp)
-MUNLOOM_ROOT="$project" MUNLOOM_BACKUP_DIR="$work/backups" bash tools/update.sh --deploy --regression --plain "${engine_args[@]}"
+if [[ -n $candidate ]]; then
+ MUNLOOM_ROOT="$project" MUNLOOM_BACKUP_DIR="$work/backups" bash tools/update.sh --deploy --regression --plain "${engine_args[@]}"
+else
+ # Exercise real qualification -> resume without doubling the expensive build.
+ original_container=$(docker inspect -f '{{.Id}}' munloom)
+ MUNLOOM_ROOT="$project" MUNLOOM_BACKUP_DIR="$work/backups" bash update.sh --build-only --regression --plain
+ [[ $(docker inspect -f '{{.Id}}' munloom) == "$original_container" ]]
+ [[ $(docker inspect -f '{{.State.Running}}' munloom) == true ]]
+ records=("$work/backups"/*/qualified.json)
+ [[ ${#records[@]} == 1 && -f ${records[0]} ]]
+ saved_id=$(basename "$(dirname "${records[0]}")")
+ MUNLOOM_ROOT="$project" MUNLOOM_BACKUP_DIR="$work/backups" bash update.sh --resume="$saved_id" --plain
+ [[ $(docker inspect -f '{{.Id}}' munloom) != "$original_container" ]]
+ echo REAL_QUALIFIED_RESUME_PASS
+fi
 [[ $(cat data/.ci-sentinel) == 'preserve this synthetic data' ]]
 cmp <(grep -E '^(LOGINID|LOGINPW|SESSION_STORE_SECRET)=' "$work/original.env") <(grep -E '^(LOGINID|LOGINPW|SESSION_STORE_SECRET)=' .env) >/dev/null
 TXT_READER_SERVICE_OBSERVE=1 python3 "$work/probe.py" "$work/identity.json" "$ROOT/tools/checks/v1222-service-observation.py"

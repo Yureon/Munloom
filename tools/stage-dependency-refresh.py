@@ -88,14 +88,8 @@ def preserve_snapshot_notices(out,snap):
  source=snap/'notice-evidence'
  dest=out/'third-party/npm-notice-evidence'
  shutil.copytree(source,dest,dirs_exist_ok=True)
- p=out/'THIRD-PARTY-NOTICES.md';text=p.read_text();start=text.index('## npm and Rust');end=text.index('## Assets, fixtures',start)
- text=text[:start]+"""## npm and Rust (verified lock snapshot)
-
-The exact npm lock snapshot was installed and qualified in prior public CI run 125404895322. The main and optional native locks contain 128 entries. All 128 package manifests were collected; 92 entries contain separately collected notice files. The original evidence files and hash index are retained under `third-party/npm-notice-evidence/`. jschardet 4.1.0 declares 0BSD and its original license is included. Express 5.3.0, iconv-lite 0.7.3, Playwright Chromium 1.65.1, esbuild 0.28.2 and Sharp 0.35.6 are the exact pins. The 26 esbuild platform packages lack standalone notices; same-version parent MIT notice is retained and linked for review, not treated as clearance. Ten libvips platform packages lack standalone notices; exact corresponding source and notices remain pending. Rust toolchain/runtime notices remain pending. The private edition and changed base images are not covered by the prior public integration proof.
-
-"""+text[end:]
- text=text.replace('distinct from the main frontend compiler pin 0.27.3','the same version as the refreshed frontend compiler pin').replace('Node 24.22.2 Bookworm Slim, a Rust 1.90.0 build stage','the exact Node and Rust tags pinned in Dockerfile')
- p.write_text(text)
+ # Keep the user-facing notice document intact. The verified lock evidence and
+ # generated inventory are the authoritative package-level license records.
  p=out/'third-party/review-status.json';status=load(p);status['blockers']=[x for x in status['blockers'] if not x.startswith(('Original npm tarball','Optional Sharp dependency lock','Exact runtime image package inventory'))]+['esbuild binary parent-notice relationship requires final review','Ten libvips platform packages lack standalone notices; exact source and redistribution obligations pending','New exact runtime image, Chromium and corresponding source review pending'];status['source_publication']='blocked';status['image_publication']='blocked';write(p,status)
 
 def main():

@@ -1,12 +1,12 @@
-# v1222 — 개발 문서 인덱스
+# Munloom documentation
 
-현재 배포 기준: `v1222` / `12.22.0` / `rebuild-v1222`.
+## 사용자 및 운영자
 
-## 현재 사용 문서 (두 패키지 공통)
+- [신규 설치](INSTALL.md) · [업데이트 및 복구](UPDATE.md) · [환경 설정](environment.md)
+- [사용자 가이드](USER-GUIDE.md) · [기존 설치 마이그레이션](MIGRATE-MUNLOOM.md)
 
-- [신규 설치](INSTALL.md) · [업데이트 및 운영](UPDATE.md) · [사용자 가이드](USER-GUIDE.md) · [환경 설정](environment.md) · [아키텍처](ARCHITECTURE.md) · [환경 변수 감사](ENVIRONMENT-AUDIT.md) · [품질 검증](QUALITY-VALIDATION.md) · [공개 준비](PUBLICATION.md)
-- [README](../README.md) · [변경 이력](../CHANGELOG.md) · [개발 계약](../AGENTS.md)
+## 개발 및 기여
 
-## 개발 자료
-
-과거 비공개 보고서와 전체 개발/벤치마크 도구는 개인판 전체본에 포함됩니다. 공개 후보에는 현재 빌드 및 검증에 필요한 자료만 보존합니다.
+- [아키텍처](ARCHITECTURE.md) · [기여 안내](../CONTRIBUTING.md) · [변경 이력](../CHANGELOG.md)
+- [품질 검증](QUALITY-VALIDATION.md) · [의존성 갱신](DEPENDENCY-REFRESH.md) · [환경 변수 레퍼런스](ENVIRONMENT-AUDIT.md)
+- [릴리스 관리](PUBLICATION.md) · [보안 취약점 신고](../SECURITY.md)

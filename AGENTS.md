@@ -1,6 +1,6 @@
 # Munloom — development and release contract
 
-Current: v1222 / 12.22.0 / rebuild-v1222. See README and docs/README.md. Full historical instructions remain in `docs/archive/legacy-AGENTS.md` (full archive only); consult the relevant section before changing its subsystem. Historical claims are not current qualification evidence.
+Current: v1222 / 12.22.0 / rebuild-v1222. See README and docs/README.md. Consult the relevant subsystem and run the applicable tests.
 
 ## Non-negotiable invariants
 
@@ -15,12 +15,12 @@ Current: v1222 / 12.22.0 / rebuild-v1222. See README and docs/README.md. Full hi
 
 - Run targeted tests, `npm run build:frontend` in staging, `npm run check:release-regression` in staging with real Node 24/dependencies/WASM, plus Docker image/storage and browser/device tests as applicable. Record exactly what ran, skipped, or failed. Do not relax assertions to claim a pass.
 - Catalog changes: run v1169 SQLite fixture and v1170 scan fixture with `TXT_READER_QA_BASELINE_ROOT` pointing to the actual v1167 source; do not label a run without that path a direct migration test.
-- Preserve historical reports and `docs/optimization-rollout.md` in the full package. Consolidated reports live under `docs/archive/root-reports/`; current user-facing instructions belong in README and docs/INSTALL.md, UPDATE.md, USER-GUIDE.md.
-- Deployment archive retains current install/build/update qualification dependencies, not the complete historical development suite. Full archive is the development source of truth. Exclude live .env, data, node_modules, target, secrets and personal logs from releases.
+- Keep current user-facing instructions in README and docs/INSTALL.md, UPDATE.md, USER-GUIDE.md. Retain development history outside user guides.
+- Exclude live .env, data, node_modules, target, secrets and personal logs from releases.
 
 ## Public repository preparation
 
-- Full archive is private development material. Use `tools/package-distributions.py --github-candidate` for a curated candidate; review it independently, including binary/third-party assets and Git history. Never claim a heuristic scan approves publication. Do not select a license, publish a registry image, enable donations or invent maintainer contact information without the owner’s decision.
+- Use `tools/package-distributions.py --github-candidate` for a curated release tree; review binary/third-party assets and Git history. Never claim a heuristic scan approves publication. Do not select a license, publish a registry image, enable donations or invent maintainer contact information without the owner’s decision.
 - Release workflows must use a disposable runner. A mocked installer or source-only suite is not real integration qualification. Publish only the exact image qualified by the manual workflow, identified by digest, after license and privacy review.
 
-Public edition is a separate clean source tree; never overlay it onto private deployments. Preserve 0BSD for project-authored material and upstream notices. Do not promote dependency refresh candidates without real CI qualification.
+Never overlay incompatible deployments. Preserve 0BSD for project-authored material and upstream notices. Do not promote dependency refresh candidates without real CI qualification.

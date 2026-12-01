@@ -17,7 +17,7 @@ Two binaries (content-block-ranges and library-fingerprint) contain Rust source 
 - [MIT standard text with Rust project attribution](LICENSE-MIT-reference.txt): standard MIT language and the project attribution identified in the upstream current COPYRIGHT page. Not a byte-identical copy of the exact revision's license file.
 - [Apache License 2.0 reference](LICENSE-APACHE-reference.txt): standard local license text, not an exact toolchain copyright report.
 
-These references supplement existing notices but are **not** the complete version-specific license evidence. Access to the exact Rust revision and the 1.100.0 copyright files failed in the review environment. No claim is made that all relevant exceptions, third-party notices or generated copyright reports have been obtained.
+These references supplement existing notices but are **not** the complete version-specific license evidence. The [exact revision COPYRIGHT](https://github.com/rust-lang/rust/blob/0ef1bc386059596dada8fb65b50425aab2ea637a/COPYRIGHT) and [1.100.0 license metadata](https://github.com/rust-lang/rust/blob/1.100.0/license-metadata.json) were reviewed on 2026-12-01. The revision matches the [1.100.0 release tag](https://chromium.googlesource.com/external/github.com/rust-lang/rust/+/refs/tags/1.100.0). The metadata identifies component-specific terms including Unicode-3.0 for Unicode material in core. The raw upstream files and generated sysroot copyright reports could not be downloaded into the working container. No claim is made that all relevant exceptions, third-party notices or generated copyright reports have been obtained.
 
 ## Complete the source-release notice check
 
@@ -30,6 +30,6 @@ find "$(rustc --print sysroot)" -type f \
   \( -iname 'COPYRIGHT*' -o -iname 'LICENSE*' -o -iname 'NOTICE*' \) -print
 ```
 
-Exact-revision source references (not retrieved in this review): [Rust LICENSE-MIT](https://github.com/rust-lang/rust/blob/0ef1bc386059596dada8fb65b50425aab2ea637a/LICENSE-MIT), [LICENSE-APACHE](https://github.com/rust-lang/rust/blob/0ef1bc386059596dada8fb65b50425aab2ea637a/LICENSE-APACHE), [COPYRIGHT](https://github.com/rust-lang/rust/blob/0ef1bc386059596dada8fb65b50425aab2ea637a/COPYRIGHT).
+Exact-revision source references: [Rust LICENSE-MIT](https://github.com/rust-lang/rust/blob/0ef1bc386059596dada8fb65b50425aab2ea637a/LICENSE-MIT), [LICENSE-APACHE](https://github.com/rust-lang/rust/blob/0ef1bc386059596dada8fb65b50425aab2ea637a/LICENSE-APACHE), [COPYRIGHT](https://github.com/rust-lang/rust/blob/0ef1bc386059596dada8fb65b50425aab2ea637a/COPYRIGHT).
 
 The new `Third-party provenance evidence (not approval)` workflow collects compiler identity and revision-specific files. Review its artifacts; successful collection does not automatically approve publication. See [quality validation](../../docs/QUALITY-VALIDATION.md).
