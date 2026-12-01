@@ -47,6 +47,10 @@ jobs:
           run_check mobile-modal-bounds 180 tools/checks/v1222-mobile-modal-bounds-browser.py
           run_check reader 240 tools/checks/v1222-independent-measurement-browser.py
           run_check local 180 tools/checks/v1222-local-measurement-idb-browser.py
+          # A fresh on-disk profile is a separate test, never a substitute for an ephemeral failure.
+          if [[ "$TXT_READER_QA_BROWSER" == webkit ]]; then
+            TXT_READER_QA_IDB_PROFILE=persistent run_check local-persistent 180 tools/checks/v1222-local-measurement-idb-browser.py
+          fi
           run_check language-completion 300 tools/checks/v1222-language-completion-browser.py
           run_check server-default-language 180 tools/checks/v1222-server-default-language-browser.py
           exit "$rc"

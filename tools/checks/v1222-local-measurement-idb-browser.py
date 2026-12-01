@@ -2,7 +2,7 @@
 """Real browser IndexedDB on an ephemeral loopback HTTP origin.
 No application server, service worker or authenticated app boot.
 """
-import json, os, shutil, sys, threading, re, faulthandler
+import json, os, shutil, sys, threading, re, faulthandler, tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, unquote
@@ -13,16 +13,22 @@ public=root/'public'; observe='--observe' in sys.argv
 def progress(phase):
     print(json.dumps({'qaPhase':phase}),flush=True)
 faulthandler.dump_traceback_later(90,repeat=True)
-with sync_playwright() as p:
+with tempfile.TemporaryDirectory(prefix="txt-reader-idb-qa-") as profile_dir, sync_playwright() as p:
     engine=os.environ.get('TXT_READER_QA_BROWSER','chromium');assert engine in ('chromium','firefox','webkit')
     kwargs={}
     if engine=='chromium':
         kwargs={'args':['--no-sandbox','--disable-dev-shm-usage']}
         if os.environ.get('CHROMIUM_PATH'):kwargs['executable_path']=os.environ['CHROMIUM_PATH']
-    progress("browser-launch")
-    b=getattr(p,engine).launch(**kwargs)
-    progress("browser-launched")
-    page=b.new_page(viewport={'width':820,'height':1100}); api_calls=[]; unexpected=[]
+    profile=os.environ.get('TXT_READER_QA_IDB_PROFILE','ephemeral');assert profile in ('ephemeral','persistent')
+    progress('browser-launch-'+profile)
+    if profile=='persistent':
+        b=getattr(p,engine).launch_persistent_context(profile_dir,viewport={'width':820,'height':1100},**kwargs)
+        page=b.pages[0] if b.pages else b.new_page()
+    else:
+        b=getattr(p,engine).launch(**kwargs)
+        page=b.new_page(viewport={'width':820,'height':1100})
+    progress('browser-launched-'+profile)
+    api_calls=[]; unexpected=[]
     page.on('console',lambda msg: print(msg.text,flush=True) if msg.text.startswith('TXT_READER_QA_PHASE ') else None)
     class FixtureHandler(BaseHTTPRequestHandler):
         def log_message(self,*args): pass
@@ -55,12 +61,42 @@ with sync_playwright() as p:
       const file=new File([txt],'fixture.txt',{type:'text/plain'}),blob=await png(800,400),placements=[{offset:10,index:0},{offset:30,index:0},{offset:100,index:1}],assets=[blob,await png(400,600)];
       // A separate raw IDB transaction distinguishes engine/origin failures from app logic.
       mark('raw-indexeddb-probe');
+      // Keep each raw storage type independent. A successful put is not a committed transaction.
+      const rawDeadline=12000;
+      const describe=e=>e?`${e.name||'Error'}: ${e.message||String(e)}`:'no error object';
+      const bounded=(name,fn)=>new Promise((resolve,reject)=>{
+        let done=false, cancel=()=>{};
+        const finish=(ok,value)=>{if(done)return;done=true;clearTimeout(timer);ok?resolve(value):reject(value);};
+        const timer=setTimeout(()=>{const error=Error(name+' timed out after '+rawDeadline+'ms');error.name='RawIndexedDBTimeout';finish(false,error);try{cancel();}catch{}},rawDeadline);
+        try{cancel=fn(v=>finish(true,v),e=>finish(false,e),()=>done)||cancel;}catch(e){finish(false,e);}
+      });
       mark('raw-indexeddb-open');
-      const rawDb=await new Promise((resolve,reject)=>{const q=indexedDB.open('txt-reader-browser-probe',1);q.onupgradeneeded=()=>q.result.createObjectStore('probe');q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);q.onblocked=()=>reject(Error('Raw IndexedDB open blocked'));});
-      mark('raw-indexeddb-write');
-      try{await new Promise((resolve,reject)=>{const tx=rawDb.transaction('probe','readwrite'),st=tx.objectStore('probe');let failure;tx.onerror=e=>{failure ||= e.target.error;};tx.onabort=()=>reject(failure||tx.error);tx.oncomplete=resolve;st.put('fixture','text');st.put(new Blob([new Uint8Array([1,2,3])],{type:'application/octet-stream'}),'blob');});
-      mark('raw-indexeddb-read');
-      const saved=await new Promise((resolve,reject)=>{const q=rawDb.transaction('probe').objectStore('probe').get('blob');q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});if(String(new Uint8Array(await saved.arrayBuffer()))!=='1,2,3')throw Error('Raw IDB blob roundtrip mismatch');}finally{rawDb.close();}
+      const rawDb=await bounded('open',(ok,fail,done)=>{const q=indexedDB.open('txt-reader-browser-probe',1);q.onupgradeneeded=()=>q.result.createObjectStore('probe');q.onsuccess=()=>{if(done())q.result.close();else ok(q.result);};q.onerror=()=>fail(q.error);q.onblocked=()=>fail(Error('Raw IndexedDB open blocked'));});
+      const runRaw=async(mode,key,value)=>{
+        const name='raw-indexeddb-'+(mode==='readwrite'?'write':'read')+'-'+key;
+        mark(name);
+        return bounded(name,(ok,fail)=>{
+          const tx=rawDb.transaction('probe',mode),st=tx.objectStore('probe');let failure,result;
+          const q=mode==='readwrite'?st.put(value,key):st.get(key);
+          q.onsuccess=()=>{result=q.result;console.log('TXT_READER_QA_PHASE '+name+'-request-success');};
+          q.onerror=()=>{failure=q.error;console.log('TXT_READER_QA_PHASE '+name+'-request-error '+describe(failure));};
+          tx.onerror=e=>{failure ||= e.target.error;};
+          tx.onabort=()=>{console.log('TXT_READER_QA_PHASE '+name+'-abort '+describe(failure||tx.error));fail(failure||tx.error||Error(name+' aborted'));};
+          tx.oncomplete=()=>{console.log('TXT_READER_QA_PHASE '+name+'-committed');ok(result);};
+          return ()=>tx.abort();
+        });
+      };
+      try{
+        await runRaw('readwrite','text','fixture');
+        if(await runRaw('readonly','text')!=='fixture')throw Error('Raw IDB text roundtrip mismatch');
+        await runRaw('readwrite','bytes',new Uint8Array([1,2,3]).buffer);
+        if(String(new Uint8Array(await runRaw('readonly','bytes')))!=='1,2,3')throw Error('Raw IDB ArrayBuffer roundtrip mismatch');
+        await runRaw('readwrite','blob',new Blob([new Uint8Array([1,2,3])],{type:'application/octet-stream'}));
+        const saved=await runRaw('readonly','blob');
+        mark('raw-indexeddb-blob-arraybuffer');
+        const bytes=await bounded('blob.arrayBuffer',(ok,fail)=>{saved.arrayBuffer().then(ok,fail);});
+        if(String(new Uint8Array(bytes))!=='1,2,3')throw Error('Raw IDB blob roundtrip mismatch');
+      }finally{rawDb.close();}
       mark('initial-import');
       const imported=await store.importLocalFile(file,'utf-8',{illustrations:placements,assets,sourceExtension:'epub'}),book=imported.book,id=book.id;
       mark('read-measurement');
@@ -89,7 +125,7 @@ with sync_playwright() as p:
       }catch(error){const chain=[];for(let e=error;e&&chain.length<6;e=e.cause)chain.push({name:e.name,message:e.message,storageStage:e.storageStage||null});return {failure:{phase,chain}};}
     }''',{'observe':observe,'settings':(public/'fragments/deferred/settings.html').read_text()})
     progress('evaluation-returned')
-    print(json.dumps({'fixtureOnly':True,'browser':engine,'version':json.loads((root/'package.json').read_text())['version'],'apiNetworkRequests':api_calls,'unexpected':unexpected,'result':out},ensure_ascii=False),flush=True)
+    print(json.dumps({'fixtureOnly':True,'browser':engine,'profile':profile,'version':json.loads((root/'package.json').read_text())['version'],'apiNetworkRequests':api_calls,'unexpected':unexpected,'result':out},ensure_ascii=False),flush=True)
     progress('browser-cleanup')
     try:
         b.close()
