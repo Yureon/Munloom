@@ -10,13 +10,23 @@ const before=read(docs+'native-language-before.json'),add=read(docs+'native-lang
 // The current language audit guards declared English fallback keys. These
 // older release checks reconstruct their respective native dictionaries.
 const completion=read('docs/validation/v1222-language-completion-additions.json');
-const declaredFallbacks=Object.fromEntries(Object.entries(completion).map(([id,map])=>[id,Object.keys(map)]));
+// The v1222 login UI adds five new labels per language. Reconstruct the
+// historical dictionary without these later additions, but verify every value
+// against the declared release delta before removing it from the test copy.
+const loginUx=JSON.parse(fs.readFileSync('docs/validation/v1222-munloom-ux-language-additions.json','utf8'));
+assert.deepEqual(Object.keys(loginUx).filter(id=>id!=='en').sort(),Object.keys(completion).sort());
+for(const [id,changes] of Object.entries(completion)){
+ assert.equal(Object.keys(loginUx[id]).length,5);
+ for(const key of Object.keys(loginUx[id]))assert(!Object.hasOwn(changes,key),id+' overlapping release additions '+key);
+}
+for(const [key,value] of Object.entries(loginUx.en))assert.equal(EN[key],value,'English login UX '+key);
+const declaredFallbacks=Object.fromEntries(Object.entries(completion).map(([id,map])=>[id,[...Object.keys(map),...Object.keys(loginUx[id])]]));
 const tokens=s=>[...s.matchAll(/\{[A-Za-z][A-Za-z0-9_]*\}/g)].map(m=>m[0]).sort();
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'v1218-languages-'));let cells=0,added=0,corrected=0,direct=0,dynamic=0,upgrades=0,custom=0,shared=0;
 try{
  const service=createSiteLanguageService({siteLanguagesDir:tmp,bundledSiteLanguagesDir:root});
  for(const file of fs.readdirSync(root).filter(x=>x.endsWith('.mjs'))){
-  const pack=readBundledLanguagePack(path.join(root,file)),{id}=pack,latestMap=pack.map,map={...latestMap},{default:offline}=await import('../../public/scripts/offline-language/'+id+'.mjs');assert.deepEqual(offline,pack,id);for(const [key,value] of Object.entries(completion[id])){assert.equal(latestMap[key],value);delete map[key];}assert(Object.keys(map).length<=6400);cells+=Object.keys(map).length;
+  const pack=readBundledLanguagePack(path.join(root,file)),{id}=pack,latestMap=pack.map,map={...latestMap},{default:offline}=await import('../../public/scripts/offline-language/'+id+'.mjs');assert.deepEqual(offline,pack,id);for(const changes of [completion[id],loginUx[id]])for(const [key,value] of Object.entries(changes)){assert.equal(latestMap[key],value,id+' declared release addition '+key);delete map[key];}assert(Object.keys(map).length<=6400);cells+=Object.keys(map).length;
   assert.deepEqual(Object.keys(EN).filter(k=>!Object.hasOwn(map,k)&&!declaredFallbacks[id]?.includes(k)),[],id+' missing');for(const [k,v] of Object.entries(map))assert.deepEqual(tokens(k),tokens(v),id+' variables '+k);
   if(!add[id]){assert.equal(before[id].length,0);continue;}
   const merged={...EN,...map},old={...map};assert.equal(Object.keys(add[id]).length,48);assert.deepEqual(Object.keys(add[id]).sort(),before[id].slice().sort());
