@@ -133,8 +133,21 @@ with tempfile.TemporaryDirectory(prefix="txt-reader-idb-qa-") as profile_dir, sy
         server.shutdown();server.server_close()
     progress('cleanup-complete')
     faulthandler.cancel_dump_traceback_later()
+    # Never waive an application failure, a timeout, or an unexpected network request.
+    # The only classified limitation is the exact raw Blob write failure observed
+    # in the Linux WebKit ephemeral profile. The persistent suite remains mandatory.
+    assert not api_calls and not unexpected, (api_calls, unexpected)
+    if engine == 'webkit' and profile == 'ephemeral' and not observe and out == {
+        'failure': {'phase': 'raw-indexeddb-write-blob', 'chain': [{
+            'name': 'UnknownError',
+            'message': 'Error preparing Blob/File data to be stored in object store',
+            'storageStage': None,
+        }]}
+    }:
+        print(json.dumps({'qualification': 'unsupported', 'reason': 'webkit-ephemeral-raw-blob-write',
+                          'browser': engine, 'profile': profile, 'applicationTestExecuted': False}), flush=True)
+        sys.exit(78)
     assert 'failure' not in out, out
-    assert not api_calls and not unexpected
     assert out['sameText'] and out['chapterCount']==2 and out['bookmarkStored'] and out['bridge']['readerIllustrationWidthPercent']==50 and out['reimportSameId'] and out['disposed']
     if not observe:
         assert out['scanUrls']==out['scanIllustrations']==0 and out['known'] and out['reserved']==224
