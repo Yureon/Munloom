@@ -1,1 +1,1 @@
-{"schema": 0, "reason": "Page cursor and local storage compatibility source changed; real frontend recompilation required"}
+{"schema": 0, "reason": "Independent measurement scroll extent and cursor recovery changed; real frontend recompilation required"}

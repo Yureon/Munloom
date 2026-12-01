@@ -79,12 +79,17 @@ export function createChapterMeasurementWindow(app,{insetTop=0,insetBottom=0,pag
   copyProperties(win,liveReader,reader,geometryProps);copyProperties(win,liveContent,content,[...geometryProps,...layoutProps]);
   set(reader,{display:'block',position:'relative',margin:'0',width:`${liveReader.getBoundingClientRect().width}px`,height:`${liveReader.getBoundingClientRect().height}px`,'box-sizing':'border-box',overflow:'hidden','overflow-anchor':'none','scroll-behavior':'auto','scroll-snap-type':'none',visibility:'visible',transform:'none',filter:'none'});
   set(content,{display:'block',height:'auto','min-height':'0','clip-path':'none',visibility:'visible'});
-  // Tail cushion is identical to the live page surface, allowing the last
-  // actual line to be positioned without native maximum-scroll clamping.
+  // The probe owns its scroll extent. Do not depend on an adopted sheet
+  // resolving the live reader class or custom properties in a shadow tree.
+  // The empty tail must reserve a full viewport, but never enter #content
+  // or the source-row geometry used for canonical page boundaries.
   reader.style.setProperty('--reader-page-height',`${liveReader.clientHeight}px`);reader.style.setProperty('--reader-page-inset-top',`${insetTop}px`);
-  const tail=doc.createElement('div');tail.className='reader-page-tail';reader.append(content,tail);parent.append(reader);doc.body.append(host);
+  const tail=doc.createElement('div');tail.className='reader-page-tail';tail.setAttribute('aria-hidden','true');
+  const tailHeight=`${liveReader.clientHeight}px`;
+  set(tail,{display:'block',position:'static',width:'1px',height:tailHeight,'min-height':tailHeight,'max-height':tailHeight,margin:'0',padding:'0',border:'0','box-sizing':'border-box',flex:'none',contain:'none','overflow-anchor':'none','pointer-events':'none'});
+  reader.append(content,tail);parent.append(reader);doc.body.append(host);
   const loaded=new Map(),probeApp={state:{...app.state,loadedChunks:loaded},els:{reader,content}};
-  let v={rows:[],rowIndexById:new Map()},disposed=false,mountedRows=new Map();
+  let v={rows:[],rowIndexById:new Map()},disposed=false,mountedRows=new Map(),placement=null;
   const dispose=()=>{disposed=true;loaded.clear();mountedRows.clear();content.replaceChildren();host.remove();};
   const render=()=>{
    if(disposed)throw Error('measurement disposed');
@@ -115,10 +120,13 @@ export function createChapterMeasurementWindow(app,{insetTop=0,insetBottom=0,pag
   const witnesses=mounted.slice(0,3).map(n=>[n,liveRows?.[byId?.get(n.dataset.virtualId)]]).filter(([,r])=>r?.type==='body');
   if(!witnesses.length||reader.clientWidth!==liveReader.clientWidth||reader.clientHeight!==liveReader.clientHeight||content.clientWidth!==liveContent.clientWidth){dispose();return null;}
   for(const [node,row] of witnesses){const copy=renderVirtualRow(app,row,{measurementOnly:true,sourceApp:app});content.append(copy);if(!witnessGeometry(win,node,copy)){dispose();return null;}copy.remove();}
-  return {loaded,reader,content,render,dispose,get state(){return v;},place(cursor){
+  return {loaded,reader,content,render,dispose,get state(){return v;},get placement(){return placement;},place(cursor){
    const top=cursor?resolvePageContentCursorScrollTop(content,reader,cursor,insetTop):0;
+   placement=null;
    if(!Number.isFinite(top))return null;
    reader.scrollTop=Math.max(0,top);
+   const maxTop=Math.max(0,reader.scrollHeight-reader.clientHeight);
+   placement={requestedTop:top,maxTop,clamped:top>maxTop+1,tailHeight:tail.getBoundingClientRect().height,tailDisplay:win.getComputedStyle(tail).display,contentHeight:content.getBoundingClientRect().height};
    let observed=capturePageContentCursor(content,reader,insetTop);
    if(!cursor||same(observed,cursor))return observed;
    // Native engines can quantize fractional scroll positions differently.
@@ -143,7 +151,7 @@ export function createChapterMeasurementWindow(app,{insetTop=0,insetBottom=0,pag
 // no partial index. No scrollTop, loadedChunks, reader progress or live DOM
 // changes during the scan. A failed admission simply keeps the old fallback.
 export async function scanIndependentChapter(app,scope,{read,valid=()=>true,insetTop=0,insetBottom=0,signal,pages=2,checkpoint=null,target=null,onProgress,limits=CHAPTER_INDEPENDENT_LIMITS}={}){
- const stats={pass:CHAPTER_INDEPENDENT_SCAN_PASS,status:'unavailable',chunks:0,chars:0,pages:0,peakChunks:0,peakChars:0,readRetries:0};
+ const stats={pass:CHAPTER_INDEPENDENT_SCAN_PASS,status:'unavailable',chunks:0,chars:0,pages:0,peakChunks:0,peakChars:0,readRetries:0,clampRecoveries:0};
  const reject=reason=>({index:null,stats:{...stats,status:reason}});
  if(!scope?.hash||typeof read!=='function'||!valid()||signal?.aborted||(!checkpoint&&scope.last-scope.first+1>limits.chunks)||![1,2].includes(pages))return reject('admission rejected');
  if(checkpoint&&(!target||!Number.isSafeInteger(checkpoint.cursor?.sourceChunk)||checkpoint.cursor.sourceChunk<scope.first||checkpoint.cursor.sourceChunk>scope.last||comparePageContentCursor(checkpoint.cursor,target)!==-1))return reject('checkpoint rejected');
@@ -179,7 +187,12 @@ export async function scanIndependentChapter(app,scope,{read,valid=()=>true,inse
    const observed=window.place(cursor);
    if(!cursor){const first=window.state.rows.find(r=>r.type==='body');cursor=stampPageBoundary(scope,window.state,observed);if(!cursor||cursor.rowId!==first?.id||cursor.sourceChunk!==scope.first||!index.seed(cursor))return reject('origin unresolved');}
    else if(!same(observed,cursor)){
-    stats.cursorFailure={expected:cursor,observed:observed||null,scrollTop:window.reader.scrollTop,scrollHeight:window.reader.scrollHeight,clientHeight:window.reader.clientHeight,insetTop};
+    // If a verified source cursor cannot be reached only because the
+    // native scroll extent is too short, extend the bounded source window
+    // and retry the same cursor. No index edge is invented or relaxed.
+    const placement=window.placement;
+    if(placement?.clamped&&next<=scope.last&&await append()){stats.clampRecoveries++;continue;}
+    stats.cursorFailure={expected:cursor,observed:observed||null,scrollTop:window.reader.scrollTop,scrollHeight:window.reader.scrollHeight,clientHeight:window.reader.clientHeight,insetTop,placement};
     return reject('measurement cursor unresolved');
    }
    const {start,plan,terminal}=window.sample(scope);

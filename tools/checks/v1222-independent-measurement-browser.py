@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real Chromium; actual virtual-layout and controller modules through import map.
+"""Real browser; actual virtual-layout and controller modules through import map.
 The page/response fixture is synthetic; no authenticated app or physical device.
 """
 import base64,json,os,re,shutil,sys,time
@@ -32,8 +32,8 @@ with sync_playwright() as p:
   kwargs={'args':['--no-sandbox','--disable-dev-shm-usage']}
   if os.environ.get('CHROMIUM_PATH'):kwargs['executable_path']=os.environ['CHROMIUM_PATH']
  b=getattr(p,engine).launch(**kwargs)
- for width,pages in [(820,2),(1180,2),(390,1),(820,1),(1180,1)]:
-  page=b.new_page(viewport={'width':width,'height':700});page.set_content(html);page.route('**/*',lambda route:route.abort())
+ for width,pages,tail_stress in [(820,2,False),(1180,2,False),(390,1,False),(820,1,False),(1180,1,False),(820,2,True),(390,1,True)]:
+  page=b.new_page(viewport={'width':width,'height':700});page.set_content(html + ('<style>:host #reader .reader-page-tail {display:none!important;height:0!important;min-height:0!important;max-height:0!important}</style>' if tail_stress else ''));page.route('**/*',lambda route:route.abort())
   started=time.perf_counter()
   result=page.evaluate(r'''async names=>{
    const l=await import(names['virtual-layout']),p=await import(names['paged-mode']),c=await import(names['paged-content-cursor']),coords=await import(names.coordinates),windowing=await import(names['chunk-window']),scan=await import(names['chapter-measurement-window']);
@@ -48,6 +48,11 @@ with sync_playwright() as p:
    const inset=()=>parseFloat(reader.style.getPropertyValue('--reader-page-inset-top'))||0,cur=()=>c.capturePageContentCursor(content,reader,inset());
    const before=cur(),top=reader.scrollTop;
    const scope={current,session:1,chapter:current.chapterView,hash:current.contentHash,layout:'fixture',origin:0,first:1,last:total};
+   // In the shadow root, a hostile inherited rule must not collapse the
+   // private scroll cushion. Inspect real DOM geometry before scanning.
+   const probe=scan.createChapterMeasurementWindow(app,{insetTop:inset(),insetBottom:inset(),pages});
+   let cushion=null;
+   if(probe){try{for(const [chunk,entry] of source){if(chunk>4)break;probe.loaded.set(chunk,entry);}probe.render();const tail=probe.reader.querySelector('.reader-page-tail');cushion={height:tail.getBoundingClientRect().height,clientHeight:probe.reader.clientHeight,scrollHeight:probe.reader.scrollHeight,contentHeight:probe.content.getBoundingClientRect().height,display:getComputedStyle(tail).display};}finally{probe.dispose();}}
    const failedOnce=new Set();const result=await scan.scanIndependentChapter(app,scope,{insetTop:inset(),insetBottom:inset(),pages,read:async chunk=>{calls.push(chunk);if(chunk===3&&!failedOnce.has(chunk)){failedOnce.add(chunk);return null;}return source.get(chunk);}});
    const after=cur(),afterTop=reader.scrollTop,unchanged=before?.rowId===after?.rowId&&before?.fileChar===after?.fileChar&&top===afterTop&&loadedChunks.size===1;
    const checkpoint=result.index?.checkpointBefore(result.index.last())||{ordinal:0,cursor:result.index?.first()};
@@ -65,11 +70,12 @@ with sync_playwright() as p:
    ctrl.cancel();loadedChunks.clear();for(const [chunk,entry] of source)loadedChunks.set(chunk,entry);l.rebuildVirtualRows(app,'replace',1,{});reader.scrollTop=0;l.renderVirtual(app,{force:true});ctrl.refresh();await frames(8);
    let turns=0;while(!ctrl.isAtEnd()&&turns<30){if(!await ctrl.turn(1,'page-button'))break;turns++;await frames(3);}
    const sequence=cur(),sequenceEnd=ctrl.isAtEnd();
-   ctrl.dispose();return {sequence,sequenceEnd,turns,width:names.width,pages,clean,badRejected:bad?bad.index===null:null,cancelledRejected:cancelled?cancelled.index===null:null,replayEqual,replayStatus:replay?.stats.status,stats:result.stats,last:result.index?.last(),before,after,top,afterTop,unchanged,prepared,stagedSame,aligned,alignedCursor,diag,calls,errors};
-  }''',{**entry,'width':width,'pages':pages});result['elapsedMs']=round((time.perf_counter()-started)*1000,2);result['browser']=engine;print(json.dumps(result),flush=True);results.append(result);page.close()
+   ctrl.dispose();return {cushion,tailStress:names.tailStress,sequence,sequenceEnd,turns,width:names.width,pages,clean,badRejected:bad?bad.index===null:null,cancelledRejected:cancelled?cancelled.index===null:null,replayEqual,replayStatus:replay?.stats.status,stats:result.stats,last:result.index?.last(),before,after,top,afterTop,unchanged,prepared,stagedSame,aligned,alignedCursor,diag,calls,errors};
+  }''',{**entry,'width':width,'pages':pages,'tailStress':tail_stress});result['elapsedMs']=round((time.perf_counter()-started)*1000,2);result['browser']=engine;print(json.dumps(result),flush=True);results.append(result);page.close()
  b.close()
 
 for result in results:
+ assert result['cushion'] and result['cushion']['display']=='block' and abs(result['cushion']['height']-result['cushion']['clientHeight'])<1 and result['cushion']['scrollHeight']>=result['cushion']['contentHeight']+result['cushion']['height']-2, result
  assert result["unchanged"] and result["stagedSame"] and not result["errors"], result
  assert result["stats"]["readRetries"]==1 and result["stats"]["status"]=="complete" and result["prepared"] and result["aligned"] and result["diag"]["complete"] and result["replayEqual"] and result["clean"] and result["badRejected"] and result["cancelledRejected"], result
  assert result["sequenceEnd"] and result["sequence"]["fileChar"]==result["last"]["fileChar"], result
@@ -77,4 +83,4 @@ for result in results:
  # to the live turn sequence in the same browser and layout.
  for key in ('fileChar','rowId'):
   assert result["last"][key]==result["alignedCursor"][key]==result["sequence"][key], result
-print(json.dumps({"pass":"independent-measurement-v1222-same-version","spreadCases":2,"singleCases":3,"checkpointReplayCases":5,"browser":engine}))
+print(json.dumps({"pass":"independent-measurement-v1222-same-version","spreadCases":2,"singleCases":3,"checkpointReplayCases":len(results),"shadowTailStressCases":2,"browser":engine}))
