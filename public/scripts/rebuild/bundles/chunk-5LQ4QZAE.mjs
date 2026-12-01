@@ -1,1 +1,0 @@
-function coverThumbnailUrl(value){let raw=String(value||"").trim();if(!raw)return"";let match=raw.match(/^\/api\/metadata\/covers\/([a-f0-9]{64})(?:\?.*)?$/i);return match?`/api/metadata/covers/${match[1].toLowerCase()}?variant=shelf-v1`:raw}export{coverThumbnailUrl};

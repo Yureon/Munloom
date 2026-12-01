@@ -1,3 +1,0 @@
-# Exact-byte evidence: preserve upstream line endings, including CRLF.
-/tools/verified-npm-locks/** -text -filter -ident
-/third-party/npm-notice-evidence/** -text -filter -ident
