@@ -832,6 +832,7 @@ app.use('/api', createUserAccessRouter({
 }));
 
 const novelsRouter = createNovelsRouter({
+  dataDir:paths.DATA_DIR,
   opdsTokenService,
   txtDownloadService,
   coverService:metadataCoverService,

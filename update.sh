@@ -17,7 +17,7 @@ for arg in "$@"; do
     --keep-failed-stage) keep_failed_stage=1 ;;
     --pretty) ui_mode=pretty ;;
     --plain|--verbose) ui_mode=plain ;;
-    -h|--help) printf '%s\n' 'Usage: bash update.sh [--plain] [--build-only] [--sharp|--imagemagick] [--resume=BACKUP-ID]' 'Default: full regression, backup, deployment and health check; preserve image engine.' 'Advanced: --core (reduced checks), --keep-failed-stage. Legacy flags remain accepted.'; exit 0 ;;
+    -h|--help) printf '%s\n' 'Usage: bash update.sh [--plain] [--build-only] [--sharp|--imagemagick] [--resume=BACKUP-ID]' 'Default: full regression, backup, deployment and health check; preserve image engine.' 'Advanced: --core (reduced checks), --keep-failed-stage. Legacy flags remain accepted.' 'Health retry settings: MUNLOOM_HEALTH_ATTEMPTS (default 180), MUNLOOM_HEALTH_INTERVAL_SECONDS (default 3).'; exit 0 ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
   esac
 done
@@ -81,7 +81,7 @@ note(){
 }
 ui_finish_phase(){ if [[ $UPDATE_UI == pretty && $ui_live == 0 ]]; then ui_text '32' "  [OK] $phase ($((SECONDS-phase_started))s)"; fi; }
 
-for cmd in node npm docker rsync flock mktemp df du tee timeout; do command -v "$cmd" >/dev/null || fail "Missing tool: $cmd"; done
+for cmd in node npm docker rsync flock mktemp df du tee timeout head; do command -v "$cmd" >/dev/null || fail "Missing tool: $cmd"; done
 [[ -d "$ROOT" ]] || fail "Project missing: $ROOT"
 ROOT=$(cd "$ROOT" && pwd -P)
 cd "$ROOT"
@@ -94,7 +94,7 @@ if [[ -e DEPENDENCY_REFRESH_PENDING || -L DEPENDENCY_REFRESH_PENDING ]]; then
 fi
 UPDATE_CONSOLE="$ROOT/tools/update-console.js"
 [[ ! -e munloom/package.json ]] || fail 'Nested munloom/package.json found. Move/extract the inner project into the correct root first.'
-for f in tools/update-deployment-proof.js package.json package-lock.json .npmrc .env.example .env.example.en .env Dockerfile docker-compose.yml tools/migrate_env.js tools/prepare-native-image-deps.sh frontend-build-receipt.json tools/frontend-build-proof.js tools/update-console.js; do [[ -f "$f" && ! -L "$f" ]] || fail "Missing or non-regular file: $f"; done
+for f in tools/update-deployment-proof.js package.json package-lock.json .npmrc .env.example .env.example.en .env Dockerfile docker-compose.yml tools/migrate_env.js tools/prepare-native-image-deps.sh frontend-build-receipt.json tools/frontend-build-proof.js tools/update-console.js tools/update-health-probe.js; do [[ -f "$f" && ! -L "$f" ]] || fail "Missing or non-regular file: $f"; done
 for d in server public tools native-image-deps data; do [[ -d "$d" && ! -L "$d" ]] || fail "Missing or symlink directory: $d"; done
 [[ -z ${NODE_OPTIONS:-} && -z ${NODE_PATH:-} ]] || fail 'Unset NODE_OPTIONS and NODE_PATH before building.'
 node -e 'const [a,b,c]=process.versions.node.split(".").map(Number);if(a!==24||b<22||(b===22&&c<1))throw Error("Node >=24.22.1 <25 required");require("node:sqlite")'
@@ -108,6 +108,10 @@ timeout --kill-after=5s 30s docker info >/dev/null
 # A slow host may need more time for npm/Cargo/Compose; assertions stay unchanged.
 BUILD_TIMEOUT=${MUNLOOM_BUILD_TIMEOUT_SECONDS:-7200}
 [[ $BUILD_TIMEOUT =~ ^[1-9][0-9]{0,4}$ ]] && ((BUILD_TIMEOUT>=60 && BUILD_TIMEOUT<=86400)) || fail 'Invalid build timeout (60..86400 seconds)'
+HEALTH_ATTEMPTS=${MUNLOOM_HEALTH_ATTEMPTS:-180}
+HEALTH_INTERVAL=${MUNLOOM_HEALTH_INTERVAL_SECONDS:-3}
+[[ $HEALTH_ATTEMPTS =~ ^[1-9][0-9]{0,2}$ ]] && ((HEALTH_ATTEMPTS<=600)) || fail 'Invalid health attempts (1..600)'
+[[ $HEALTH_INTERVAL =~ ^[1-9][0-9]?$ ]] && ((HEALTH_INTERVAL<=30)) || fail 'Invalid health interval (1..30 seconds)'
 mkdir -p "$BACKUP_BASE"
 BACKUP_BASE=$(cd "$BACKUP_BASE" && pwd -P)
 [[ "$BACKUP_BASE/" != "$ROOT/"* ]] || fail 'Backup directory must be outside the project.'
@@ -417,6 +421,7 @@ fi
 # Only change the live env after a successful build. Do not overwrite concurrent edits.
 cmp -s "$BACKUP/.env" .env || fail '.env changed during the build; retry.'
 if ((deploy)); then
+  expected_health=$(node "$ROOT/tools/update-health-probe.js" --identity "$ROOT") || fail 'Qualified frontend identity unavailable.'
   [[ -n $old_image ]] || fail 'No previous container found; manual first installation required.'
   [[ $(timeout --kill-after=5s 30s docker image inspect -f '{{.Id}}' "$IMAGE") == "$qualified_image" ]] ||
     fail 'Compose image changed after qualification.'
@@ -463,15 +468,34 @@ if ((deploy)); then
   [[ $(timeout --kill-after=5s 30s docker inspect -f '{{.Image}}' munloom) == "$qualified_image" ]] ||
     fail 'Running container does not use the qualified image.'
   set_phase health-check
-  # Health is checked inside the new container; activeBuild may remain pending.
+  # Bind readiness to the qualified package and the actual active revision.
+  # A different-version pending release is valid; a stale same-build revision is not.
   healthy=0
-  for ((i=0;i<90;i++)); do
-    if ((ui_live)); then ui_phase "Health check $((i+1))/90"; fi
-    if health_result=$(timeout --kill-after=2s 8s docker compose exec -T munloom node -e 'fetch("http://127.0.0.1:3000/healthz",{signal:AbortSignal.timeout(3000)}).then(async r=>{const j=await r.json();if(!r.ok||!j.ok||j.packageBuild!==process.argv[1])process.exit(1);console.log(JSON.stringify(j,null,2))}).catch(()=>process.exit(1))' "$BUILD" 2>/dev/null); then printf '%s\n' "$health_result" >> "$LOG"; if ((!ui_live)); then printf '%s\n' "$health_result"; fi; healthy=1; break; fi
-    if ((i%5==0)); then note "[health-check] attempt $((i+1))/90"; fi
-    sleep 3
+  note "[health-check] expected package: $expected_health"
+  for ((i=0;i<HEALTH_ATTEMPTS;i++)); do
+    if ((ui_live)); then ui_phase "Health check $((i+1))/$HEALTH_ATTEMPTS"; fi
+    health_rc=0
+    health_result=$(timeout --kill-after=2s 12s docker compose exec -T munloom node - "$expected_health" < "$ROOT/tools/update-health-probe.js" 2>"$BACKUP/health-probe.stderr") || health_rc=$?
+    printf '[health-check] attempt=%s elapsed=%ss exit=%s %s\n' "$((i+1))" "$((SECONDS-phase_started))" "$health_rc" "${health_result:0:2048}" >> "$LOG"
+    if [[ -s $BACKUP/health-probe.stderr ]]; then
+      printf '[health-check] stderr: %s\n' "$(head -c 2048 "$BACKUP/health-probe.stderr")" >> "$LOG"
+    fi
+    if ((health_rc==0)); then
+      if ! node -e 'const r=JSON.parse(process.argv[1]),e=JSON.parse(process.argv[2]);if(r.code!==0||r.packageBuild!==e.build||r.packageAssetRevision!==e.assetRevision||!(r.reason==="ready"&&r.activeBuild===e.build&&r.activeAssetRevision===e.assetRevision||r.reason==="ready-pending-activation"&&r.activeBuild&&r.activeBuild!==e.build&&r.pendingBuild===e.build))process.exit(1)' "$health_result" "$expected_health" >/dev/null 2>&1; then
+        fail 'Health probe returned an invalid success proof; inspect update.log.'
+      fi
+      if ((!ui_live)); then printf '%s\n' "$health_result"; fi
+      healthy=1; break
+    fi
+    if ((health_rc==42)); then break; fi
+    if ((i%5==0)); then note "[health-check] attempt $((i+1))/$HEALTH_ATTEMPTS (exit=$health_rc; see detailed log)"; fi
+    if ((i+1<HEALTH_ATTEMPTS)); then sleep "$HEALTH_INTERVAL"; fi
   done
-  ((healthy)) || fail 'New service did not pass health/version check; inspect docker compose logs.'
+  if ((!healthy)); then
+    # Bounded private diagnostics, deliberately no full container inspection/env.
+    { timeout --kill-after=2s 8s docker inspect -f 'status={{.State.Status}} running={{.State.Running}} oom={{.State.OOMKilled}} exit={{.State.ExitCode}} restarts={{.RestartCount}}' munloom || true; } >> "$LOG" 2>&1
+    fail 'New service did not pass health/version/revision check; see per-attempt diagnostics in update.log and inspect docker compose logs.'
+  fi
   [[ $(timeout --kill-after=5s 30s docker inspect -f '{{.Image}}' munloom) == "$qualified_image" ]] ||
     fail 'Running container image changed during the health check.'
   set_phase done

@@ -86,6 +86,7 @@ export const SETTINGS_SHARING_POLICY=Object.freeze({
     "safeProgressPos",
     "safeNetworkPos",
     "safeRemainingShow",
+    "safeAreaEnabled",
     "safeViewportAutoFit",
     "safeTopInsetExtra",
     "safeBottomInsetExtra",

@@ -194,3 +194,9 @@ body.browser-fullscreen-fit{--reader-safe-strip-h:24px}
    The legacy .main filter multiplied the reader-only filter, turning 80% into
    64% and changing toolbar brightness despite the reader-only gesture label. */
 .main{filter:none}
+
+/* Device-only opt-out: remove the strip and reader inset, not OS dialog protection. */
+html.reader-safe-area-disabled{--reader-top-safe-inset:0px!important;--reader-bottom-safe-extra:0px!important;--reader-safe-strip-h:0px!important;--reader-nav-gap:0px!important;}
+html.reader-safe-area-disabled body{--reader-top-safe-inset:0px!important;--reader-bottom-safe-extra:0px!important;--reader-safe-strip-h:0px!important;--safe-h:0px!important;--reader-nav-gap:0px!important;}
+html.reader-safe-area-disabled body #safe-area-bar[data-safe-area-zone="top"]{display:none!important;height:0!important;min-height:0!important;padding:0!important;}
+html.reader-safe-area-disabled body.browser-fullscreen-fit::before{display:none!important;}

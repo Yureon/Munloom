@@ -29,3 +29,6 @@ hide();doc.hidden=false;emit(doc,'visibilitychange');const stale=[...timers.valu
 doc.hidden=false;focus=false;emit(win,'pageshow');api.dispose();focus=true;advance(10000);check('dispose cancels resume probe',[frames.size,timers.size],[0,0]);
 delete globalThis.document;
 const report={pass:'v1024-gamepad-resume-pass',before,checks,failed:checks.filter(c=>!c.passed).length};console.log(JSON.stringify(report));if(!process.argv.includes('--observe'))assert.equal(report.failed,0);
+
+// iPad visibility-only resume regressions run in the existing release suite.
+if(!before)await import('./v1222-ipad-gamepad-resume-smoke.mjs');

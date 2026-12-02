@@ -55,6 +55,7 @@ export function normalizeFunctionalPrefs(p = {}) {
 
 export function applyFunctionalPrefs(app) {
   const p = normalizeFunctionalPrefs(app?.state?.prefs || {});
+  document.documentElement?.classList?.toggle('reader-safe-area-disabled',p.safeAreaEnabled===false);
   const safeSlots = resolveSafeAreaSlotLayout(p);
   applySafeElement(app?.els?.safeClock, p.showClock !== false, safeSlots.clock, 'clock');
   applySafeElement(app?.els?.safeProgress, p.showProgress !== false, safeSlots.progress, 'progress');

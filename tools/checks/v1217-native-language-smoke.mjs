@@ -29,7 +29,8 @@ for(const [id,changes] of Object.entries(completion)){
  for(const key of Object.keys(loginUx[id]))assert(!Object.hasOwn(changes,key),id+' overlapping release additions '+key);
 }
 for(const [key,value] of Object.entries(loginUx.en))assert.equal(EN[key],value,'English login UX '+key);
-const declaredFallbacks=Object.fromEntries(Object.entries(completion).map(([id,map])=>[id,[...Object.keys(map),...Object.keys(loginUx[id])]]));
+const sharedChapterUx=JSON.parse(fs.readFileSync('docs/validation/v1222-shared-chapter-language-additions.json','utf8'));
+const declaredFallbacks=Object.fromEntries(Object.entries(completion).map(([id,map])=>[id,[...Object.keys(map),...Object.keys(loginUx[id]),...Object.keys(sharedChapterUx[id])]]));
 const tokens=s=>Array.from(s.matchAll(/\{[A-Za-z][A-Za-z0-9_]*\}/g),m=>m[0]).sort();
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'v1217-languages-'));
 let cells=0,templateTests=0,parity=0,sharedTerms=0,upgradeTests=0,editedTests=0,aliasCorrections=0;
@@ -39,7 +40,7 @@ try{
   const pack=readBundledLanguagePack(path.join(root,file)),{id}=pack,{default:offline}=await import('../../public/scripts/offline-language/'+id+'.mjs');
   assert.deepEqual(offline,pack,id+' full server/offline record');
   const latestMap=pack.map,map={...latestMap};
-  for(const changes of [completion[id],loginUx[id]])for(const [key,value] of Object.entries(changes)){assert.equal(latestMap[key],value,id+' declared release addition '+key);delete map[key];}
+  for(const changes of [completion[id],loginUx[id],sharedChapterUx[id]])for(const [key,value] of Object.entries(changes)){assert.equal(latestMap[key],value,id+' declared release addition '+key);delete map[key];}
   // Preserve the historical v1217 contract, reconstructing it from the
   // explicitly documented v1218 changes rather than weakening the assertions.
   for(const [key,value] of Object.entries(nextAdditions[id]||{})){assert.equal(latestMap[key],value);delete map[key];}

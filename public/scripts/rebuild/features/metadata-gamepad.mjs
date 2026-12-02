@@ -1,6 +1,6 @@
 import { pressedGamepadInputs, normalizeGamepadPrefs, gamepadDeviceKey } from './settings/gamepad-model.mjs';
 import { getScopedStorageKey, getStorageScope } from '../core/storage.mjs';
-import { dispatchUiAction, UI_ACTION_IDS } from './hardware-navigation.mjs';
+import { dispatchUiAction, UI_ACTION_IDS, createGamepadForegroundPolicy } from './hardware-navigation.mjs';
 import {gamepadNavigationRoot} from './hardware-navigation.mjs';
 import {createLibraryGamepadNavigation} from './library-gamepad-navigation.mjs';
 import {isLibraryGamepadAction} from './settings/gamepad-model.mjs';
@@ -29,7 +29,8 @@ export function readOfflineGamepadPrefs(storage=globalThis.localStorage){
 export function installStandaloneGamepadNavigation(options={},env=globalThis){
   const doc=env.document,win=env.window||env,nav=env.navigator;
   if(!doc?.body || (doc.body.dataset.clientProfile!=='metadata' && win.location?.pathname!=='/local-library.html'))return()=>{};
-  let lastNavigationRoot=null,pageActive=true,disposed=false,connected=false,pending=0,frame=0,at=0,lastPhysicalInput=-Infinity,prior=new Map(),physicalPrevious=new Map(),chordStates=new Map(),held=new Map(),queued=new Map(),missing=0,generation=0,retryTimer=0,retry=0,resumeTimer=0,resumeGeneration=0,windowActive=doc.hasFocus?.()!==false;
+  const foreground=createGamepadForegroundPolicy(doc,nav);
+  let lastNavigationRoot=null,pageActive=true,disposed=false,connected=false,pending=0,frame=0,at=0,lastPhysicalInput=-Infinity,prior=new Map(),physicalPrevious=new Map(),chordStates=new Map(),held=new Map(),queued=new Map(),missing=0,generation=0,retryTimer=0,retry=0,resumeTimer=0,resumeGeneration=0,windowActive=foreground.hasFocus();
   const localShelf=win.location?.pathname==='/local-library.html';
   const localApp={isLibraryProfile:true,state:{prefs:{}},els:{novelList:doc.getElementById?.('local-books')}};
   const libraryNavigation=localShelf?createLibraryGamepadNavigation(localApp):null;
@@ -47,7 +48,7 @@ export function installStandaloneGamepadNavigation(options={},env=globalThis){
     return true;
   }
   const cancel=()=>{generation++;lastNavigationRoot=null;if(retryTimer)env.clearTimeout(retryTimer);retryTimer=0;if(frame)env.cancelAnimationFrame(frame);frame=0;if(pending)env.clearTimeout(pending);pending=0;prior.clear();physicalPrevious.clear();chordStates.clear();held.clear();queued.clear();};
-  const enabled=()=>!disposed&&pageActive&&prefs.enabled&&uiMapped&&windowActive&&!doc.hidden&&doc.hasFocus?.()!==false;
+  const enabled=()=>!disposed&&pageActive&&prefs.enabled&&uiMapped&&windowActive&&!doc.hidden&&foreground.hasFocus();
   function pads(){try{return Array.from(nav.getGamepads()||[]).filter(p=>p&&p.connected!==false).slice(0,8);}catch{return [];}}
   function prime(items){prior=new Map(items.map(p=>[`${p.index}:${p.id}`,pressedGamepadInputs(p,undefined,true)]));physicalPrevious.clear();chordStates.clear();for(const[id,inputs]of prior)physicalPrevious.set(id,inputs);}
   function schedule(){
@@ -130,17 +131,18 @@ export function installStandaloneGamepadNavigation(options={},env=globalThis){
   }
   function resumeForeground(){
     if(disposed)return;
-    if(doc.hidden||!pageActive){cancelResume();cancel();return;}
+    if(doc.hidden||!pageActive){if(doc.hidden)foreground.suspend();cancelResume();cancel();return;}
+    foreground.resume();
     if(enabled()&&(pending||frame||retryTimer))return;
-    windowActive=doc.hasFocus?.()!==false;discover();
+    windowActive=foreground.hasFocus();discover();
     if(windowActive||!prefs.enabled||!uiMapped)return;
     // A pageshow/visibility event can precede actual focus. These probes are
     // bounded; later user interaction can also recover without a window event.
     const token=resumeGeneration,delays=[25,75,200,500,1000,2000];let attempt=0;
-    function probe(){if(token!==resumeGeneration)return;resumeTimer=0;if(disposed||doc.hidden||!pageActive||!prefs.enabled)return;if(doc.hasFocus?.()!==false){windowActive=true;discover();return;}if(attempt<delays.length)resumeTimer=env.setTimeout(probe,delays[attempt++]);}
+    function probe(){if(token!==resumeGeneration)return;resumeTimer=0;if(disposed||doc.hidden||!pageActive||!prefs.enabled)return;if(foreground.hasFocus()){windowActive=true;discover();return;}if(attempt<delays.length)resumeTimer=env.setTimeout(probe,delays[attempt++]);}
     resumeTimer=env.setTimeout(probe,delays[attempt++]);
   }
-  function interaction(){if(!disposed&&pageActive&&!doc.hidden&&!windowActive&&doc.hasFocus?.()!==false){windowActive=true;discover();}}
+  function interaction(){if(!disposed&&pageActive&&!doc.hidden&&!windowActive&&foreground.hasFocus()){windowActive=true;discover();}}
   const clearMode=()=>doc.body.classList.remove('gamepad-navigation-active');
   const pointer=()=>{clearMode();interaction();},keyboard=()=>{clearMode();interaction();};
   const storageChanged=event=>{
@@ -149,8 +151,8 @@ export function installStandaloneGamepadNavigation(options={},env=globalThis){
     let scope;try{scope=localShelf?env.localStorage?.getItem('txt-reader.rebuild.activeThemeScope'):getStorageScope();}catch{}
     if(scope&&event.key===getScopedStorageKey('prefs',scope)&&syncPrefs())discover({prefsPrepared:true});
   };
-  const blur=()=>{cancelResume();windowActive=false;cancel();};
-  const pageShow=()=>{pageActive=true;resumeForeground();},pageHide=()=>{pageActive=false;windowActive=false;cancelResume();cancel();};
+  const blur=()=>{foreground.blur();cancelResume();windowActive=false;cancel();};
+  const pageShow=()=>{pageActive=true;resumeForeground();},pageHide=()=>{foreground.suspend();pageActive=false;windowActive=false;cancelResume();cancel();};
   win.addEventListener('storage',storageChanged);
   win.addEventListener('gamepadconnected',discover);
   win.addEventListener('gamepaddisconnected',discover);

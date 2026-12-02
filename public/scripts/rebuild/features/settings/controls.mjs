@@ -129,6 +129,7 @@ export function bindFunctionalControls(app, { applyPrefs, on } = {}) {
   listen(app.els.readerEpisodeBoundaryManualBtn, 'click', () => set({ readerEpisodeBoundaryMode: 'manual' }));
   listen(app.els.readerEpisodeBoundaryAutoBtn, 'click', () => set({ readerEpisodeBoundaryMode: 'scrollBeyond' }));
 
+  listen(app.els.safeAreaEnabledToggle, 'change', ev => set({ safeAreaEnabled: !!ev.target.checked }));
   listen(app.els.safeClockToggle, 'change', ev => set({ showClock: !!ev.target.checked, safeClockShow: !!ev.target.checked }));
   listen(app.els.safeProgressToggle, 'change', ev => set({ showProgress: !!ev.target.checked, safeProgressShow: !!ev.target.checked }));
   listen(app.els.safeNetworkToggle, 'change', ev => set({ showNetwork: !!ev.target.checked }));
@@ -274,6 +275,7 @@ function syncReaderControlInputs(app, p) {
 
 export function syncFunctionalInputs(app, p) {
   syncReaderControlInputs(app, p);
+  setChecked(app.els.safeAreaEnabledToggle, p.safeAreaEnabled !== false);
   setChecked(app.els.safeClockToggle, p.showClock !== false);
   setChecked(app.els.safeProgressToggle, p.showProgress !== false);
   setChecked(app.els.safeNetworkToggle, p.showNetwork !== false);

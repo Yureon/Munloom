@@ -2,6 +2,20 @@ import {visibleControl,focusControls,topNativeDialog,focusNavigationControl,hori
 export const UI_ACTION_IDS=Object.freeze(['uiNext','uiPrev','uiActivate','uiBack','uiIncrease','uiDecrease','uiScrollDown','uiScrollUp']);
 export const isUiAction=id=>UI_ACTION_IDS.includes(id);
 export function hardwareNavigationBlocked(app){return !!(globalThis.document?.hidden || app.state?.hardwareRecording || app.state?.hardwareReaderOpening>0);}
+// iPadOS (including desktop-class Safari) can leave document.hasFocus()
+// false after returning to a visible app. Only relax the DOM focus check
+// after a real page suspension, never on an ordinary window blur or cold load.
+export function createGamepadForegroundPolicy(doc,nav){
+  const ua=String(nav?.userAgent||'');
+  const ipad=/\biPad\b/i.test(ua)||((nav?.platform==='MacIntel'||/Macintosh/i.test(ua))&&Number(nav?.maxTouchPoints)>1);
+  let suspended=false,visibleResume=false;
+  return {
+    suspend(){suspended=true;visibleResume=false;},
+    blur(){visibleResume=false;},
+    resume(){if(suspended&&!doc.hidden){suspended=false;visibleResume=ipad;}},
+    hasFocus(){return visibleResume||doc.hasFocus?.()!==false;}
+  };
+}
 const visible=visibleControl;
 export function gamepadNavigationRoot(doc=globalThis.document){
   if(!doc?.body)return null;

@@ -57,6 +57,8 @@ bash update.sh --plain --keep-failed-stage
 
 ```bash
 MUNLOOM_BUILD_TIMEOUT_SECONDS=14400 bash update.sh
+# 초기 구동이 느린 서버: 최대 시도 횟수 및 시도 사이 대기 시간 조절
+MUNLOOM_HEALTH_ATTEMPTS=240 MUNLOOM_HEALTH_INTERVAL_SECONDS=3 bash update.sh
 MUNLOOM_BACKUP_DIR=/srv/munloom-backups bash update.sh
 ```
 
@@ -88,7 +90,7 @@ MUNLOOM_BACKUP_DIR=/srv/munloom-backups bash update.sh
 | `compose-candidate.json`, `compose-recheck.json` | 비공개 Compose 구성 검증 기록 (비밀값 포함 가능) |
 | `image-tag` | 이전 이미지가 있을 경우 생성한 롤백용 태그 (별도 내보내기 이미지 파일 아님) |
 
-배포 성공은 `DEPLOY_OK`, 빌드 전용 성공은 `BUILD_OK`와 `status.tsv`의 `done / success`, 종료코드 0을 함께 확인합니다. 헬스체크 응답이 정상이어도 스크립트가 중간 종료됐다면 마지막 성공 처리는 완료되지 않았을 수 있습니다. `/healthz`의 `packageBuild`, `activeBuild`, `pendingBuild`는 패키지 및 활성 자산 상태를 구분합니다. 필요하면 Owner 화면의 릴리스 활성화 상태를 확인하고 브라우저/PWA를 새로고침합니다.
+배포 성공은 `DEPLOY_OK`, 빌드 전용 성공은 `BUILD_OK`와 `status.tsv`의 `done / success`, 종료코드 0을 함께 확인합니다. 헬스체크 응답이 정상이어도 스크립트가 중간 종료됐다면 마지막 성공 처리는 완료되지 않았을 수 있습니다. `/healthz`의 `packageBuild`, `activeBuild`, `pendingBuild`는 패키지 및 활성 자산 상태를 구분합니다. 업데이트는 패키지의 frontend receipt(sourceId/publicDigest) 및 자산 리비전을 검증하며, 같은 빌드 번호의 오래된 활성 자산은 성공으로 처리하지 않습니다. 다른 빌드가 정상적으로 활성화 대기 중인 경우에는 기존 활성화 절차를 유지합니다. 기본 Health Check는 최대 180회(요청 제한 5초, 명령 제한 12초, 재시도 간격 3초)이며 `MUNLOOM_HEALTH_ATTEMPTS`(1~600), `MUNLOOM_HEALTH_INTERVAL_SECONDS`(1~30)로 조정할 수 있습니다. 각 시도의 경과 시간, HTTP/전송 오류 또는 리비전 불일치, 실패 시 컨테이너 상태는 비공개 `update.log`에 기록됩니다. 필요하면 Owner 화면의 릴리스 활성화 상태를 확인하고 브라우저/PWA를 새로고침합니다.
 
 빌드·검증 실패는 교체를 차단합니다. 정지 이후 교체 전 실패하면 원래 실행 중이던 서비스 재시작을 시도합니다. 교체 명령 실패 후에는 기존 컨테이너가 그대로 남았거나 신규 컨테이너의 상태가 `created`, 시작 시각이 초기값, 재시작 횟수 0이고 이전 Compose 설정 해시가 일치할 때만 기존 컨테이너 또는 이미지 재시작을 시도합니다. 복구 후에도 업데이트 종료코드는 실패이며 헬스체크는 운영자가 확인해야 합니다. 타임아웃·신호·데몬 상태 불명·설정 불일치·새 컨테이너 실행 이력이 있으면 자동 롤백하지 않습니다. 신규 서비스가 데이터를 기록했을 수 있으므로 현재 상태를 먼저 보존하고 필요한 경우 동일 시점의 데이터와 환경설정을 함께 복원해야 합니다. 자동 데이터 복원은 하지 않습니다. 이미지만 임의로 되돌리거나 이전 gzip으로 최신 SQLite 데이터를 덮어쓰지 마세요.
 

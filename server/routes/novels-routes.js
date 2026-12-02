@@ -1765,6 +1765,7 @@ function createNovelsRouter(options = {}) {
   router.get('/novels/:novelId/episodes', contentRouteHandlers.episodes);
   router.get('/novels', catalogRouteHandlers.list);
   router.get('/novels/:novelId/chapters', contentRouteHandlers.chapters);
+  require('./shared-chapter-routes').registerSharedChapterRoutes({router,dataDir:options.dataDir,libraryPath,contentService,getAuthorizedNovelForRead,sessionStore,accountService,setNoStore,requireSameOrigin,requireCsrf,checkApiWriteLimit,createRequestAbortContext});
   router.get('/novels/:novelId/epub-cover', contentRouteHandlers.epubCover);
   router.get('/novels/:novelId/content', contentRouteHandlers.content);
   router.get('/novels/:novelId/illustrations/:index', contentRouteHandlers.illustration);

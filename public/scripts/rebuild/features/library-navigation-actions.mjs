@@ -59,6 +59,7 @@ export function navigateLibrarySelectionToReader(app, novel, episodeId = '', opt
   const win = options.windowObject || globalThis.window;
   const href = buildReaderPageUrl(novel.id, episodeId, { windowObject:win,local:app.isLocalLibrary,openOptions:options.openOptions });
   if (app.state?.libraryUiStateHydrated) persistLibraryUi(app.state);
+  app.hardwareInput?.stageReaderHandoff?.(novel.id);
   win?.location?.assign?.(href);
   return { opened:true, navigated:true, type:episodeId ? 'episode-page' : 'novel-page', novelId:novel.id, episodeId:episodeId || null, href, pass:LIBRARY_READER_SEPARATE_PAGE_PASS };
 }

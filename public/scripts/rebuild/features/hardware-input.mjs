@@ -1,7 +1,8 @@
 import { normalizeGamepadPrefs, pressedGamepadInputs, isLibraryGamepadAction, gamepadDeviceKey } from './settings/gamepad-model.mjs';
-import { UI_ACTION_IDS, isUiAction, hardwareNavigationBlocked, gamepadNavigationRoot } from './hardware-navigation.mjs';
+import { UI_ACTION_IDS, isUiAction, hardwareNavigationBlocked, gamepadNavigationRoot, createGamepadForegroundPolicy } from './hardware-navigation.mjs';
 import { mappedUiAction, repeatableUiAction, changesGamepadContext } from './gamepad-modal-input.mjs';
 import {getStorageScopeRevision} from '../core/storage.mjs';
+import {stageGamepadHandoff,consumeGamepadHandoff} from './hardware-route-handoff.mjs';
 import {gamepadChordPlan,createChordState,chordStatePending,resolveGamepadChords,acknowledgeChordInput,createChordCapture,advanceChordCapture} from './settings/gamepad-chords.mjs';
 
 export function hardwareActionBlocked(app, target=globalThis.document?.activeElement) {
@@ -17,9 +18,14 @@ export function installHardwareInput(app, dispatch, env=globalThis) {
   const libraryNavigation=app.libraryGamepadNavigation;
   const win=env.window || env,doc=env.document,nav=env.navigator;
   let ticking=false,frame=0,timer=0,pollTimer=0,retry=0,missingReads=0,generation=0,disposed=false,baseline=true,lastRead=-Infinity,lastPhysicalInput=-Infinity,capture=null,previous=new Map(),published=null,lastNavigationRoot=null;
-  let pageActive=true,windowActive=doc.hasFocus?.()!==false;
+  const foreground=createGamepadForegroundPolicy(doc,nav);
+  let pageActive=true,windowActive=foreground.hasFocus();
   let resumeTimer=0,resumeGeneration=0;
   let pads=[],statusPads=[],error='';
+  let handoff=app.isLibraryProfile?null:consumeGamepadHandoff(win);
+  const handoffScope=getStorageScopeRevision();
+  const identityOf=pad=>String(pad.index)+':'+String(pad.id);
+  const priorFor=pad=>handoff?.pads.find(p=>p.identity===identityOf(pad)&&p.key===gamepadDeviceKey(pad));
   let mapLibraryMode=app.isLibraryProfile,mapRef=null,normalizedPrefs=null,mapCache={},deviceMapCache=new Map();
   let readerMapped=false,uiMapped=false,libraryCache={},libraryMapCache={},libraryMapped=false,libraryCommonMapped=false;
   const physicalPrevious=new Map(),chordStates=new Map(),held=new Map(),queued=new Map(),repeating=new Set(['libraryLeft','libraryRight','libraryUp','libraryDown']);
@@ -44,7 +50,7 @@ export function installHardwareInput(app, dispatch, env=globalThis) {
       && statusPads.every((p,i)=>published.names[i]===String(p.id||'게임패드').slice(0,100) && published.devices?.[i]?.key===gamepadDeviceKey(p) && published.devices?.[i]?.index===p.index))return;
     published=status();win.dispatchEvent?.(new env.CustomEvent('txt-reader:gamepad-status',{detail:published}));
   }
-  const active=()=>!disposed && pageActive && windowActive && supported && app.state.prefs.gamepad?.enabled===true && !doc.hidden && (doc.hasFocus?.()!==false);
+  const active=()=>!disposed && pageActive && windowActive && supported && app.state.prefs.gamepad?.enabled===true && !doc.hidden && foreground.hasFocus();
   const mappings=()=>{
     if(mapRef!==app.state.prefs.gamepad||mapLibraryMode!==app.isLibraryProfile){mapLibraryMode=app.isLibraryProfile;mapRef=app.state.prefs.gamepad;deviceMapCache.clear();const prefs=normalizedPrefs=normalizeGamepadPrefs(mapRef);mapCache=prefs.mappings;libraryCache=prefs.libraryMappings;libraryMapCache={...libraryCache,...Object.fromEntries(Object.entries(mapCache).filter(([id])=>isUiAction(id)||["settingsOpen","themeToggle","bookmarksOpen"].includes(id)))};libraryCommonMapped=["settingsOpen","themeToggle","bookmarksOpen"].some(id=>mapCache[id]?.length);libraryMapped=Object.values(libraryCache).some(bindings=>bindings.length);readerMapped=Object.keys(mapCache).some(id=>!isUiAction(id)&&mapCache[id].length);uiMapped=UI_ACTION_IDS.some(id=>mapCache[id]?.length);
       // Discovery must continue when a saved controller has assignments even if
@@ -67,8 +73,12 @@ export function installHardwareInput(app, dispatch, env=globalThis) {
   };
   const shouldPoll=()=>{if(!active())return false;if(capture)return true;mappings();return ((uiMapped||(app.isLibraryProfile&&libraryMapped))&&!hardwareNavigationBlocked(app)) || ((app.isLibraryProfile?libraryCommonMapped:readerMapped)&&!hardwareActionBlocked(app));};
   function stop(){generation++;if(frame)env.cancelAnimationFrame(frame);if(timer)(env.clearTimeout||clearTimeout)(timer);if(pollTimer)(env.clearTimeout||clearTimeout)(pollTimer);frame=0;timer=0;pollTimer=0;previous.clear();physicalPrevious.clear();chordStates.clear();held.clear();queued.clear();lastNavigationRoot=null;baseline=true;lastRead=-Infinity;lastPhysicalInput=-Infinity;}
-  function prime(){
-    previous=new Map(pads.map(pad=>[String(pad.index)+':'+String(pad.id),pressedGamepadInputs(pad,undefined,true)]));physicalPrevious.clear();chordStates.clear();for(const[id,inputs]of previous)physicalPrevious.set(id,inputs);if(capture?.chord){capture.chordState=createChordCapture();for(const[id,inputs]of physicalPrevious)advanceChordCapture(capture.chordState,id,inputs);}baseline=false;
+  function prime({allowHandoff=false}={}){
+    // A known controller on the preceding shelf is not a newly connected pad.
+    // Keep its old held keys suppressed but let the first newly exposed key act.
+    const useHandoff=allowHandoff&&app.state.current&&handoff&&handoffScope===getStorageScopeRevision()&&Date.now()<=handoff.expires&&!hardwareNavigationBlocked(app);
+    previous=new Map(pads.map(pad=>[identityOf(pad),useHandoff&&priorFor(pad)?new Set(priorFor(pad).held):pressedGamepadInputs(pad,undefined,true)]));
+    if(pads.length&&allowHandoff&&app.state.current)handoff=null;physicalPrevious.clear();chordStates.clear();for(const[id,inputs]of previous)physicalPrevious.set(id,inputs);if(capture?.chord){capture.chordState=createChordCapture();for(const[id,inputs]of physicalPrevious)advanceChordCapture(capture.chordState,id,inputs);}baseline=false;
   }
   // Avoid a permanent 60/120 Hz animation-frame chain while a connected pad is idle.
   // Wake immediately after a connect/refresh; after each sample use a bounded
@@ -84,11 +94,11 @@ export function installHardwareInput(app, dispatch, env=globalThis) {
   }
   function discover(){
     if(timer || !shouldPoll())return;
-    const token=generation,delay=Math.min(5000,250*2**Math.min(retry++,5));
+    const token=generation,delay=handoff&&Date.now()<=handoff.expires?33:Math.min(5000,250*2**Math.min(retry++,5));
     timer=(env.setTimeout||setTimeout)(()=>{
       if(token!==generation)return;
       timer=0;if(!shouldPoll())return;
-      readCurrent();announce();prime();
+      readCurrent();announce();prime({allowHandoff:true});
       if(pads.length)schedule();else discover();
     },delay);
     timer?.unref?.();
@@ -96,15 +106,16 @@ export function installHardwareInput(app, dispatch, env=globalThis) {
   function policyChanged(){
     if(!shouldPoll()){stop();return;}
     if(ticking)return;
-    if(!frame && !timer && !pollTimer){readCurrent();announce();prime();if(pads.length)schedule();else discover();}
+    if(!frame && !timer && !pollTimer){readCurrent();announce();prime({allowHandoff:true});if(pads.length){if(app.state.current)handoff=null;schedule();}else discover();}
   }
   function cancelResume(){resumeGeneration++;if(resumeTimer)(env.clearTimeout||clearTimeout)(resumeTimer);resumeTimer=0;}
   function resumeForeground(){
     if(disposed)return;
+    if(doc.hidden || !pageActive){handoff=null;if(doc.hidden)foreground.suspend();cancelResume();stop();return;}
+    foreground.resume();
     if(active() && (ticking || frame || timer || pollTimer))return;
     cancelResume();
-    if(doc.hidden || !pageActive){stop();return;}
-    windowActive=doc.hasFocus?.()!==false;refresh();
+    windowActive=foreground.hasFocus();refresh();
     mappings();
     if(windowActive || disposed || !supported || app.state.prefs.gamepad?.enabled!==true || (!capture&&!(app.isLibraryProfile?libraryCommonMapped||libraryMapped:readerMapped)&&!uiMapped))return;
     const token=resumeGeneration,delays=[25,75,200,500,1000,2000];let attempt=0;
@@ -112,21 +123,22 @@ export function installHardwareInput(app, dispatch, env=globalThis) {
       if(token!==resumeGeneration)return;
       resumeTimer=0;
       if(disposed || doc.hidden || !pageActive || app.state.prefs.gamepad?.enabled!==true)return;
-      if(doc.hasFocus?.()!==false){windowActive=true;refresh();return;}
+      if(foreground.hasFocus()){windowActive=true;refresh();return;}
       if(attempt<delays.length)resumeTimer=(env.setTimeout||setTimeout)(probe,delays[attempt++]);
     };
     resumeTimer=(env.setTimeout||setTimeout)(probe,delays[attempt++]);
   }
-  function interaction(){if(!disposed && pageActive && !doc.hidden && !windowActive && doc.hasFocus?.()!==false){cancelResume();windowActive=true;refresh();}}
+  function interaction(){if(!disposed && pageActive && !doc.hidden && !windowActive && foreground.hasFocus()){cancelResume();windowActive=true;refresh();}}
   function refresh(event){
     if(disposed)return;
+    if(event?.type==='gamepaddisconnected')handoff=null;
     if(app.state.prefs.gamepad?.enabled!==true)cancelResume();
     stop();retry=0;mapRef=null;
     // Focus/visibility suspension is not a physical disconnect.
     if(active())readCurrent(event?.type==='gamepaddisconnected');
     else if(app.state.prefs.gamepad?.enabled!==true){pads=[];statusPads=[];}
     announce();
-    if(shouldPoll()){prime();if(pads.length)schedule();else discover();}
+    if(shouldPoll()){prime({allowHandoff:event?.type!=='gamepaddisconnected'});if(pads.length){if(event?.type!=='gamepadconnected'&&app.state.current)handoff=null;schedule();}else discover();}
   }
   function tick(time,token){
     if(token!==generation)return;
@@ -215,14 +227,18 @@ export function installHardwareInput(app, dispatch, env=globalThis) {
   const listeners=[];
   function on(target,type,handler){target?.addEventListener(type,handler);listeners.push(()=>target?.removeEventListener(type,handler));}
   for(const type of ['gamepadconnected','gamepaddisconnected','txt-reader:hardware-prefs'])on(win,type,refresh);
-  on(win,'focus',resumeForeground);on(win,'blur',()=>{cancelResume();windowActive=false;stop();});
-  on(win,'pageshow',()=>{pageActive=true;resumeForeground();});on(win,'pagehide',()=>{cancelResume();pageActive=false;stop();});
+  on(win,'focus',resumeForeground);on(win,'blur',()=>{handoff=null;foreground.blur();cancelResume();windowActive=false;stop();});
+  on(win,'pageshow',()=>{pageActive=true;resumeForeground();});on(win,'pagehide',()=>{foreground.suspend();cancelResume();pageActive=false;windowActive=false;stop();});
   on(doc,'visibilitychange',resumeForeground);
   on(doc,'focusin',()=>{interaction();policyChanged();});on(doc,'focusout',policyChanged);
   on(doc,'pointerdown',()=>{doc.body?.classList.remove('gamepad-navigation-active');interaction();});on(doc,'keydown',()=>{doc.body?.classList.remove('gamepad-navigation-active');interaction();});
   const observer=env.MutationObserver && doc.body?new env.MutationObserver(policyChanged):null;
   observer?.observe(doc.body,{attributes:true,attributeFilter:['class']});
-  const api={status,refresh,reconcile:policyChanged,capture(callback,options={}){const request={callback,deviceKey:options.deviceKey||'',chord:options.chord===true,onProgress:options.onProgress,chordState:createChordCapture()};capture=request;refresh();return()=>{if(capture===request){capture=null;policyChanged();}};},
+  const api={status,refresh,reconcile:policyChanged,stageReaderHandoff(novelId){
+    if(!app.isLibraryProfile||!active())return false;
+    const snapshot=readPads();
+    return stageGamepadHandoff(win,novelId,snapshot.map(pad=>({identity:identityOf(pad),key:gamepadDeviceKey(pad),held:[...pressedGamepadInputs(pad,undefined,true)]})));
+  },capture(callback,options={}){const request={callback,deviceKey:options.deviceKey||'',chord:options.chord===true,onProgress:options.onProgress,chordState:createChordCapture()};capture=request;refresh();return()=>{if(capture===request){capture=null;policyChanged();}};},
     dispose(){disposed=true;capture=null;observer?.disconnect();cancelResume();stop();libraryNavigation?.dispose();listeners.splice(0).forEach(fn=>fn());if(app.hardwareInput===api)delete app.hardwareInput;}};
   app.hardwareInput=api;refresh();return api;
 }

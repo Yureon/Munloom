@@ -2,6 +2,7 @@ import {createEl,REBUILD_VERSION} from '../../core/utils.mjs';
 import {activateModalFocus} from '../ui/modal-focus-manager.mjs';
 import {focusNavigationControl} from '../ui/focus-navigation.mjs';
 import {chapterAt} from './chapter-anchors.mjs';
+import {loadSharedChapterInfo,offerSharedChapters,publishSharedChapters,sharedChapterAvailable} from './shared-chapters.mjs';
 import {trustedChapterIndex} from './chapter-navigation.mjs';
 import {normalizeChapterPattern,MAX_CHAPTER_PATTERN_LENGTH} from '../../local/chapter-parser.mjs';
 let styleLoad=null;
@@ -42,12 +43,14 @@ export async function createChapterDrawer(app,{jump,onError,onPositionJump,readP
   const patternForm=createEl('form',{id:'reader-chapter-pattern-form',class:'reader-chapter-pattern-form',hidden:'hidden'},[
     createEl('label',{for:patternInput.id,text:'회차 구분 문구'}),patternInput,patternHelp,patternExample,numberExample,
     createEl('div',{class:'reader-chapter-pagination'},[patternSave,patternReset,patternCancel]),error]);
+  const sharedPreview=createEl('button',{type:'button',class:'reader-chapter-more',text:'서버 공유 목차 미리보기',hidden:'hidden'});
+  const sharedPublish=createEl('button',{type:'button',class:'reader-chapter-more',text:'현재 목차 서버에 공유',hidden:'hidden'});
   const positionButton=createEl('button',{type:'button',class:'reader-chapter-more reader-chapter-position',text:'진행률·블럭으로 이동'});
   positionButton.hidden=typeof onPositionJump!=='function';
   const dialog=createEl('section',{class:'reader-chapter-drawer',role:'dialog','aria-modal':'true','aria-labelledby':heading.id,
     'data-ui-vertical-navigation':'',tabindex:'-1'},[
     createEl('header',{class:'reader-chapter-head'},[createEl('div',{},[heading,count]),closeButton]),search,hint,list,
-    createEl('div',{class:'reader-chapter-pagination'},[back,more]),positionButton,patternToggle,patternForm]);
+    createEl('div',{class:'reader-chapter-pagination'},[back,more]),positionButton,patternToggle,patternForm,sharedPreview,sharedPublish]);
   const overlay=createEl('div',{class:'reader-chapter-overlay',hidden:'hidden'},[dialog]);document.body.appendChild(overlay);
   let deactivate=()=>{},current=null,rows=[],filtered=[],pageStart=0,pageEnd=0,selectedId='',busy=false,disposed=false;
   let patternRequest=null;
@@ -199,6 +202,8 @@ export async function createChapterDrawer(app,{jump,onError,onPositionJump,readP
     patternInput.value=readPattern?.() || '';
     error.hidden=!indexError;error.textContent=indexError;
     editPattern(false);
+    sharedPreview.hidden=sharedPublish.hidden=true;
+    if(applyPattern&&typeof app.api?.get==='function'&&!app.api.isLocal)void loadSharedChapterInfo(app,active).then(info=>{if(current!==active||!info)return;sharedPreview.hidden=!sharedChapterAvailable(active,info);sharedPublish.hidden=!info.canPublish||!trustedChapterIndex(active)?.chapterPattern;});
     const address=app.reader.getViewportAddress(),start=index?.chunkBounds[Number(address.chunk || active.chunk)-1]?.[0] || 0;
     selectedId=active.chapterView?.id || chapterAt(index,start+Number(address.charIndex || 0))?.id || '';pageStart=Math.floor(Math.max(0,rows.findIndex(row=>row.id===selectedId))/100)*100;render();
     search.hidden=hint.hidden=!rows.length;
@@ -208,6 +213,8 @@ export async function createChapterDrawer(app,{jump,onError,onPositionJump,readP
     deactivate=activateModalFocus({overlay,dialog,initialFocus:closeButton,returnFocus:app.els.navInfo,onRequestClose:close,accessibleName:'회차 목차'});
     return true;
   }
+  sharedPreview.addEventListener('click',()=>{const active=current;if(!active)return;close();void offerSharedChapters(app,active,{manual:true});});
+  sharedPublish.addEventListener('click',()=>{const active=current;if(!active)return;close();void publishSharedChapters(app,active);});
   closeButton.addEventListener('click',close);overlay.addEventListener('click',event=>{if(event.target===overlay)close();});
   patternToggle.addEventListener('click',()=>patternForm.hidden?editPattern(true):cancelPattern());
   patternCancel.addEventListener('click',cancelPattern);

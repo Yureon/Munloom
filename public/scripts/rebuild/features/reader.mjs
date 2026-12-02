@@ -1398,6 +1398,7 @@ async function openNovelReady(app, novel, opts = {}) {
     }).catch(() => {});
   }
   warmInternalChapters(app,openCurrent,()=>applyInternalChapterView(app,openCurrent));
+  if(opts.source!=='internal-chapter-jump'&&previousReaderContext?.novel?.id!==novel.id)void import('./reader/shared-chapters.mjs').then(m=>m.offerSharedChapters(app,openCurrent)).catch(()=>{});
   if(chapterOpen.notice)toast(app,'info','이어읽기 위치 보정',chapterOpen.notice);
   warmAdjacentChunks(app, (chunk, mode, options) => loadChunk(app, chunk, mode, options), { centerChunk: openCurrent.chunk, direction: 'forward' });
   rememberRecent(app);

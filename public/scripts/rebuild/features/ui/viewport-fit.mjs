@@ -177,9 +177,9 @@ export function measureViewportFit(app) {
   // The app already uses visualHeight. Adding its occluded part again doubles
   // keyboard/browser-chrome space and can consume the entire reading viewport.
   const autoBottomExtra = autoFit && isBrowserFullscreen ? MOBILE_FULLSCREEN_BOTTOM_FALLBACK : 0;
-  const safeTopExtra = Math.round(autoTopExtra + manualTop);
-  const safeBottomExtra = Math.round(autoBottomExtra + manualBottom);
-  const readerNavGap = isBrowserFullscreen ? Math.max(MOBILE_FULLSCREEN_READER_NAV_GAP, Math.round(safeBottomExtra * 0.45)) : 0;
+  const safeTopExtra = prefs.safeAreaEnabled===false ? 0 : Math.round(autoTopExtra + manualTop);
+  const safeBottomExtra = prefs.safeAreaEnabled===false ? 0 : Math.round(autoBottomExtra + manualBottom);
+  const readerNavGap = prefs.safeAreaEnabled!==false && isBrowserFullscreen ? Math.max(MOBILE_FULLSCREEN_READER_NAV_GAP, Math.round(safeBottomExtra * 0.45)) : 0;
   return {
     displayMode,
     isStandalone,
@@ -306,6 +306,7 @@ export function scheduleSafeAreaCollisionFit(app, reason = '') {
 }
 
 function applySafeAreaCollisionFit(app, metrics = {}, reason = '') {
+  if(app?.state?.prefs?.safeAreaEnabled===false)return;
   const bar = app?.els?.safeAreaBar || document.getElementById('safe-area-bar');
   if (!bar) return;
   const slots = {

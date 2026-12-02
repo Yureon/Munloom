@@ -1,5 +1,4 @@
-<h1 align="center"><img src="./public/icon/icon-192.png" width="120" alt="Munloom"><br>Munloom</h1>
-
+# Munloom
 
 **Read. Keep. Connect.** — 이야기를 엮어 만드는 나만의 서재.
 

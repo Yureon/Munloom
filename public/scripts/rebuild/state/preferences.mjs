@@ -158,6 +158,7 @@ export const DEFAULT_PREFS = {
   safeProgressPos: 'right',
   safeNetworkPos: 'auto',
   safeRemainingShow: false,
+  safeAreaEnabled: true,
   safeViewportAutoFit: false,
   safeTopInsetExtra: 0,
   safeBottomInsetExtra: 0,

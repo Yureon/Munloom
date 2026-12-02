@@ -188,7 +188,7 @@ export function bindDataTools(app, { applyPrefs, on } = {}) {
     toast(app, 'success', '화면 설정 초기화 완료', '조작·동기화·단축키·전처리 설정은 유지했습니다.');
   });
   listen(app.els.settingsResetControlsBtn, 'click', () => {
-    ['imageReaderControls','readerReadingMode','readerPageCount','readerPageAnimationMs','readerSinglePageAnimation','readerSpreadPageAnimation','readerAppearanceGestures','readerBrightnessGesture','tapNavEnabled','tapDirection','tapScrollPercent','tapAnim','tapSpeed','swipeNav','swipeThreshold','textSelectionMode','showIllustrations','readerIllustrationWidthPercent','showClock','showProgress','showNetwork','safeClockPos','safeProgressPos','safeNetworkPos','safeRemainingShow','safeViewportAutoFit','safeTopInsetExtra','safeBottomInsetExtra','clockHour12','clockAmPm','timezone','timezoneOffset'].forEach(key => { app.state.prefs[key] = cloneSettingValue(app.state.defaults[key]); });
+    ['imageReaderControls','readerReadingMode','readerPageCount','readerPageAnimationMs','readerSinglePageAnimation','readerSpreadPageAnimation','readerAppearanceGestures','readerBrightnessGesture','tapNavEnabled','tapDirection','tapScrollPercent','tapAnim','tapSpeed','swipeNav','swipeThreshold','textSelectionMode','showIllustrations','readerIllustrationWidthPercent','showClock','showProgress','showNetwork','safeClockPos','safeProgressPos','safeNetworkPos','safeRemainingShow','safeAreaEnabled','safeViewportAutoFit','safeTopInsetExtra','safeBottomInsetExtra','clockHour12','clockAmPm','timezone','timezoneOffset'].forEach(key => { app.state.prefs[key] = cloneSettingValue(app.state.defaults[key]); });
     applyPrefs(app);
     toast(app, 'success', '조작/표시 설정 초기화', '기본값으로 되돌렸습니다.');
   });
